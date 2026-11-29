@@ -85,6 +85,11 @@ func verifyXSS(ctxID, rawURL, nonce, parameter, data, method string) (tools.Resu
 		return tools.Result{Error: "nonce is required — inject a unique marker via alert()/confirm()/prompt() (e.g. alert('XV-8f3a')) and pass that same marker as nonce so execution can be confirmed unambiguously."}, nil
 	}
 
+	if err := checkNavigationURL(rawURL); err != nil {
+		return tools.Result{Error: err.Error()}, nil
+	}
+	rawURL = strings.TrimSpace(rawURL)
+
 	s := getBrowserStoreByID(ctxID)
 	if s == nil || s.page == nil {
 		return tools.Result{Error: "browser not launched — run browser_action command=launch first, then verify_xss with the URL carrying your payload."}, nil
@@ -132,6 +137,9 @@ func verifyXSS(ctxID, rawURL, nonce, parameter, data, method string) (tools.Resu
 			return tools.Result{Error: fmt.Sprintf("could not submit the POST form to %q: %v", rawURL, err)}, nil
 		}
 		_ = s.page.Timeout(15 * time.Second).WaitStable(time.Second)
+	}
+	if err := leaveLocalPage(s.page); err != nil {
+		return tools.Result{Error: err.Error()}, nil
 	}
 
 	// Dialogs and console messages fire asynchronously during/after load; poll a
