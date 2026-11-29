@@ -77,6 +77,7 @@ type browserStore struct {
 	// connection Chromium makes.
 	dialGuard     tools.DialGuard
 	egress        *egressproxy.GuardedLocal
+	controlGuard  *controlEndpointGuard // registered DevTools port, released with egress
 	lease         *resources.ToolLease
 	page          *rod.Page
 	pages         map[string]*rod.Page
@@ -519,6 +520,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	upstream := browserUpstreamProxy(proxy)
 	chromiumProxy := upstream
 	var egress *egressproxy.GuardedLocal
+	var controlGuard *controlEndpointGuard
 	if s.dialGuard != nil {
 		// Chromium follows redirects, loads subresources and opens
 		// WebSockets without asking us, so checking the URL it is told to
@@ -528,7 +530,8 @@ func ensureBrowser(ctxID, proxy string) error {
 		if err != nil {
 			return fmt.Errorf("browser egress guard: %w", err)
 		}
-		egress, err = startEgressGuard(up, s.dialGuard, bridgeAddr)
+		controlGuard = newControlEndpointGuard(s.dialGuard)
+		egress, err = startEgressGuard(up, controlGuard.check, bridgeAddr)
 		if err != nil {
 			return fmt.Errorf("browser egress guard: %w", err)
 		}
@@ -538,6 +541,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	defer func() {
 		if egress != nil && !egressAttached {
 			_ = egress.Close()
+			controlGuard.release()
 		}
 	}()
 	if chromiumProxy != "" {
@@ -582,6 +586,13 @@ func ensureBrowser(ctxID, proxy string) error {
 	u, err := ln.Launch()
 	if err != nil {
 		return fmt.Errorf("launch browser: %w", err)
+	}
+	if controlGuard != nil {
+		// Before any page loads: refuse page traffic to the DevTools port.
+		if err := controlGuard.refuseDevTools(u); err != nil {
+			ln.Kill()
+			return fmt.Errorf("browser egress guard: %w", err)
+		}
 	}
 
 	// Apply OOM/RLIMIT_AS to the freshly spawned Chromium process tree so
@@ -628,6 +639,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	s.browserLauncher = ln
 	s.requiredProxy = requiredProxy
 	s.egress = egress
+	s.controlGuard = controlGuard
 	egressAttached = true
 	if leaseAcquired {
 		// Cache for cleanupBrowserLocked's per-store fallback release
@@ -1823,6 +1835,8 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 		_ = s.egress.Close()
 		s.egress = nil
 	}
+	s.controlGuard.release()
+	s.controlGuard = nil
 	if s.lease != nil {
 		s.lease.Release()
 		s.lease = nil
