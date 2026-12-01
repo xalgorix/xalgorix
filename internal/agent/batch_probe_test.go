@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 )
@@ -344,5 +345,22 @@ func TestBatchProbeXSSScreen(t *testing.T) {
 	}
 	if n := len(ag.scanCtx.Ledger.All()); n != 0 {
 		t.Fatalf("xss screen must not write to the ledger, got %d rows", n)
+	}
+}
+
+// TestBatchProbePromptSectionGated ensures the methodology nudge appears only
+// when the flag is on, so a flag-off build ships no extra prompt tokens.
+func TestBatchProbePromptSectionGated(t *testing.T) {
+	off := &Agent{cfg: &config.Config{BatchProbe: false}}
+	if s := off.batchProbePromptSection(); s != "" {
+		t.Errorf("flag off must yield no prompt section, got %q", s)
+	}
+	on := &Agent{cfg: &config.Config{BatchProbe: true}}
+	s := on.batchProbePromptSection()
+	if !strings.Contains(s, "batch_probe") || !strings.Contains(s, "BATCH CONFIRMATION") {
+		t.Errorf("flag on must mention batch_probe: %q", s)
+	}
+	if (&Agent{}).batchProbePromptSection() != "" {
+		t.Errorf("nil cfg must yield no prompt section")
 	}
 }
