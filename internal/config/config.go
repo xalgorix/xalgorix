@@ -103,6 +103,19 @@ type Config struct {
 	// XALGORIX_SYSTEM_PROMPT_CORE_ONLY, default false.
 	SystemPromptCoreOnly bool
 
+	// BatchProbe registers the batch_probe tool: it runs a deterministic
+	// check across many targets in a single tool call — the confirmers for
+	// sqli (CWE-89), ssti (CWE-1336) and lfi/path traversal (CWE-22), plus an
+	// xss reflection screen that routes candidates to the browser oracle.
+	// Each tool call re-sends the whole
+	// working context, so confirming a class one parameter at a time is
+	// dominated by that fixed per-call cost; batching the sweep cuts the number
+	// of iterations for the repetitive confirmation work without changing how a
+	// single parameter is tested. Behavior-changing (adds a tool); default off,
+	// A/B on vulnerability count before enabling.
+	// XALGORIX_BATCH_PROBE, default false.
+	BatchProbe bool
+
 	// AdvancePastStuckTasks changes the stall response: when a scan makes no new
 	// assessment evidence within the idle limit, instead of terminating the
 	// WHOLE scan, the engine marks the current stalled task blocked and steers
@@ -575,6 +588,7 @@ func load() *Config {
 		LeanToolSchema:           envOrBool("XALGORIX_LEAN_TOOL_SCHEMA", false),
 		PhasePlaybooks:           envOrBool("XALGORIX_PHASE_PLAYBOOKS", false),
 		SystemPromptCoreOnly:     envOrBool("XALGORIX_SYSTEM_PROMPT_CORE_ONLY", false),
+		BatchProbe:               envOrBool("XALGORIX_BATCH_PROBE", false),
 		AdvancePastStuckTasks:    envOrBool("XALGORIX_ADVANCE_PAST_STUCK", false),
 		MaxStuckAdvances:         envOrInt("XALGORIX_MAX_STUCK_ADVANCES", 3),
 		BoundedContext:           envOrBool("XALGORIX_BOUNDED_CONTEXT", true),

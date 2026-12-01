@@ -534,7 +534,20 @@ This target is a reproducible local fixture, but treat it exactly like a remote 
 			"## Single-Agent Mode (specialists disabled)\nSpecialist delegation is disabled for this assessment: the configuration intends ONE agent to perform the complete methodology. Do NOT call spawn_agent or create_agent - no specialist wave will run, and none is required. You personally own every phase: complete reconnaissance (crawl, content discovery, JavaScript analysis, API mapping, auth surface mapping, parameter discovery), the full assessment plan, hypothesis testing on every applicable endpoint x class, verification, and reporting. Every coverage gate applies unchanged: comprehensive recon, the structural plan, and the hypothesis ledger are all enforced with zero specialists.")
 	}
 
+	prompt += a.batchProbePromptSection()
+
 	return prompt
+}
+
+// batchProbePromptSection returns the methodology nudge for the batch_probe tool,
+// or "" when the tool is not registered. It is gated on the same flag as the
+// tool so a flag-off build ships no extra prompt tokens.
+func (a *Agent) batchProbePromptSection() string {
+	if a == nil || a.cfg == nil || !a.cfg.BatchProbe {
+		return ""
+	}
+	return "\n\n## BATCH CONFIRMATION — sweep a group before per-parameter calls\n" +
+		"When several parameters or endpoints share the SAME class to confirm (e.g. every parameter on an endpoint, or a list of candidates), call batch_probe ONCE with class + a targets array instead of one verify_* call per parameter: it runs the same scope-gated, rate-limited probe sequence per target and records each confirmed hit in the ledger. Classes: sqli, ssti, lfi (path traversal). For xss it is a reflection SCREEN that flags candidates to confirm with browser_action command=verify_xss (reflection is not execution). Still use a single verify_* tool for a lone parameter, or to dig into a batch_probe 'review' row."
 }
 
 // coordinatorSectionEndMarker mirrors applyDelegatedSpecialistPrompt's end
@@ -619,6 +632,7 @@ Your full 22-phase methodology, payload libraries and per-class technique playbo
 	if s := strings.TrimSpace(instruction); s != "" {
 		core += "\n\n## OPERATOR INSTRUCTION\n" + s
 	}
+	core += a.batchProbePromptSection()
 	return core
 }
 
