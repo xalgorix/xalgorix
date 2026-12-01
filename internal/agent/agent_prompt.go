@@ -535,8 +535,20 @@ This target is a reproducible local fixture, but treat it exactly like a remote 
 	}
 
 	prompt += a.batchProbePromptSection()
+	prompt += a.batchExecPromptSection()
 
 	return prompt
+}
+
+// batchExecPromptSection returns the methodology nudge for the batch_exec tool,
+// or "" when the tool is not registered. Gated on the same flag as the tool so a
+// flag-off build ships no extra prompt tokens.
+func (a *Agent) batchExecPromptSection() string {
+	if a == nil || a.cfg == nil || !a.cfg.BatchExec {
+		return ""
+	}
+	return "\n\n## BATCH INDEPENDENT COMMANDS — fewer round trips\n" +
+		"When you are about to run several shell commands that do NOT depend on each other's output (e.g. probe several endpoints, grep several saved responses, run several analysis scripts), send them together with batch_exec (a JSON array of commands) instead of one terminal_execute per command: each runs with the same sandbox and guards and you get one labeled result per command, in a single step. Keep using terminal_execute when a command's input must be built from a previous command's output."
 }
 
 // batchProbePromptSection returns the methodology nudge for the batch_probe tool,
@@ -633,6 +645,7 @@ Your full 22-phase methodology, payload libraries and per-class technique playbo
 		core += "\n\n## OPERATOR INSTRUCTION\n" + s
 	}
 	core += a.batchProbePromptSection()
+	core += a.batchExecPromptSection()
 	return core
 }
 

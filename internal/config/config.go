@@ -116,6 +116,15 @@ type Config struct {
 	// XALGORIX_BATCH_PROBE, default false.
 	BatchProbe bool
 
+	// BatchExec registers the batch_exec tool: run several INDEPENDENT shell
+	// commands in one call instead of one terminal_execute per command. Each
+	// agent iteration is one LLM request, so collapsing a group of unrelated
+	// probes/parsers into one call cuts the number of requests for that work.
+	// Dependent chains still use terminal_execute. Behavior-changing (adds a
+	// tool); default off, A/B on request count and findings before enabling.
+	// XALGORIX_BATCH_EXEC, default false.
+	BatchExec bool
+
 	// AdvancePastStuckTasks changes the stall response: when a scan makes no new
 	// assessment evidence within the idle limit, instead of terminating the
 	// WHOLE scan, the engine marks the current stalled task blocked and steers
@@ -589,6 +598,7 @@ func load() *Config {
 		PhasePlaybooks:           envOrBool("XALGORIX_PHASE_PLAYBOOKS", false),
 		SystemPromptCoreOnly:     envOrBool("XALGORIX_SYSTEM_PROMPT_CORE_ONLY", false),
 		BatchProbe:               envOrBool("XALGORIX_BATCH_PROBE", false),
+		BatchExec:                envOrBool("XALGORIX_BATCH_EXEC", false),
 		AdvancePastStuckTasks:    envOrBool("XALGORIX_ADVANCE_PAST_STUCK", false),
 		MaxStuckAdvances:         envOrInt("XALGORIX_MAX_STUCK_ADVANCES", 3),
 		BoundedContext:           envOrBool("XALGORIX_BOUNDED_CONTEXT", true),

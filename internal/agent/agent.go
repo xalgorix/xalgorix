@@ -49,7 +49,11 @@ var thinkRegex = regexp.MustCompile(`(?s)<think>.*?</think>`)
 // Tools not in the map fall back to defaultToolHardTimeout (15 min).
 var toolHardTimeout = map[string]time.Duration{
 	"terminal_execute": 65 * time.Minute,
-	"browser_action":   10 * time.Minute,
+	// batch_exec runs several terminal commands sequentially, each bounded by
+	// its own inner command timeout; the outer ceiling matches terminal_execute
+	// so a legitimate batch is not killed mid-run.
+	"batch_exec":     65 * time.Minute,
+	"browser_action": 10 * time.Minute,
 }
 
 // init injects the notes-blob accessor into the hooks package so the planner
@@ -141,7 +145,7 @@ const targetUnresponsiveKillThreshold = 10 * time.Minute
 // shared terminal/lease launch path that the exec-channel breaker guards.
 func isExecChannelTool(name string) bool {
 	switch name {
-	case "terminal_execute", "python_action":
+	case "terminal_execute", "python_action", "batch_exec":
 		return true
 	}
 	return false
@@ -657,6 +661,14 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 	// count before enabling (XALGORIX_BATCH_PROBE).
 	if a.cfg != nil && a.cfg.BatchProbe {
 		a.registerBatchProbeTool(reg)
+	}
+
+	// Batch shell execution (flag-gated, default off): run several independent
+	// commands in one call, collapsing the one-command-per-iteration analysis/
+	// recon loop into fewer LLM requests. A/B on request count and findings
+	// before enabling (XALGORIX_BATCH_EXEC).
+	if a.cfg != nil && a.cfg.BatchExec {
+		a.registerBatchExecTool(reg)
 	}
 
 	// Create cancellable context
@@ -1710,7 +1722,7 @@ func (a *Agent) executeToolAsync(toolName string, toolArgs map[string]string) (r
 					}
 				}
 				switch toolName {
-				case "terminal_execute", "python_action":
+				case "terminal_execute", "python_action", "batch_exec":
 					a.scanCtx.Terminal.KillAll()
 				case "browser_action":
 					browser.CleanupContext(a.scanCtx.ID)
@@ -2502,17 +2514,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 			}
 			if tc.Name == "terminal_execute" {
 				if command, ok := tc.Args["command"]; ok {
-					contextID := ""
-					if a.scanCtx != nil {
-						contextID = a.scanCtx.ID
-					}
-					// Fix options the tool would reject first, so the rate policy
-					// then caps the real flag (e.g. arjun --threads → -t).
-					normalized, flagNote := terminal.NormalizeToolFlags(command)
-					normalized, note := terminal.NormalizeCommandForRequestRatePolicy(contextID, normalized)
-					note = flagNote + note
-					normalized = terminal.InjectScanHeadersIntoCommand(normalized)
-					normalized = terminal.CapDirbusterRuntime(normalized)
+					normalized, note := a.normalizeTerminalCommand(command)
 					if normalized != command {
 						updatedArgs := make(map[string]string, len(tc.Args))
 						for k, v := range tc.Args {
@@ -2535,49 +2537,12 @@ func (a *Agent) Run(targets []string, instruction string) {
 				toolArgs[k] = v
 			}
 
-			if blocked, reason := a.shouldBlockForActivityPolicy(tc.Name, tc.Args); blocked {
-				blockMsg := "⛔ ACTIVITY POLICY BLOCKED TOOL — " + reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
-				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
-				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: blockMsg}, TotalTokens: tokenCount()})
-				a.appendToolOutcome(tc, blockMsg)
-				continue
-			}
-
-			if blocked, reason := a.shouldBlockForPhaseRestriction(tc.Name, tc.Args); blocked {
-				blockMsg := "⛔ PHASE RESTRICTION BLOCKED TOOL — " + reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
-				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
-				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: blockMsg}, TotalTokens: tokenCount()})
-				a.appendToolOutcome(tc, blockMsg)
-				continue
-			}
-
-			if blocked, reason := a.shouldBlockForMissingAuthPrerequisites(tc.Name, tc.Args); blocked {
-				blockMsg := "⛔ AUTH PREREQUISITE GUARD BLOCKED TOOL — " + reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
-				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
-				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: blockMsg}, TotalTokens: tokenCount()})
-				a.appendToolOutcome(tc, blockMsg)
-				continue
-			}
-
-			// ── In-scope guard ──
-			// Runs UNCONDITIONALLY (active and passive). Probes and
-			// finding reports for hosts not derived from the configured
-			// scan target are rejected — prevents the agent from
-			// pivoting to third-party hosts discovered via DNS, port
-			// scans, related infrastructure, etc.
-			if blocked, reason := a.shouldBlockForOutOfScope(tc.Name, tc.Args); blocked {
-				blockMsg := "⛔ OUT-OF-SCOPE TARGET BLOCKED — " + reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
-				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
-				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: blockMsg}, TotalTokens: tokenCount()})
-				a.appendToolOutcome(tc, blockMsg)
-				continue
-			}
-
-			// ── Target boundary guard ──
-			// The operator's own boundaries: a port named in the target URL,
-			// and single-host scans (target_scope.go).
-			if blocked, reason := a.shouldBlockForTargetScope(tc.Name, tc.Args); blocked {
-				blockMsg := "⛔ OUTSIDE SCAN BOUNDARY — " + reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
+			// Pre-execution block guards (activity policy, phase restriction,
+			// auth prerequisite, out-of-scope, target boundary). The ordered
+			// list lives in tool_dispatch.go so batch_exec evaluates the exact
+			// same guards per sub-command and cannot drift from this loop.
+			if reason, blocked := a.firstToolBlockReason(tc.Name, tc.Args); blocked {
+				blockMsg := reason + noteBlockedToolCall(a.state, tc.Name, tc.Args)
 				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
 				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: blockMsg}, TotalTokens: tokenCount()})
 				a.appendToolOutcome(tc, blockMsg)
