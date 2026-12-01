@@ -1325,6 +1325,15 @@ func executeCommandWithContextID(contextID string, args map[string]string) (tool
 	return tools.Result{Output: output}, nil
 }
 
+// ExecuteCommandForContext runs a single shell command through the full guarded
+// terminal path (destructive-command block, process guard, auto-install, scoped
+// shell) for the given scan context. It is the exported entry batch_exec uses so
+// a batched command executes exactly as a terminal_execute command does; the
+// agent applies the same pre-dispatch normalization and scope guards first.
+func ExecuteCommandForContext(contextID, command string) (tools.Result, error) {
+	return executeCommandWithContextID(contextID, map[string]string{"command": command})
+}
+
 func ensureVenv() {
 	homeDir := os.Getenv("HOME")
 	if homeDir == "" {
