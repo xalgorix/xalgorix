@@ -766,6 +766,14 @@ func dispatchBrowserAction(ctxID string, args map[string]string) (tools.Result, 
 		}
 	}
 
+	if readsPageContent[command] {
+		if s := getBrowserStoreByID(ctxID); s.page != nil {
+			if err := leaveLocalPage(s.page); err != nil {
+				return tools.Result{Error: err.Error()}, nil
+			}
+		}
+	}
+
 	switch command {
 	case "launch":
 		return launchBrowser(ctxID, args["url"], args["proxy"])
@@ -829,6 +837,10 @@ func dispatchBrowserAction(ctxID string, args map[string]string) (tools.Result, 
 }
 
 func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
+	if err := checkNavigationURL(rawURL); err != nil {
+		return tools.Result{Error: err.Error()}, nil
+	}
+	rawURL = strings.TrimSpace(rawURL)
 	s := getBrowserStoreByID(ctxID)
 	if err := ensureBrowser(ctxID, proxy); err != nil {
 		return tools.Result{}, err
@@ -867,8 +879,11 @@ func navigateTo(ctxID, rawURL string) (tools.Result, error) {
 	if s.page == nil {
 		return tools.Result{}, fmt.Errorf("browser not launched — use launch first")
 	}
+	if err := checkNavigationURL(rawURL); err != nil {
+		return tools.Result{Error: err.Error()}, nil
+	}
 
-	err := s.page.Timeout(20 * time.Second).Navigate(rawURL)
+	err := s.page.Timeout(20 * time.Second).Navigate(strings.TrimSpace(rawURL))
 	if err == nil {
 		// Wait for both DOM and network to become stable natively
 		_ = s.page.Timeout(10 * time.Second).WaitStable(1 * time.Second)
@@ -1762,6 +1777,10 @@ func newTab(ctxID, rawURL string) (tools.Result, error) {
 	if s.browser == nil {
 		return tools.Result{}, fmt.Errorf("browser not launched")
 	}
+	if err := checkNavigationURL(rawURL); err != nil {
+		return tools.Result{Error: err.Error()}, nil
+	}
+	rawURL = strings.TrimSpace(rawURL)
 
 	p := s.browser.MustPage()
 	tabID := fmt.Sprintf("tab_%d", s.nextTab)
@@ -1868,6 +1887,9 @@ func pageState(ctxID, action, tabID string) (tools.Result, error) {
 	s := getBrowserStoreByID(ctxID)
 	if s.page == nil {
 		return tools.Result{Output: action}, nil
+	}
+	if err := leaveLocalPage(s.page); err != nil {
+		return tools.Result{Error: err.Error()}, nil
 	}
 
 	info, _ := s.page.Info()
