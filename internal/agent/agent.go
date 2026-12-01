@@ -650,6 +650,15 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 	// tool is always registered so archived outputs are reachable).
 	a.registerToolArchiveTool(reg)
 
+	// Batch injection sweep (flag-gated, default off): confirms one class
+	// across many parameters in a single call, reusing the verify_sqli probe
+	// sequence and verdict per target. Collapses the repetitive one-call-per-
+	// parameter confirmation work into one iteration. A/B on vulnerability
+	// count before enabling (XALGORIX_BATCH_PROBE).
+	if a.cfg != nil && a.cfg.BatchProbe {
+		a.registerBatchProbeTool(reg)
+	}
+
 	// Create cancellable context
 	a.ctx, a.cancel = context.WithCancel(a.ctx)
 	// Wire context to LLM client so cancel interrupts pending HTTP requests
