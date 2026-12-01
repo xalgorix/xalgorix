@@ -150,6 +150,9 @@ func allEnvSettingDefinitions() []envSettingDefinition {
 		{Key: "XALGORIX_TOOL_ARCHIVE_MIN_BYTES", Label: "Bounded context: archive threshold (bytes)", Category: "LLM", Description: "Minimum raw-output size before a tool result is archived/stubbed. Smaller results stay in-context verbatim.", DefaultValue: "1500", InputType: "number"},
 		{Key: "XALGORIX_TOOL_ARCHIVE_SMART_STUB", Label: "Bounded context: smart stub (keep security signal)", Category: "LLM", Description: "When a tool result ages out of the active window, keep a security-relevant excerpt (reflected payloads, error strings, secrets, status and notable headers, endpoints) instead of only the first bytes, so the signal stays in context without a read_tool_output fetch. Preserves the token saving while reducing missed findings. Off by default; compare vulnerability count before enabling. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
 		{Key: "XALGORIX_ROLE_SCOPED_TOOLS", Label: "Role-scoped specialist tools (token saver)", Category: "LLM", Description: "Withhold documentation of role-foreign tools (e.g. browser tools from the authz specialist) from delegated specialists' prompts. Hidden tools remain callable and are listed in a compact index, so the reachable tool set is unchanged. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
+		{Key: "XALGORIX_BATCH_PROBE", Label: "Batch probe (request saver, experimental)", Category: "LLM", Description: "Register the batch_probe tool: confirm one injection class (SQLi, SSTI, LFI) across many candidate targets in a single call instead of one call per target. Each candidate uses the same deterministic verifier as the single-target confirmers, so verdicts and recorded evidence are identical; only the number of model requests for repetitive confirmation drops. Behavior-changing (adds a tool); default off. A/B on vulnerability count before enabling. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
+		{Key: "XALGORIX_BATCH_EXEC", Label: "Batch exec (request saver, experimental)", Category: "LLM", Description: "Register the batch_exec tool: run several INDEPENDENT shell commands in one call instead of one terminal_execute per command, cutting the number of model requests for repetitive probe/parse work. Each sub-command gets the same scope, rate-policy and scan-header handling as a normal terminal_execute; dependent chains still use terminal_execute. Behavior-changing (adds a tool); default off. A/B on request count and findings before enabling. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
+		{Key: "XALGORIX_LEAN_TOOL_SCHEMA", Label: "Lean tool schema (token saver, experimental)", Category: "LLM", Description: "Drop example/workflow spans from the tool schema to shrink the per-call prompt for all agents, while preserving every tool, parameter and core description. Token saver; default off. A/B on findings before enabling. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
 		{Key: "XALGORIX_LLM_MAX_INFLIGHT", Label: "LLM max in-flight concurrency", Category: "LLM", Description: "Maximum concurrent requests sent to the LLM provider across all scans and subagents. Clamps token velocity to prevent exhausting provider rolling-window rate limits or quotas. Default is 4 × MaxInstances. Takes effect after restart.", Placeholder: "4", InputType: "number", RequiresRestart: true},
 		{Key: "XALGORIX_MAX_ITERATIONS", Label: "Max iterations", Category: "Runtime", Description: "Maximum agent iterations per scan. 0 means unlimited.", DefaultValue: "0", InputType: "number"},
 		{Key: "XALGORIX_MIN_ITERATIONS", Label: "Min iterations (testing floor)", Category: "Runtime", Description: "Minimum testing floor in iterations before the gatekeeper permits finish. Ensures deep probing (OAST, ReDoS, fuzzing) before concluding.", DefaultValue: "50", InputType: "number"},
@@ -159,6 +162,13 @@ func allEnvSettingDefinitions() []envSettingDefinition {
 		{Key: "XALGORIX_MAX_FINISH_REJECTIONS", Label: "Max finish rejections", Category: "Runtime", Description: "Number of times the agent's finish call will be rejected by the gatekeeper before allowing a deadlock bypass, enforcing deeper testing coverage.", DefaultValue: "15", InputType: "number"},
 		{Key: "XALGORIX_CONVERGE_FINISH_IDLE", Label: "Principled finish: no-finding tail (iterations)", Category: "Runtime", Description: "When the principled finish (XALGORIX_CONVERGE_FINISH) is on, a saturated scan finalizes after this many consecutive iterations without a new validated finding. Each new finding, and each new hypothesis the agent records (up to 5 times per scan), restarts the count. Higher values test longer before closing. Applies to new scans.", DefaultValue: "500", InputType: "number"},
 		{Key: "XALGORIX_CONVERGE_FINISH_LEAD_WINDOW", Label: "Principled finish: lead verification window (iterations)", Category: "Runtime", Description: "When the no-finding tail elapses while the agent still holds recent high-confidence unverified leads, it gets one final window of this many iterations to verify or reject them before the scan finalizes. -1 disables the window. Applies to new scans.", DefaultValue: "100", InputType: "number"},
+		{Key: "XALGORIX_CONVERGE_FINISH", Label: "Principled finish (convergence)", Category: "Runtime", Description: "Principled finish for the deepest non-convergence cause. Content-discovery artifacts (VCS metadata, config/secret files, logs, OS cruft, the scanner control probe) owe only information-exposure checks, not injection classes; and once the structured methodology is done, per-route coverage clears a threshold and no new finding appears for a sustained tail, the remaining per-endpoint class tasks close as coverage-sufficient with the residual (route, class) pairs recorded in the report. On by default; turning it off risks scans never reaching a terminal state on large surfaces. Applies to NEW scans.", DefaultValue: "true", InputType: "boolean"},
+		{Key: "XALGORIX_CONVERGE_RECONCILE", Label: "Converge reconcile (close exhausted exploratory tasks)", Category: "Runtime", Description: "Close out class-less exploratory plan tasks once per-endpoint coverage is systematically complete, so a scan at full coverage cannot be held open in unbounded churn by left-open exploratory tasks. No measured coverage is dropped; the full matrix is satisfied before anything closes. On by default. Applies to NEW scans.", DefaultValue: "true", InputType: "boolean"},
+		{Key: "XALGORIX_ENDPOINT_HYGIENE", Label: "Endpoint hygiene (drop scanner-side noise)", Category: "Runtime", Description: "Keep endpoint accounting free of scanner-side noise (the engine own tool-config paths, unexpanded payload/template variables, OAST callbacks) that would otherwise freeze into the coverage baseline as bogus obligations and block convergence. Only non-endpoints are dropped, never a real route. Default off. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
+		{Key: "XALGORIX_ADVANCE_PAST_STUCK", Label: "Advance past stuck tasks", Category: "Runtime", Description: "When a scan makes no new evidence within the idle limit, mark the current stalled task blocked and steer the agent to the rest of its plan instead of terminating the whole scan, so a scan fixated on one un-completable task still covers its remaining tasks. Bounded by the max stuck advances backstop below. Behavior-changing; default off. A/B before enabling. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
+		{Key: "XALGORIX_MAX_STUCK_ADVANCES", Label: "Max stuck advances (backstop)", Category: "Runtime", Description: "Backstop for advance past stuck tasks: the number of consecutive auto-advances with no new progress in between before the scan stops anyway, so a scan blocked on everything still ends. Default 3; 0 or less uses the default.", DefaultValue: "3", InputType: "number"},
+		{Key: "XALGORIX_MAX_NON_PROGRESS", Label: "Max non-progress seconds", Category: "Runtime", Description: "Maximum active time in seconds without new validated assessment evidence before the scan stops cleanly. Default 3600 (one hour); 0 disables this clock.", DefaultValue: "3600", InputType: "number"},
+		{Key: "XALGORIX_PLAN_COMPLETE_IDLE", Label: "Plan-complete no-finding tail (iterations)", Category: "Runtime", Description: "Maximum iterations a scan may keep running after its structural plan is fully exhausted without reporting a NEW finding, ending an unproductive tail that would otherwise dominate token usage. A scan that keeps landing findings resets the counter and is never cut. 0 uses the built-in default; a negative value disables the stop.", DefaultValue: "0", InputType: "number"},
 		{Key: "XALGORIX_MAX_CONCURRENT_AGENTS", Label: "Max concurrent subagents", Category: "Runtime", Description: "Maximum delegated specialist subagents executing simultaneously per scan. Set to 1 to run specialists serially one at a time. Default 3.", DefaultValue: "3", InputType: "number", RequiresRestart: true},
 		{Key: "XALGORIX_ITERATION_DELAY", Label: "Iteration delay (seconds)", Category: "Runtime", Description: "Pause in seconds between agent reasoning iterations. Paces LLM request velocity to stay within rolling-window provider rate limits. 0 disables delay (default). Takes effect immediately.", DefaultValue: "0", InputType: "number"},
 		{Key: "XALGORIX_MAX_TOOL_CALLS", Label: "Max tool calls (budget)", Category: "Runtime", Description: "Per-scan tool-call cap; the scan stops cleanly when reached (findings preserved). 0 = unlimited.", DefaultValue: "0", InputType: "number", RequiresRestart: true},
@@ -170,6 +180,7 @@ func allEnvSettingDefinitions() []envSettingDefinition {
 		{Key: "XALGORIX_OOB_PUBLIC_URL", Label: "OOB callback URL", Category: "OOB", Description: "Public address targets can reach for out-of-band verification of blind vulns (blind SSRF/RCE/XSS/XXE), e.g. https://oob.example.com. Enables the self-hosted oob_callback listener. Leave blank to use the zero-config interactsh backend.", Placeholder: "https://oob.example.com", InputType: "url", RequiresRestart: true},
 		{Key: "XALGORIX_OOB_PORT", Label: "OOB listener port", Category: "OOB", Description: "Local port the OOB callback listener binds (0.0.0.0). Expose/reverse-proxy it to the OOB callback URL above.", Placeholder: "8888", InputType: "number", RequiresRestart: true},
 		{Key: "XALGORIX_OOB_INTERACTIONS", Label: "OOB interaction types", Category: "OOB", Description: "Which out-of-band interaction types count as a callback (proof). All selected = default (any DNS/HTTP/SMTP hit is proof). Deselect DNS to suppress DNS-only false positives from cloud infra (e.g. AWS resolvers that merely resolve the callback host). HTTP also covers HTTPS. Other interactsh channels (LDAP for JNDI/Log4Shell, SMB, FTP) are always kept. Note the self-hosted listener (OOB callback URL) only ever reports HTTP(S), so a DNS-only selection suppresses all of its callbacks.", DefaultValue: "dns,http,smtp", InputType: "multiselect", Options: []string{"dns", "http", "smtp"}, RequiresRestart: true},
+		{Key: "XALGORIX_OOB_DISABLE", Label: "Disable OOB (OAST) checks", Category: "OOB", Description: "Turn out-of-band (OAST) interaction checks off entirely: no DNS/HTTP/SMTP callback verification for blind vulnerabilities. Leave off to keep blind SSRF/RCE/XSS/XXE detection. Applies to NEW scans.", DefaultValue: "false", InputType: "boolean"},
 		{Key: "XALGORIX_SOURCE_REPO", Label: "Whitebox source (repo/path)", Category: "Runtime", Description: "Enable whitebox / source-assisted assessment. A Git URL (shallow-cloned) or a local directory path to the target's source. Activates the code_search tool and source→sink→exploit methodology — where RCE, injection, and secret-exposure bugs are found.", Placeholder: "https://github.com/org/app.git", InputType: "text", RequiresRestart: true},
 		{Key: "GEMINI_API_KEY", Label: "Gemini web-search key", Category: "LLM", Description: "Optional Gemini key for web search enrichment.", Placeholder: "AIza...", InputType: "secret", Sensitive: true},
 
@@ -232,6 +243,7 @@ func allEnvSettingDefinitions() []envSettingDefinition {
 		{Key: "XALGORIX_SCAN_OVERHEAD_MB", Label: "Scan overhead MB", Category: "Resources", Description: "Reserved memory overhead per scan. Empty means auto-scale from RAM.", Placeholder: "auto", InputType: "number", RequiresRestart: true},
 		{Key: "XALGORIX_HEAVY_TOOL_MEM_LIMIT_MB", Label: "Heavy tool memory limit MB", Category: "Resources", Description: "Optional hard address-space limit for heavy terminal tools. Empty or 0 leaves hard limiting disabled; dynamic admission still uses live RAM headroom.", Placeholder: "disabled", InputType: "number", RequiresRestart: true},
 		{Key: "XALGORIX_GO_MEM_LIMIT_MB", Label: "Go memory limit MB", Category: "Resources", Description: "Soft memory limit for the Xalgorix parent process. Empty means auto-scale from RAM.", Placeholder: "auto", InputType: "number", RequiresRestart: true},
+		{Key: "XALGORIX_SCAN_RETENTION_DAYS", Label: "Scan retention (days)", Category: "Resources", Description: "Automatically prune scan output directories older than this many days. When greater than 0, a background job permanently deletes finished scans past the cutoff; 0 (default) keeps all scans forever.", DefaultValue: "0", InputType: "number"},
 	}
 }
 
@@ -942,6 +954,30 @@ func (s *Server) applyEnvironmentToRuntimeConfig(values map[string]string) {
 			s.cfg.ProxyURL = value
 		case "XALGORIX_BROWSER_PATH":
 			s.cfg.BrowserPath = value
+		case "XALGORIX_BATCH_PROBE":
+			s.cfg.BatchProbe = parseBoolSetting(value, false)
+		case "XALGORIX_BATCH_EXEC":
+			s.cfg.BatchExec = parseBoolSetting(value, false)
+		case "XALGORIX_LEAN_TOOL_SCHEMA":
+			s.cfg.LeanToolSchema = parseBoolSetting(value, false)
+		case "XALGORIX_CONVERGE_FINISH":
+			s.cfg.ConvergeFinish = parseBoolSetting(value, true)
+		case "XALGORIX_CONVERGE_RECONCILE":
+			s.cfg.ConvergeReconcile = parseBoolSetting(value, true)
+		case "XALGORIX_ENDPOINT_HYGIENE":
+			s.cfg.EndpointHygiene = parseBoolSetting(value, false)
+		case "XALGORIX_ADVANCE_PAST_STUCK":
+			s.cfg.AdvancePastStuckTasks = parseBoolSetting(value, false)
+		case "XALGORIX_MAX_STUCK_ADVANCES":
+			s.cfg.MaxStuckAdvances = parseIntSetting(value, 3)
+		case "XALGORIX_MAX_NON_PROGRESS":
+			s.cfg.MaxNonProgressSec = parseIntSetting(value, 3600)
+		case "XALGORIX_PLAN_COMPLETE_IDLE":
+			s.cfg.PlanCompleteFindingIdle = parseIntSetting(value, 0)
+		case "XALGORIX_SCAN_RETENTION_DAYS":
+			s.cfg.ScanRetentionDays = parseIntSetting(value, 0)
+		case "XALGORIX_OOB_DISABLE":
+			s.cfg.OOBDisable = parseBoolSetting(value, false)
 		}
 	}
 	if rateChanged {
@@ -1260,6 +1296,14 @@ func normalizeEnvSettingValue(def envSettingDefinition, value string) (string, e
 			d = 300
 		}
 		return strconv.FormatFloat(d, 'g', -1, 64), nil
+	case "XALGORIX_MAX_STUCK_ADVANCES":
+		return strconv.Itoa(clampInt(parseIntSetting(value, 3), 0, 100)), nil
+	case "XALGORIX_MAX_NON_PROGRESS":
+		return strconv.Itoa(clampInt(parseIntSetting(value, 3600), 0, 7*24*60*60)), nil
+	case "XALGORIX_PLAN_COMPLETE_IDLE":
+		return strconv.Itoa(clampInt(parseIntSetting(value, 0), -1, 100000)), nil
+	case "XALGORIX_SCAN_RETENTION_DAYS":
+		return strconv.Itoa(clampInt(parseIntSetting(value, 0), 0, 3650)), nil
 	}
 	return value, nil
 }
