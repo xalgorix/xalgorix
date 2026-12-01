@@ -2,8 +2,12 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +16,10 @@ import (
 )
 
 const batchTestDBError = "Database error: You have an error in your SQL syntax; check the manual near '''"
+
+// batchSSTIExpr extracts the two operands of an a*b expression from an SSTI
+// payload so the test server can evaluate it (the mark of a template engine).
+var batchSSTIExpr = regexp.MustCompile(`(\d+)\*(\d+)`)
 
 // batchProbeServer serves an injectable parameter and a clean one, reproducing
 // the error-based break/recover signature verify_sqli / batch_probe look for:
@@ -34,7 +42,39 @@ func batchProbeServer() *httptest.Server {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("<html><body>static page, no database</body></html>"))
 	})
+	// /render evaluates an a*b expression (template engine present) — otherwise
+	// echoes the value literally (reflected but not evaluated).
+	mux.HandleFunc("/render", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		if m := batchSSTIExpr.FindStringSubmatch(name); m != nil {
+			x, _ := strconv.Atoi(m[1])
+			y, _ := strconv.Atoi(m[2])
+			_, _ = fmt.Fprintf(w, "<html>Hello %d</html>", x*y)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "<html>Hello %s</html>", name)
+	})
+	// /echo reflects the raw value unencoded (XSS candidate); /safe HTML-encodes it.
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "<div>%s</div>", r.URL.Query().Get("q"))
+	})
+	mux.HandleFunc("/safe", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "<div>%s</div>", html.EscapeString(r.URL.Query().Get("q")))
+	})
 	return httptest.NewServer(mux)
+}
+
+// batchTraversalServer serves /etc/passwd content for any request whose raw URI
+// still carries ../ segments (proving the path was sent path-as-is), and 404s
+// the missing-file baseline — the same harness verify_path_traversal's test uses.
+func batchTraversalServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.RequestURI, "/../") {
+			_, _ = fmt.Fprint(w, testPasswdBody)
+			return
+		}
+		http.NotFound(w, r)
+	}))
 }
 
 func newBatchAgent(t *testing.T, targetURL string) *Agent {
@@ -56,7 +96,7 @@ func TestBatchProbeValidation(t *testing.T) {
 		wantErrC string // substring expected in Result.Error
 	}{
 		{"missing class", map[string]string{"targets": "[]"}, "class is required"},
-		{"unsupported class", map[string]string{"class": "xss", "targets": `[{"url":"http://x/","parameter":"a"}]`}, "unsupported class"},
+		{"unsupported class", map[string]string{"class": "xxe", "targets": `[{"url":"http://x/","parameter":"a"}]`}, "unsupported class"},
 		{"missing targets", map[string]string{"class": "sqli"}, "targets is required"},
 		{"malformed targets", map[string]string{"class": "sqli", "targets": "not json"}, "JSON array"},
 		{"empty targets array", map[string]string{"class": "sqli", "targets": "[]"}, "empty array"},
@@ -186,5 +226,123 @@ func TestBatchProbeCleanOnly(t *testing.T) {
 	}
 	if n := len(ag.scanCtx.Ledger.All()); n != 0 {
 		t.Fatalf("expected no ledger rows for a clean parameter, got %d", n)
+	}
+}
+
+// TestBatchProbeSSTI confirms a template-evaluating parameter and marks a
+// literal-echo parameter as review (not confirmed).
+func TestBatchProbeSSTI(t *testing.T) {
+	srv := batchProbeServer()
+	defer srv.Close()
+	ag := newBatchAgent(t, srv.URL)
+
+	res, err := ag.batchProbeTool(map[string]string{
+		"class": "ssti",
+		"targets": `[
+			{"url":"` + srv.URL + `/render","parameter":"name"},
+			{"url":"` + srv.URL + `/clean","parameter":"x"}
+		]`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected go error: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("unexpected tool error: %s", res.Error)
+	}
+	if got, _ := res.Metadata["confirmed"].(int); got != 1 {
+		t.Fatalf("confirmed=%v want 1 (output: %s)", res.Metadata["confirmed"], res.Output)
+	}
+	var found bool
+	for _, h := range ag.scanCtx.Ledger.All() {
+		if h.VulnClass == "ssti" && strings.Contains(h.Endpoint, "/render") {
+			found = true
+			if h.Origin != "batch_probe" {
+				t.Errorf("origin = %q, want batch_probe", h.Origin)
+			}
+			if lastEvidence(h).Kind != "exploit" || lastEvidence(h).Source != "batch_probe" {
+				t.Errorf("evidence = %+v, want exploit/batch_probe", lastEvidence(h))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no ssti hypothesis recorded for /render")
+	}
+}
+
+// TestBatchProbePathTraversal confirms a directory that serves /etc/passwd via
+// raw ../ and records proven lfi evidence.
+func TestBatchProbePathTraversal(t *testing.T) {
+	srv := batchTraversalServer()
+	defer srv.Close()
+	ag := newBatchAgent(t, srv.URL)
+
+	res, err := ag.batchProbeTool(map[string]string{
+		"class":   "lfi",
+		"targets": `[{"url":"` + srv.URL + `/assets/plugin/"}]`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected go error: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("unexpected tool error: %s", res.Error)
+	}
+	if got, _ := res.Metadata["confirmed"].(int); got != 1 {
+		t.Fatalf("confirmed=%v want 1 (output: %s)", res.Metadata["confirmed"], res.Output)
+	}
+	if !strings.Contains(res.Output, "root:x:0:0") {
+		t.Errorf("proof missing captured file content: %s", res.Output)
+	}
+	var found bool
+	for _, h := range ag.scanCtx.Ledger.All() {
+		if h.VulnClass == "lfi" {
+			found = true
+			if h.Status != scanctx.HypothesisProven {
+				t.Errorf("lfi status = %q, want proven", h.Status)
+			}
+			if lastEvidence(h).Source != "batch_probe" {
+				t.Errorf("evidence source = %q, want batch_probe", lastEvidence(h).Source)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no lfi hypothesis recorded")
+	}
+}
+
+// TestBatchProbeXSSScreen flags an unencoded-reflection parameter as a candidate
+// (review), treats an HTML-encoded reflection as clean, and NEVER confirms or
+// writes to the ledger (reflection is not execution).
+func TestBatchProbeXSSScreen(t *testing.T) {
+	srv := batchProbeServer()
+	defer srv.Close()
+	ag := newBatchAgent(t, srv.URL)
+
+	res, err := ag.batchProbeTool(map[string]string{
+		"class": "xss",
+		"targets": `[
+			{"url":"` + srv.URL + `/echo","parameter":"q"},
+			{"url":"` + srv.URL + `/safe","parameter":"q"}
+		]`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected go error: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("unexpected tool error: %s", res.Error)
+	}
+	if got, _ := res.Metadata["confirmed"].(int); got != 0 {
+		t.Fatalf("confirmed=%v want 0 — the screen must never confirm", res.Metadata["confirmed"])
+	}
+	if got, _ := res.Metadata["review"].(int); got != 1 {
+		t.Fatalf("review=%v want 1 (the unencoded reflection candidate); output: %s", res.Metadata["review"], res.Output)
+	}
+	if got, _ := res.Metadata["clean"].(int); got != 1 {
+		t.Errorf("clean=%v want 1 (the HTML-encoded reflection)", res.Metadata["clean"])
+	}
+	if !strings.Contains(res.Output, "verify_xss") {
+		t.Errorf("candidate row should route to browser verify_xss: %s", res.Output)
+	}
+	if n := len(ag.scanCtx.Ledger.All()); n != 0 {
+		t.Fatalf("xss screen must not write to the ledger, got %d rows", n)
 	}
 }

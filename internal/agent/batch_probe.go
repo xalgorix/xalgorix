@@ -11,28 +11,35 @@
 // verdict table. The agent then reports the confirmed hits and digs into any
 // "needs review" rows — a handful of calls instead of dozens.
 //
-// Supported class: sqli (error-based, mirrors verify_sqli's baseline/broken/
-// balanced signature and sqliErrorVerdict). The dispatcher is structured so more
-// classes with a pure differential verdict (ssti, path traversal, xss) can be
-// added as small follow-ups.
+// Classes:
+//   - sqli — error-based, mirrors verify_sqli (baseline/broken/balanced + sqliErrorVerdict).
+//   - ssti — mirrors verify_ssti ({{a*b}}/${a*b} evaluates to its product + sstiEvalVerdict).
+//   - lfi  — path traversal, mirrors verify_path_traversal (missing-file baseline + raw ../etc/passwd + pathTraversalLeakVerdict).
+//   - xss  — a reflection SCREEN only. Reflection is not execution, so this never
+//     "confirms": it flags parameters whose raw marker reflects unencoded as
+//     candidates to confirm with the browser oracle (browser_action command=verify_xss).
 //
-// Safety: identical to verify_sqli. It resolves each target host internally and
-// ALWAYS scope-checks it with scopeguard.IsLocalOrListener (refusing the
-// operator's own machine/listener), honors the scan's request-rate policy and
-// cancellation between every request, uses the scan session auth, never follows
-// redirects, is disabled in passive mode, and is gated behind XALGORIX_BATCH_PROBE
-// (default off) so it ships dark for an A/B on vulnerability count before use.
+// Safety: identical to the single-target confirmers. It resolves each target host
+// internally and ALWAYS scope-checks it with scopeguard.IsLocalOrListener
+// (refusing the operator's own machine/listener), honors the scan's request-rate
+// policy and cancellation between every request, uses the scan session auth,
+// never follows redirects, is disabled in passive mode, and is gated behind
+// XALGORIX_BATCH_PROBE (default off) so it ships dark for an A/B on vulnerability
+// count before use.
 package agent
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools"
+	"github.com/xalgord/xalgorix/v4/internal/tools/httpclient"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
@@ -40,9 +47,13 @@ import (
 // against a target. The agent can call again for more.
 const batchProbeMaxTargets = 25
 
-// batchProbeTarget is one parameter to test. It mirrors the per-parameter args
-// of the single-target confirmers so a sweep item behaves identically to one
-// verify_sqli call.
+// batchProbeClasses lists the classes batch_probe dispatches. sqli/ssti/xss need
+// a parameter; lfi needs a candidate directory url (no parameter).
+var batchProbeClasses = map[string]bool{"sqli": true, "ssti": true, "lfi": true, "xss": true}
+
+// batchProbeTarget is one item to test. It mirrors the per-parameter args of the
+// single-target confirmers so a sweep item behaves identically to one verify_*
+// call.
 type batchProbeTarget struct {
 	URL          string `json:"url"`
 	Parameter    string `json:"parameter"`
@@ -57,10 +68,10 @@ type batchProbeTarget struct {
 func (a *Agent) registerBatchProbeTool(reg *tools.Registry) {
 	reg.Register(&tools.Tool{
 		Name:        "batch_probe",
-		Description: "Confirm one injection class across MANY parameters in a SINGLE call, instead of one verify_* call per parameter. Pass class=sqli and a JSON array of targets (each {url, parameter, ...}); it runs the same scope-gated, rate-limited baseline/broken/balanced sequence verify_sqli uses for every target, records exploit-proven evidence in the ledger for each CONFIRMED hit, and returns a compact per-target verdict table (CONFIRMED / review / clean / error) plus the DBMS-error proof for hits. Use it to sweep all of an endpoint's parameters, or a candidate list, at once — then report each confirmed hit as High CWE-89 and link the finding. Supported class: sqli. Disabled in passive mode. Max 25 targets per call.",
+		Description: "Run one deterministic check across MANY targets in a SINGLE call, instead of one verify_* call per target. Pass a class and a JSON array of targets; it runs the same scope-gated, rate-limited probe sequence the matching verify_* tool uses for every target, records exploit-proven ledger evidence for each CONFIRMED hit, and returns a compact per-target verdict table (confirmed / review / clean / error) with proof for hits. Classes: sqli (error-based SQLi, CWE-89), ssti (CWE-1336), lfi (path traversal / local file read, CWE-22), xss (REFLECTION SCREEN ONLY — flags parameters that reflect a marker unencoded as candidates to confirm with browser_action command=verify_xss; it never proves execution). Use it to sweep a whole endpoint's parameters, or a candidate list, at once. Disabled in passive mode. Max 25 targets per call.",
 		Parameters: []tools.Parameter{
-			{Name: "class", Description: "Vulnerability class to confirm across the targets. Supported: sqli (error-based SQL injection). Required.", Required: true},
-			{Name: "targets", Description: `JSON array of 1-25 targets. Each item is an object: {"url":"https://host/path","parameter":"id","method":"GET","base_value":"1","inject_in":"query"|"body","body_type":"json"|"form","base_body":"{...}"}. Instead of "url" you may pass "hypothesis_id":"H-7" to take the endpoint from a ledger hypothesis. "parameter" is always required per item. Required.`, Required: true},
+			{Name: "class", Description: "What to run across the targets: sqli | ssti | lfi | xss. Required.", Required: true},
+			{Name: "targets", Description: `JSON array of 1-25 targets. For sqli/ssti/xss each item is {"url":"https://host/path","parameter":"id", ...optional "method","base_value","inject_in":"query"|"body","body_type":"json"|"form","base_body"}; sqli supports body injection, ssti/xss screen the query string. For lfi each item is {"url":"https://host/dir/"} (a candidate file-serving DIRECTORY; no parameter). Instead of "url" you may pass "hypothesis_id":"H-7" to take the endpoint from a ledger hypothesis. Required.`, Required: true},
 		},
 		Execute: a.batchProbeTool,
 	})
@@ -77,24 +88,26 @@ func (a *Agent) batchProbeTool(args map[string]string) (tools.Result, error) {
 
 	class := strings.ToLower(strings.TrimSpace(args["class"]))
 	switch class {
-	case "sqli":
-		// supported
-	case "":
-		return tools.Result{Error: "class is required — supported: sqli."}, nil
-	default:
-		return tools.Result{Error: fmt.Sprintf("unsupported class %q — batch_probe currently supports: sqli. Use the dedicated verify_* tool for other classes.", class)}, nil
+	case "path", "path_traversal", "traversal":
+		class = "lfi"
+	}
+	if class == "" {
+		return tools.Result{Error: "class is required — one of: sqli, ssti, lfi, xss."}, nil
+	}
+	if !batchProbeClasses[class] {
+		return tools.Result{Error: fmt.Sprintf("unsupported class %q — batch_probe supports: sqli, ssti, lfi, xss. Use the dedicated verify_* tool for other classes.", class)}, nil
 	}
 
 	rawTargets := strings.TrimSpace(args["targets"])
 	if rawTargets == "" {
-		return tools.Result{Error: "targets is required — pass a JSON array of {url|hypothesis_id, parameter} objects."}, nil
+		return tools.Result{Error: "targets is required — pass a JSON array of target objects."}, nil
 	}
 	var targets []batchProbeTarget
 	if err := json.Unmarshal([]byte(rawTargets), &targets); err != nil {
 		return tools.Result{Error: fmt.Sprintf("targets must be a JSON array of objects: %v", err)}, nil
 	}
 	if len(targets) == 0 {
-		return tools.Result{Error: "targets is an empty array — pass at least one {url|hypothesis_id, parameter} object."}, nil
+		return tools.Result{Error: "targets is an empty array — pass at least one target object."}, nil
 	}
 	if len(targets) > batchProbeMaxTargets {
 		return tools.Result{Error: fmt.Sprintf("too many targets (%d) — batch_probe tests at most %d per call; split the list and call again.", len(targets), batchProbeMaxTargets)}, nil
@@ -106,25 +119,43 @@ func (a *Agent) batchProbeTool(args map[string]string) (tools.Result, error) {
 
 	for i, t := range targets {
 		label := fmt.Sprintf("#%d", i+1)
-		outcome := a.batchProbeSQLiOne(l, t)
+		outcome := a.batchProbeOne(class, l, t)
+		id := outcome.endpoint
+		if outcome.parameter != "" {
+			id += "  param=" + outcome.parameter
+		}
 		switch outcome.state {
 		case batchProbeConfirmed:
 			confirmedCount++
-			confirmedLines = append(confirmedLines, fmt.Sprintf("✅ %s  %s  param=%s  → CONFIRMED CWE-89 (%s, conf %.2f)", label, outcome.endpoint, outcome.parameter, outcome.hypothesisID, outcome.confidence))
-			proofBlocks = append(proofBlocks, fmt.Sprintf("── %s %s param=%s [%s]\n%s", label, outcome.endpoint, outcome.parameter, outcome.hypothesisID, outcome.proof))
+			confirmedLines = append(confirmedLines, fmt.Sprintf("✅ %s  %s  → CONFIRMED %s (%s, conf %.2f)", label, id, outcome.cwe, outcome.hypothesisID, outcome.confidence))
+			proofBlocks = append(proofBlocks, fmt.Sprintf("── %s %s [%s]\n%s", label, id, outcome.hypothesisID, outcome.proof))
 		case batchProbeReview:
-			reviewLines = append(reviewLines, fmt.Sprintf("🔎 %s  %s  param=%s  → review: %s", label, outcome.endpoint, outcome.parameter, outcome.note))
+			reviewLines = append(reviewLines, fmt.Sprintf("🔎 %s  %s  → %s", label, id, outcome.note))
 		case batchProbeClean:
-			cleanLines = append(cleanLines, fmt.Sprintf("•  %s  %s  param=%s  → clean", label, outcome.endpoint, outcome.parameter))
+			cleanLines = append(cleanLines, fmt.Sprintf("•  %s  %s  → clean", label, id))
 		default: // batchProbeError
-			errorLines = append(errorLines, fmt.Sprintf("⚠️ %s  param=%s  → error: %s", label, outcome.parameter, outcome.note))
+			ident := id
+			if strings.TrimSpace(ident) == "" {
+				ident = "param=" + outcome.parameter
+			}
+			errorLines = append(errorLines, fmt.Sprintf("⚠️ %s  %s  → error: %s", label, ident, outcome.note))
 		}
 	}
 
+	confirmHdr := "CONFIRMED (recorded in the ledger — report each and link the finding):"
+	if class == "xss" {
+		// xss never confirms; keep the section header honest if it is ever used.
+		confirmHdr = "CONFIRMED:"
+	}
+
 	var out strings.Builder
-	fmt.Fprintf(&out, "batch_probe class=sqli — %d target(s): %d confirmed, %d need review, %d clean, %d error.\n",
-		len(targets), confirmedCount, len(reviewLines), len(cleanLines), len(errorLines))
-	writeBatchSection(&out, "CONFIRMED (report each as High CWE-89 and link the finding):", confirmedLines)
+	reviewWord := "need review"
+	fmt.Fprintf(&out, "batch_probe class=%s — %d target(s): %d confirmed, %d %s, %d clean, %d error.\n",
+		class, len(targets), confirmedCount, len(reviewLines), reviewWord, len(cleanLines), len(errorLines))
+	if class == "xss" {
+		out.WriteString("(xss is a reflection screen: 'review' = marker reflected UNENCODED — confirm execution with browser_action command=verify_xss. Reflection is not proof.)\n")
+	}
+	writeBatchSection(&out, confirmHdr, confirmedLines)
 	writeBatchSection(&out, "NEEDS REVIEW:", reviewLines)
 	writeBatchSection(&out, "CLEAN:", cleanLines)
 	writeBatchSection(&out, "ERRORS:", errorLines)
@@ -136,7 +167,7 @@ func (a *Agent) batchProbeTool(args map[string]string) (tools.Result, error) {
 	return tools.Result{
 		Output: out.String(),
 		Metadata: map[string]any{
-			"class":     "sqli",
+			"class":     class,
 			"targets":   len(targets),
 			"confirmed": confirmedCount,
 			"review":    len(reviewLines),
@@ -159,66 +190,85 @@ type batchProbeOutcome struct {
 	state        batchProbeState
 	endpoint     string
 	parameter    string
+	cwe          string
 	note         string
 	proof        string
 	hypothesisID string
 	confidence   float64
 }
 
-// batchProbeSQLiOne runs the verify_sqli baseline/broken/balanced sequence for a
-// single target and records ledger evidence on confirmation. It reuses the same
-// helpers and verdict function as verify_sqli so a swept parameter is tested
-// byte-for-byte identically to a single verify_sqli call.
-func (a *Agent) batchProbeSQLiOne(l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
-	parameter := strings.TrimSpace(t.Parameter)
-	if parameter == "" {
-		return batchProbeOutcome{state: batchProbeError, note: "missing parameter"}
+// batchProbeOne dispatches a single target to the per-class runner.
+func (a *Agent) batchProbeOne(class string, l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
+	switch class {
+	case "sqli":
+		return a.batchProbeSQLiOne(l, t)
+	case "ssti":
+		return a.batchProbeSSTIOne(l, t)
+	case "lfi":
+		return a.batchProbePathTraversalOne(l, t)
+	case "xss":
+		return a.batchProbeXSSScreenOne(l, t)
+	default:
+		return batchProbeOutcome{state: batchProbeError, note: "unsupported class"}
 	}
+}
 
-	// Resolve the URL: explicit url wins, else the hypothesis endpoint.
+// resolveBatchTarget resolves a target's URL (explicit url or hypothesis
+// endpoint) to an absolute, scope-checked *url.URL, mirroring the single-target
+// confirmers' resolution and scope guard.
+func (a *Agent) resolveBatchTarget(l *scanctx.LedgerStore, t batchProbeTarget) (*url.URL, batchProbeOutcome, bool) {
 	rawEP := strings.TrimSpace(t.URL)
 	baseHint := ""
 	if rawEP == "" {
 		id := strings.TrimSpace(t.HypothesisID)
 		if id == "" {
-			return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: "one of url or hypothesis_id is required"}
+			return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, note: "one of url or hypothesis_id is required"}, false
 		}
 		h, ok := l.Get(id)
 		if !ok {
-			return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: fmt.Sprintf("unknown hypothesis id %q", id)}
+			return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, note: fmt.Sprintf("unknown hypothesis id %q", id)}, false
 		}
 		rawEP = strings.TrimSpace(h.Endpoint)
 		baseHint = strings.TrimSpace(h.Target)
 	}
-
 	absURL, err := a.resolveInjectionURL(rawEP, baseHint)
 	if err != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: err.Error()}
+		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, note: err.Error()}, false
 	}
 	u, perr := url.Parse(absURL)
 	if perr != nil || u.Host == "" {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: fmt.Sprintf("could not form a valid URL from %q", absURL)}
+		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, note: fmt.Sprintf("could not form a valid URL from %q", absURL)}, false
 	}
 	// PRIMARY scope protection: the loop gate can't see this internally-resolved
 	// host, so refuse the operator's own machine/listener here.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: fmt.Sprintf("%q resolves to the operator's own machine or local network, not the engagement target", u.Host)}
+		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("%q resolves to the operator's own machine or local network, not the engagement target", u.Host)}, false
+	}
+	return u, batchProbeOutcome{}, true
+}
+
+// batchProbeSQLiOne runs the verify_sqli baseline/broken/balanced sequence for a
+// single target and records ledger evidence on confirmation.
+func (a *Agent) batchProbeSQLiOne(l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
+	parameter := strings.TrimSpace(t.Parameter)
+	if parameter == "" {
+		return batchProbeOutcome{state: batchProbeError, note: "missing parameter"}
+	}
+	u, fail, ok := a.resolveBatchTarget(l, t)
+	if !ok {
+		fail.parameter = parameter
+		return fail
 	}
 
-	ip, ipErr := resolveInjectionPoint(map[string]string{
-		"inject_in": t.InjectIn,
-		"body_type": t.BodyType,
-		"base_body": t.BaseBody,
-	})
+	ip, ipErr := resolveInjectionPoint(map[string]string{"inject_in": t.InjectIn, "body_type": t.BodyType, "base_body": t.BaseBody})
 	if ipErr != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, note: ipErr.Error()}
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: ipErr.Error()}
 	}
 	method := ip.defaultMethod(t.Method)
 	baseVal := strings.TrimSpace(t.BaseValue)
 	if baseVal == "" {
 		baseVal = "1"
 	}
-
 	headers := a.probeAuthHeaders()
 	authed := len(headers) > 0
 
@@ -253,21 +303,18 @@ func (a *Agent) batchProbeSQLiOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 
 	confirmed, confidence, note := sqliErrorVerdict(baselineBody, brokenBody, balancedBody)
 	endpoint := u.EscapedPath()
+	if !confirmed {
+		return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, parameter: parameter, note: note}
+	}
 	authTag := ""
 	if authed {
 		authTag = " [authenticated]"
 	}
-	if !confirmed {
-		return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, parameter: parameter, note: note}
-	}
-
 	brokenExcerpt := boundedText(brokenBody, 600)
 	confirm := fmt.Sprintf("Error-based SQL injection CONFIRMED on parameter %q at %s%s: a single-quote payload provoked a DBMS error absent from the benign baseline — the input reaches a SQL query unsanitized (CWE-89).", parameter, endpoint, authTag)
 	proof := fmt.Sprintf("Baseline  %s=%s   → no SQL error.\nBroken    %s=%s'  → DBMS error:\n%s\nBalanced  %s=%s'' → %s\n%s",
-		parameter, baseVal,
-		parameter, baseVal, brokenExcerpt,
-		parameter, baseVal, ternary(reporting.LooksLikeSQLError(balancedBody), "still errored", "no SQL error (quote re-balanced)"),
-		note)
+		parameter, baseVal, parameter, baseVal, brokenExcerpt,
+		parameter, baseVal, ternary(reporting.LooksLikeSQLError(balancedBody), "still errored", "no SQL error (quote re-balanced)"), note)
 
 	h := l.Upsert(scanctx.Hypothesis{
 		Title:      "Error-based SQL injection at " + endpoint,
@@ -280,25 +327,214 @@ func (a *Agent) batchProbeSQLiOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 		Origin:     "batch_probe",
 		NextAction: "Report as High SQL injection (CWE-89, CVSS vector with C:H) using the DBMS error as proof, then link the finding via add_hypothesis_evidence(kind=finding_ref).",
 	})
-	l.AddEvidence(h.ID, scanctx.Evidence{
-		Kind:       "exploit",
-		Summary:    confirm,
-		Request:    brokenReqLine,
-		Response:   brokenExcerpt,
-		Confidence: confidence,
-		AgentID:    a.ledgerOrigin(),
-		Source:     "batch_probe",
-	})
+	l.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Summary: confirm, Request: brokenReqLine, Response: brokenExcerpt, Confidence: confidence, AgentID: a.ledgerOrigin(), Source: "batch_probe"})
 	a.settleVerifierHypothesis(l, h.ID, true, "")
 
-	return batchProbeOutcome{
-		state:        batchProbeConfirmed,
-		endpoint:     endpoint,
-		parameter:    parameter,
-		proof:        proof,
-		hypothesisID: h.ID,
-		confidence:   confidence,
+	return batchProbeOutcome{state: batchProbeConfirmed, endpoint: endpoint, parameter: parameter, cwe: "CWE-89", proof: proof, hypothesisID: h.ID, confidence: confidence}
+}
+
+// batchProbeSSTIOne runs the verify_ssti baseline + {{a*b}}/${a*b} probe sequence
+// for one query parameter and records ledger evidence on confirmation.
+func (a *Agent) batchProbeSSTIOne(l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
+	parameter := strings.TrimSpace(t.Parameter)
+	if parameter == "" {
+		return batchProbeOutcome{state: batchProbeError, note: "missing parameter"}
 	}
+	u, fail, ok := a.resolveBatchTarget(l, t)
+	if !ok {
+		fail.parameter = parameter
+		return fail
+	}
+	endpoint := u.EscapedPath()
+	method := strings.ToUpper(strings.TrimSpace(t.Method))
+	if method == "" {
+		method = "GET"
+	}
+	baseVal := strings.TrimSpace(t.BaseValue)
+	if baseVal == "" {
+		baseVal = "xalg"
+	}
+	headers := a.probeAuthHeaders()
+	authed := len(headers) > 0
+
+	opA := randRange(211, 989)
+	opB := randRange(211, 989)
+	product := strconv.Itoa(opA * opB)
+
+	baselineURL, e0 := withQueryParam(u, parameter, baseVal)
+	if e0 != nil {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: "could not build baseline URL"}
+	}
+	if stop := a.injectionRateGate(); stop != "" {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
+	}
+	baselineBody, _, bErr := a.sendInjectionRequest(method, baselineURL, "", "", headers)
+	if bErr != nil {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: fmt.Sprintf("baseline request failed: %v", bErr)}
+	}
+
+	probes := []struct{ family, payload string }{
+		{"Jinja2/Twig/Nunjucks", fmt.Sprintf("{{%d*%d}}", opA, opB)},
+		{"Freemarker/JSP-EL/Velocity", fmt.Sprintf("${%d*%d}", opA, opB)},
+	}
+	lastNote := ""
+	for _, p := range probes {
+		if stop := a.injectionRateGate(); stop != "" {
+			return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
+		}
+		probeURL, e := withQueryParam(u, parameter, p.payload)
+		if e != nil {
+			continue
+		}
+		probeBody, probeReqLine, pErr := a.sendInjectionRequest(method, probeURL, "", "", headers)
+		if pErr != nil {
+			return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: fmt.Sprintf("%s probe failed: %v", p.family, pErr)}
+		}
+		confirmed, note := sstiEvalVerdict(baselineBody, probeBody, product)
+		lastNote = note
+		if !confirmed {
+			continue
+		}
+		authTag := ""
+		if authed {
+			authTag = " [authenticated]"
+		}
+		excerpt := boundedText(probeBody, 600)
+		confirm := fmt.Sprintf("Server-side template injection CONFIRMED on parameter %q at %s%s (%s engine): the payload %s was evaluated server-side to %s (CWE-1336).", parameter, endpoint, authTag, p.family, p.payload, product)
+		proof := fmt.Sprintf("Baseline %s=%s → product %s absent.\nProbe    %s=%s → response contains the evaluated product %s:\n%s\n%s", parameter, baseVal, product, parameter, p.payload, product, excerpt, note)
+		h := l.Upsert(scanctx.Hypothesis{
+			Title:      "Server-side template injection at " + endpoint,
+			VulnClass:  "ssti",
+			Endpoint:   endpoint,
+			Parameter:  parameter,
+			Target:     baseURLOf(u),
+			Confidence: 0.9,
+			Status:     scanctx.HypothesisTesting,
+			Origin:     "batch_probe",
+			NextAction: "Report as High server-side template injection (CWE-1336) using the evaluated arithmetic as proof; link the finding via add_hypothesis_evidence(kind=finding_ref).",
+		})
+		l.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Summary: confirm, Request: probeReqLine, Response: excerpt, Confidence: 0.9, AgentID: a.ledgerOrigin(), Source: "batch_probe"})
+		a.settleVerifierHypothesis(l, h.ID, true, "")
+		return batchProbeOutcome{state: batchProbeConfirmed, endpoint: endpoint, parameter: parameter, cwe: "CWE-1336", proof: proof, hypothesisID: h.ID, confidence: 0.9}
+	}
+	if lastNote == "" {
+		lastNote = "neither {{a*b}} nor ${a*b} evaluated to its product."
+	}
+	return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, parameter: parameter, note: lastNote}
+}
+
+// batchProbePathTraversalOne runs the verify_path_traversal missing-file baseline
+// + raw depth-2/4/8 ../etc/passwd sequence for one candidate directory and
+// records captured evidence on confirmation.
+func (a *Agent) batchProbePathTraversalOne(l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
+	u, fail, ok := a.resolveBatchTarget(l, t)
+	if !ok {
+		return fail
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return batchProbeOutcome{state: batchProbeError, endpoint: u.EscapedPath(), note: "a valid HTTP(S) candidate directory is required"}
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return batchProbeOutcome{state: batchProbeError, endpoint: u.EscapedPath(), note: "pass the candidate directory URL without a query or fragment"}
+	}
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+		u.RawPath = ""
+	}
+	endpoint := u.EscapedPath()
+	baseURL := u.String()
+	headers := a.probeAuthHeaders()
+
+	if stop := a.injectionRateGate(); stop != "" {
+		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: stop}
+	}
+	baselineURL := baseURL + "xalgorix-missing-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	baseline, err := httpclient.SendRaw(httpclient.RawRequest{Method: "GET", URL: baselineURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
+	if err != nil {
+		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: fmt.Sprintf("baseline request failed: %v", err)}
+	}
+	for _, depth := range []int{2, 4, 8} {
+		if stop := a.injectionRateGate(); stop != "" {
+			return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: stop}
+		}
+		probeURL := baseURL + strings.Repeat("../", depth) + "etc/passwd"
+		probe, probeErr := httpclient.SendRaw(httpclient.RawRequest{Method: "GET", URL: probeURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
+		if probeErr != nil {
+			return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: fmt.Sprintf("depth-%d request failed: %v", depth, probeErr)}
+		}
+		if !pathTraversalLeakVerdict(string(baseline.Body), string(probe.Body)) {
+			continue
+		}
+		excerpt := boundedText(string(probe.Body), 600)
+		confirm := fmt.Sprintf("Path traversal/local file read CONFIRMED at %s (CWE-22): a raw depth-%d ../ request returned /etc/passwd-style content absent from the missing-file baseline.", endpoint, depth)
+		proof := fmt.Sprintf("Baseline GET %s → HTTP %d; no passwd content.\nProbe GET %s → HTTP %d; response excerpt:\n%s", baselineURL, baseline.StatusCode, probeURL, probe.StatusCode, excerpt)
+		h := l.Upsert(scanctx.Hypothesis{
+			Title:      "Path traversal at " + endpoint,
+			VulnClass:  "lfi",
+			Endpoint:   endpoint,
+			Target:     baseURLOf(u),
+			Confidence: 0.95,
+			Status:     scanctx.HypothesisTesting,
+			Origin:     "batch_probe",
+			NextAction: "Report the confirmed local file read as CWE-22 with the captured response as proof; link the finding via add_hypothesis_evidence(kind=finding_ref).",
+		})
+		l.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Summary: confirm, Request: "GET " + probeURL, Response: excerpt, Confidence: 0.95, AgentID: a.ledgerOrigin(), Source: "batch_probe"})
+		l.SetStatus(h.ID, scanctx.HypothesisProven, "raw traversal request returned captured local-file content")
+		return batchProbeOutcome{state: batchProbeConfirmed, endpoint: endpoint, cwe: "CWE-22", proof: proof, hypothesisID: h.ID, confidence: 0.95}
+	}
+	return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, note: "no raw depth-2/4/8 ../etc/passwd request returned recognizable /etc/passwd content absent from the baseline."}
+}
+
+// batchProbeXSSScreenOne is a reflection SCREEN, not a confirmer: reflection is
+// not execution. It sends one marker with raw angle brackets in the query
+// parameter and flags the target for browser confirmation only when the raw
+// marker reflects unencoded in the response. It never records ledger evidence
+// and never returns Confirmed.
+func (a *Agent) batchProbeXSSScreenOne(l *scanctx.LedgerStore, t batchProbeTarget) batchProbeOutcome {
+	parameter := strings.TrimSpace(t.Parameter)
+	if parameter == "" {
+		return batchProbeOutcome{state: batchProbeError, note: "missing parameter"}
+	}
+	u, fail, ok := a.resolveBatchTarget(l, t)
+	if !ok {
+		fail.parameter = parameter
+		return fail
+	}
+	endpoint := u.EscapedPath()
+	method := strings.ToUpper(strings.TrimSpace(t.Method))
+	if method == "" {
+		method = "GET"
+	}
+	headers := a.probeAuthHeaders()
+
+	nonce := strconv.FormatInt(time.Now().UnixNano(), 36) + strconv.Itoa(randRange(1000, 9999))
+	rawMarker := "<xalg" + nonce + ">"
+	encodedMarker := "&lt;xalg" + nonce + "&gt;"
+
+	if stop := a.injectionRateGate(); stop != "" {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
+	}
+	probeURL, e := withQueryParam(u, parameter, rawMarker)
+	if e != nil {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: "could not build probe URL"}
+	}
+	body, _, pErr := a.sendInjectionRequest(method, probeURL, "", "", headers)
+	if pErr != nil {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: fmt.Sprintf("probe request failed: %v", pErr)}
+	}
+	if strings.Contains(body, rawMarker) {
+		return batchProbeOutcome{
+			state:     batchProbeReview,
+			endpoint:  endpoint,
+			parameter: parameter,
+			note:      "marker reflected UNENCODED (candidate) — confirm execution with browser_action command=verify_xss (reflection is not proof).",
+		}
+	}
+	note := "marker not reflected — no XSS candidate here."
+	if strings.Contains(body, encodedMarker) {
+		note = "marker reflected but HTML-ENCODED — output encoding present, not a candidate."
+	}
+	return batchProbeOutcome{state: batchProbeClean, endpoint: endpoint, parameter: parameter, note: note}
 }
 
 // writeBatchSection appends a titled block of lines when the block is non-empty.

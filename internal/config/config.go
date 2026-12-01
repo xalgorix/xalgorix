@@ -104,8 +104,10 @@ type Config struct {
 	SystemPromptCoreOnly bool
 
 	// BatchProbe registers the batch_probe tool: it runs a deterministic
-	// injection confirmer (currently sqli, mirroring verify_sqli) across many
-	// parameters in a single tool call. Each tool call re-sends the whole
+	// check across many targets in a single tool call — the confirmers for
+	// sqli (CWE-89), ssti (CWE-1336) and lfi/path traversal (CWE-22), plus an
+	// xss reflection screen that routes candidates to the browser oracle.
+	// Each tool call re-sends the whole
 	// working context, so confirming a class one parameter at a time is
 	// dominated by that fixed per-call cost; batching the sweep cuts the number
 	// of iterations for the repetitive confirmation work without changing how a
