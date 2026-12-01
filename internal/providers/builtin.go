@@ -242,6 +242,14 @@ var builtinList = []Entry{
 		AuthMethods: []string{"api_key"},
 	},
 	{
+		ID:          "morse",
+		DisplayName: "Morse",
+		BaseURL:     "https://inference.trymorse.ai/v1",
+		HeaderStyle: "openai",
+		AuthMethods: []string{"api_key"},
+		Notes:       "Private OpenAI-compatible API whose catalog includes uncensored open-weight models (for example z-ai/glm-5.3-flash-uncensored). Model IDs are vendor-prefixed; choose Custom model for any ID returned by GET /v1/models.",
+	},
+	{
 		ID:          "nvidia",
 		DisplayName: "NVIDIA",
 		BaseURL:     "https://integrate.api.nvidia.com/v1",

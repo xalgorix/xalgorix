@@ -138,6 +138,22 @@ func TestBuiltin_RuncrateConfiguration(t *testing.T) {
 	}
 }
 
+func TestBuiltin_MorseConfiguration(t *testing.T) {
+	entry, ok := LookupBuiltin("morse")
+	if !ok {
+		t.Fatal("Morse provider is missing from the built-in catalog")
+	}
+	if entry.BaseURL != "https://inference.trymorse.ai/v1" {
+		t.Errorf("Morse BaseURL = %q, want https://inference.trymorse.ai/v1", entry.BaseURL)
+	}
+	if entry.HeaderStyle != "openai" {
+		t.Errorf("Morse HeaderStyle = %q, want openai", entry.HeaderStyle)
+	}
+	if len(entry.AuthMethods) != 1 || entry.AuthMethods[0] != "api_key" {
+		t.Errorf("Morse AuthMethods = %v, want [api_key]", entry.AuthMethods)
+	}
+}
+
 func TestBuiltin_ZAIConfigurations(t *testing.T) {
 	tests := []struct {
 		id      string
