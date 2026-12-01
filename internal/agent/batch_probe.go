@@ -449,7 +449,7 @@ func (a *Agent) batchProbePathTraversalOne(l *scanctx.LedgerStore, t batchProbeT
 		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: stop}
 	}
 	baselineURL := baseURL + "xalgorix-missing-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	baseline, err := httpclient.SendRaw(httpclient.RawRequest{Method: "GET", URL: baselineURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
+	baseline, err := a.sendRaw(httpclient.RawRequest{Method: "GET", URL: baselineURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
 	if err != nil {
 		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: fmt.Sprintf("baseline request failed: %v", err)}
 	}
@@ -458,7 +458,7 @@ func (a *Agent) batchProbePathTraversalOne(l *scanctx.LedgerStore, t batchProbeT
 			return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: stop}
 		}
 		probeURL := baseURL + strings.Repeat("../", depth) + "etc/passwd"
-		probe, probeErr := httpclient.SendRaw(httpclient.RawRequest{Method: "GET", URL: probeURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
+		probe, probeErr := a.sendRaw(httpclient.RawRequest{Method: "GET", URL: probeURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
 		if probeErr != nil {
 			return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: fmt.Sprintf("depth-%d request failed: %v", depth, probeErr)}
 		}
