@@ -659,6 +659,14 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 		a.registerBatchProbeTool(reg)
 	}
 
+	// Batch shell execution (flag-gated, default off): run several independent
+	// commands in one call, collapsing the one-command-per-iteration analysis/
+	// recon loop into fewer LLM requests. A/B on request count and findings
+	// before enabling (XALGORIX_BATCH_EXEC).
+	if a.cfg != nil && a.cfg.BatchExec {
+		terminal.RegisterBatchExec(reg)
+	}
+
 	// Create cancellable context
 	a.ctx, a.cancel = context.WithCancel(a.ctx)
 	// Wire context to LLM client so cancel interrupts pending HTTP requests
