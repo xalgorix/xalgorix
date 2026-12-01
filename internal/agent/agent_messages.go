@@ -199,6 +199,18 @@ func (a *Agent) compactThresholdBytes() int {
 	return int(float64(window)*ratio) * bytesPerTokenEstimate
 }
 
+// messageBytes estimates the serialized size of one message for the compaction
+// byte budget: Content plus any native tool-call payload (tool name + JSON
+// arguments), which lives in structured fields (XALGORIX_NATIVE_TOOL_CALLS)
+// rather than Content and would otherwise go uncounted.
+func messageBytes(m llm.Message) int {
+	n := len(m.Content)
+	for _, tc := range m.ToolCalls {
+		n += len(tc.Function.Name) + len(tc.Function.Arguments)
+	}
+	return n
+}
+
 // shouldPruneBeforeLLM reports whether the agent's current message buffer
 // would serialize larger than the configured compaction ceiling and therefore
 // should be pruned before the next outbound LLM call. Cheap byte-count
@@ -220,7 +232,7 @@ func (a *Agent) shouldPruneBeforeLLM() bool {
 
 	size := 0
 	for i := range a.messages {
-		size += len(a.messages[i].Content) + perMessageOverheadBytes
+		size += messageBytes(a.messages[i]) + perMessageOverheadBytes
 		if size > threshold {
 			return true
 		}
@@ -242,7 +254,7 @@ func (a *Agent) pruneMessages() {
 	}
 	size := 0
 	for i := range a.messages {
-		size += len(a.messages[i].Content) + perMessageOverheadBytes
+		size += messageBytes(a.messages[i]) + perMessageOverheadBytes
 	}
 	if size <= threshold && len(a.messages) <= maxMessagesBeforePrune {
 		return
@@ -292,7 +304,7 @@ func (a *Agent) pruneMessages() {
 	// preserves the structured takeaways of anything trimmed here).
 	for _, msg := range a.messages[cutoff:] {
 		if len(msg.Content) > maxRecentMsgBytes {
-			msg.Content = msg.Content[:maxRecentMsgBytes] + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW — re-run with grep/head/jq to re-extract specific data if needed]"
+			msg.Content = trimToValidUTF8(msg.Content, maxRecentMsgBytes) + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW — re-run with grep/head/jq to re-extract specific data if needed]"
 		}
 		pruned = append(pruned, msg)
 	}
@@ -320,7 +332,7 @@ func (a *Agent) forcePruneMessages() {
 	if len(a.messages) <= 3 {
 		// Nothing meaningful to prune — truncate the system prompt if huge
 		if len(a.messages) > 0 && len(a.messages[0].Content) > 8000 {
-			a.messages[0].Content = a.messages[0].Content[:8000] + "\n\n[SYSTEM PROMPT TRUNCATED TO FIT CONTEXT WINDOW]"
+			a.messages[0].Content = trimToValidUTF8(a.messages[0].Content, 8000) + "\n\n[SYSTEM PROMPT TRUNCATED TO FIT CONTEXT WINDOW]"
 			log.Printf("[agent] Force-pruned: truncated oversized system prompt")
 		}
 		return
@@ -359,7 +371,7 @@ func (a *Agent) forcePruneMessages() {
 	// Keep recent messages, but truncate any that are excessively long.
 	for _, msg := range a.messages[cutoff:] {
 		if len(msg.Content) > maxRecentMsgBytes {
-			msg.Content = msg.Content[:maxRecentMsgBytes] + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW]"
+			msg.Content = trimToValidUTF8(msg.Content, maxRecentMsgBytes) + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW]"
 		}
 		pruned = append(pruned, msg)
 	}
@@ -392,7 +404,14 @@ func compactMessages(msgs []llm.Message) string {
 
 		// Extract tool calls and counts
 		if msg.Role == "assistant" {
-			// Count tool call patterns: <function=tool_name>
+			// Native tool calls carry the invocation in structured fields, not
+			// the Content text (XALGORIX_NATIVE_TOOL_CALLS), so count them directly.
+			for _, tc := range msg.ToolCalls {
+				if name := strings.TrimSpace(tc.Function.Name); name != "" {
+					toolsRun[name]++
+				}
+			}
+			// XML-dialect tool calls appear inline as <function=tool_name>.
 			for _, line := range strings.Split(content, "\n") {
 				if strings.HasPrefix(strings.TrimSpace(line), "<function=") {
 					name := strings.TrimPrefix(strings.TrimSpace(line), "<function=")
@@ -404,8 +423,9 @@ func compactMessages(msgs []llm.Message) string {
 			}
 		}
 
-		// Extract tool results with findings
-		if msg.Role == "user" {
+		// Extract tool results with findings. Native tool results arrive as
+		// role:"tool"; the XML dialect feeds them back as role:"user".
+		if msg.Role == "user" || msg.Role == "tool" {
 			// Look for vulnerability/finding indicators in tool results
 			lower := strings.ToLower(content)
 			if strings.Contains(lower, "vulnerability") || strings.Contains(lower, "injection") ||
