@@ -82,7 +82,7 @@ func (a *Agent) batchExecTool(args map[string]string) (tools.Result, error) {
 		return tools.Result{Error: "commands is required — pass a JSON array of independent shell command strings."}, nil
 	}
 	var items []batchExecItem
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+	if err := decodeToolListArg(raw, &items); err != nil {
 		return tools.Result{Error: fmt.Sprintf("commands must be a JSON array of command strings or {label, command} objects: %v", err)}, nil
 	}
 	if len(items) == 0 {

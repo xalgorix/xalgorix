@@ -29,7 +29,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -103,7 +102,7 @@ func (a *Agent) batchProbeTool(args map[string]string) (tools.Result, error) {
 		return tools.Result{Error: "targets is required — pass a JSON array of target objects."}, nil
 	}
 	var targets []batchProbeTarget
-	if err := json.Unmarshal([]byte(rawTargets), &targets); err != nil {
+	if err := decodeToolListArg(rawTargets, &targets); err != nil {
 		return tools.Result{Error: fmt.Sprintf("targets must be a JSON array of objects: %v", err)}, nil
 	}
 	if len(targets) == 0 {
