@@ -346,10 +346,15 @@ func TestNormalizeNativeToolHistoryDemotesOrphan(t *testing.T) {
 		{Role: "user", Content: "next"},
 	}
 	out := NormalizeNativeToolHistory(in)
-	// No assistant turn carries tool calls, so this is not a native history at
-	// all and must pass through untouched.
-	if !reflect.DeepEqual(in, out) {
-		t.Fatalf("non-native history changed: %+v", out)
+	// No assistant turn carries tool calls, but a role:"tool" message only
+	// exists on the native channel, and a result with no call is rejected by
+	// the provider. It must be demoted like any other orphan.
+	want := []Message{
+		{Role: "user", Content: "(tool result) stale"},
+		{Role: "user", Content: "next"},
+	}
+	if !reflect.DeepEqual(out, want) {
+		t.Fatalf("orphan with no tool calls left in history:\ngot  %+v\nwant %+v", out, want)
 	}
 
 	in2 := []Message{
@@ -362,5 +367,21 @@ func TestNormalizeNativeToolHistoryDemotesOrphan(t *testing.T) {
 		if m.Role == "tool" && m.ToolCallID == "gone" {
 			t.Fatalf("orphaned tool result was not demoted: %+v", out2)
 		}
+	}
+
+	// The demoted result stays where it was, ahead of later turns, so it is
+	// not read as the answer to a newer call.
+	in3 := []Message{
+		{Role: "tool", ToolCallID: "gone", Content: "stale"},
+		{Role: "assistant", Content: "", ToolCalls: []MessageToolCall{{ID: "d0"}}},
+		{Role: "tool", ToolCallID: "d0", Content: "fresh"},
+	}
+	want3 := []Message{
+		{Role: "user", Content: "(tool result) stale"},
+		{Role: "assistant", Content: "", ToolCalls: []MessageToolCall{{ID: "d0"}}},
+		{Role: "tool", ToolCallID: "d0", Content: "fresh"},
+	}
+	if out3 := NormalizeNativeToolHistory(in3); !reflect.DeepEqual(out3, want3) {
+		t.Fatalf("demoted orphan moved:\ngot  %+v\nwant %+v", out3, want3)
 	}
 }
