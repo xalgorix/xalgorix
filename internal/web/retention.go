@@ -54,27 +54,52 @@ func reservedTopLevelEntry(name string) bool {
 // retentionCheckInterval is how often the retention sweeper wakes up to
 // look for expired scans. Retention is measured in days, so an hourly
 // cadence is more than fine and keeps the sweep cheap. The first sweep
-// runs immediately on startup so a freshly-configured retention window
-// takes effect without waiting a full interval.
-const retentionCheckInterval = time.Hour
+// runs immediately on startup so a configured retention window takes
+// effect without waiting a full interval. A var so tests can shorten it.
+var retentionCheckInterval = time.Hour
+
+// liveRetentionDays returns the retention window currently configured. The
+// Settings page hot-applies XALGORIX_SCAN_RETENTION_DAYS to s.cfg under
+// settingsMu, so the sweeper reads it there on every pass instead of keeping
+// the value it saw at startup.
+func (s *Server) liveRetentionDays() int {
+	if s.cfg == nil {
+		return 0
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	return s.cfg.ScanRetentionDays
+}
 
 // startRetentionSweeper runs the background loop that prunes scan output
-// directories older than cfg.ScanRetentionDays. It is a no-op (returns
-// immediately) when retention is disabled (days <= 0), so the goroutine
-// is only kept alive when there is work to do.
+// directories older than the configured retention window. Each pass reads
+// the live setting, so changing it on the Settings page applies without a
+// restart: 0 (or less) stops deletion from the next pass on, and a positive
+// value starts it within one interval.
 //
 // The loop honors s.shutdownChan like startScheduler so it tears down
 // cleanly when the server stops.
 func (s *Server) startRetentionSweeper() {
-	if s.cfg == nil || s.cfg.ScanRetentionDays <= 0 {
-		return // retention disabled — keep scans forever
+	if s.cfg == nil {
+		return
 	}
-	days := s.cfg.ScanRetentionDays
-	log.Printf("[RETENTION] Started: pruning scan data older than %d day(s) under %s", days, s.dataDir)
+	lastDays := 0
+	sweep := func() {
+		days := s.liveRetentionDays()
+		if days != lastDays {
+			if days > 0 {
+				log.Printf("[RETENTION] Pruning scan data older than %d day(s) under %s", days, s.dataDir)
+			} else {
+				log.Printf("[RETENTION] Disabled: keeping all scans")
+			}
+			lastDays = days
+		}
+		s.pruneExpiredScans(days)
+	}
 
-	// Run one sweep immediately so a newly-set retention window applies
+	// Run one sweep immediately so a configured retention window applies
 	// without waiting a full interval.
-	s.pruneExpiredScans(days)
+	sweep()
 
 	ticker := time.NewTicker(retentionCheckInterval)
 	defer ticker.Stop()
@@ -84,7 +109,7 @@ func (s *Server) startRetentionSweeper() {
 			log.Printf("[RETENTION] Stopping retention sweeper")
 			return
 		case <-ticker.C:
-			s.pruneExpiredScans(days)
+			sweep()
 		}
 	}
 }

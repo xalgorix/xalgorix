@@ -1194,9 +1194,9 @@ func (s *Server) Start() error {
 	// Start the background scheduler
 	go s.startScheduler()
 
-	// Start the scan-retention sweeper. It self-disables (returns
-	// immediately) when XALGORIX_SCAN_RETENTION_DAYS is 0, so this is a
-	// no-op for installs that want to keep scans forever.
+	// Start the scan-retention sweeper. It re-reads
+	// XALGORIX_SCAN_RETENTION_DAYS on every pass and deletes nothing while it
+	// is 0, so installs that keep scans forever only pay for an hourly wake-up.
 	go s.startRetentionSweeper()
 
 	// Reap expired session cookies in the background so the auth map cannot
