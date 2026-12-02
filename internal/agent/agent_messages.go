@@ -718,16 +718,32 @@ func archiveToolResultMarker(id string) string {
 	return fmt.Sprintf("%s%s — call read_tool_output(id=\"%s\") for the untruncated original]", archiveMarkerPrefix, id, id)
 }
 
-// trimToValidUTF8 cuts s to at most maxBytes on a rune boundary.
+// trimToValidUTF8 cuts s to at most maxBytes without splitting a multi-byte
+// rune at the cut. Only the cut point moves: bytes earlier in s that are not
+// valid UTF-8 (binary or Latin-1 tool output) are kept, so one stray byte near
+// the start cannot shrink the result to almost nothing. The JSON encoder turns
+// such bytes into U+FFFD when the message is sent.
 func trimToValidUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := s[:maxBytes]
-	for len(cut) > 0 && !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
+	cut := maxBytes
+	// Find the last rune that starts before the cut; only one starting within
+	// utf8.UTFMax-1 bytes of it can reach past it. Back off to its first byte
+	// when it is a real multi-byte rune that does.
+	for start := cut - 1; start >= 0 && start > cut-utf8.UTFMax; start-- {
+		if !utf8.RuneStart(s[start]) {
+			continue
+		}
+		if r, size := utf8.DecodeRuneInString(s[start:]); (r != utf8.RuneError || size > 1) && start+size > cut {
+			cut = start
+		}
+		break
 	}
-	return cut
+	return s[:cut]
 }
 
 // ageOutToolOutputs replaces tool-result messages older than the active window
