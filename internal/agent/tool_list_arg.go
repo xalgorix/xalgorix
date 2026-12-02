@@ -51,8 +51,9 @@ var xmlEntityUnescaper = strings.NewReplacer(
 
 // decodeToolListArg unmarshals a JSON-array argument into dst, a pointer to a
 // slice. It tries the raw value as-is first; only if that fails does it attempt
-// to recover the <item>-wrapped form, then a single element passed without its
-// enclosing array. On success dst holds the decoded slice and the return is nil;
+// to recover the <item>-wrapped form, a single element passed without its
+// enclosing array, then an invalid-escape repair. On success dst holds the
+// decoded slice and the return is nil;
 // otherwise the original strict-parse error is returned and dst must not be used.
 func decodeToolListArg(raw string, dst any) error {
 	raw = strings.TrimSpace(raw)
@@ -71,6 +72,20 @@ func decodeToolListArg(raw string, dst any) error {
 	if isLikelySingleJSONElement(raw) {
 		if json.Unmarshal([]byte("["+raw+"]"), dst) == nil {
 			return nil
+		}
+	}
+	// Recovery 3: the model wrote a valid array/object but over-escaped a shell,
+	// regex or XML metacharacter inside a string (e.g. \[ in an XXE DOCTYPE),
+	// which JSON rejects as an invalid escape. Rewrite each invalid \X to a
+	// literal backslash and retry the array parse and the single-element wrap.
+	if repaired, changed := repairJSONStringEscapes(raw); changed {
+		if json.Unmarshal([]byte(repaired), dst) == nil {
+			return nil
+		}
+		if isLikelySingleJSONElement(repaired) {
+			if json.Unmarshal([]byte("["+repaired+"]"), dst) == nil {
+				return nil
+			}
 		}
 	}
 	return strictErr
@@ -147,4 +162,75 @@ func isLikelySingleJSONElement(raw string) bool {
 		return json.Valid([]byte(raw))
 	}
 	return false
+}
+
+// repairJSONStringEscapes rewrites invalid JSON string escapes into a literal
+// backslash. Writing a shell command freehand, the model often leaves a
+// backslash before a regex/glob/XML metacharacter (\[ \] \. \( ...) or an XML
+// DOCTYPE's internal subset; JSON allows a backslash only before " \ / b f n r t
+// or u+4hex and refuses the rest, so the whole list argument is rejected. Each
+// invalid \X (plus a trailing backslash, and \u not followed by four hex digits)
+// becomes \\X, which parses back to the literal backslash the model meant. Only
+// backslashes inside strings are touched, and changed is false when the input
+// holds no invalid escape, so a well-formed value is never altered.
+func repairJSONStringEscapes(s string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	bs := []byte(s)
+	inString, changed := false, false
+	for i := 0; i < len(bs); i++ {
+		c := bs[i]
+		if !inString {
+			b.WriteByte(c)
+			if c == '"' {
+				inString = true
+			}
+			continue
+		}
+		if c == '"' {
+			b.WriteByte(c)
+			inString = false
+			continue
+		}
+		if c != '\\' {
+			b.WriteByte(c)
+			continue
+		}
+		// c is a backslash inside a string: inspect the escaped byte.
+		if i+1 >= len(bs) {
+			b.WriteByte('\\')
+			b.WriteByte('\\')
+			changed = true
+			continue
+		}
+		switch n := bs[i+1]; n {
+		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			b.WriteByte('\\')
+			b.WriteByte(n)
+			i++
+		case 'u':
+			if i+6 <= len(bs) && isHexByte(bs[i+2]) && isHexByte(bs[i+3]) && isHexByte(bs[i+4]) && isHexByte(bs[i+5]) {
+				b.WriteByte('\\')
+				b.Write(bs[i+1 : i+6])
+				i += 5
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte('\\')
+				b.WriteByte(n)
+				i++
+				changed = true
+			}
+		default:
+			b.WriteByte('\\')
+			b.WriteByte('\\')
+			b.WriteByte(n)
+			i++
+			changed = true
+		}
+	}
+	return b.String(), changed
+}
+
+func isHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }

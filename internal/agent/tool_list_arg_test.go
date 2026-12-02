@@ -213,3 +213,70 @@ func TestParsePreconditionsItemWrapped(t *testing.T) {
 		})
 	}
 }
+
+// TestDecodeToolListArgRepairsInvalidEscapes covers the second observed
+// native-tool-call failure: a valid JSON array/object whose command string
+// over-escapes a regex/XML metacharacter (\[ \]), which strict JSON rejects.
+func TestDecodeToolListArgRepairsInvalidEscapes(t *testing.T) {
+	t.Run("regex brackets in a command", func(t *testing.T) {
+		raw := `[{"label":"grep","command":"grep '\[abc\]' file"}]`
+		var got []batchExecItem
+		if err := decodeToolListArg(raw, &got); err != nil {
+			t.Fatalf("decodeToolListArg returned error: %v", err)
+		}
+		if len(got) != 1 || got[0].Command != `grep '\[abc\]' file` {
+			t.Fatalf("got %+v, want command %q", got, `grep '\[abc\]' file`)
+		}
+	})
+	t.Run("XXE DOCTYPE with escaped quotes and brackets", func(t *testing.T) {
+		raw := `[{"command":"curl -d '<!DOCTYPE r \[ <!ENTITY x SYSTEM \"file:///etc/passwd\"> \]>' t"}]`
+		var got []batchExecItem
+		if err := decodeToolListArg(raw, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("want 1 item, got %+v", got)
+		}
+		for _, sub := range []string{`<!DOCTYPE r \[`, `"file:///etc/passwd"`, `\]>`} {
+			if !strings.Contains(got[0].Command, sub) {
+				t.Errorf("command missing %q: %q", sub, got[0].Command)
+			}
+		}
+	})
+	t.Run("single target object with an invalid escape", func(t *testing.T) {
+		raw := `{"url":"http://h/x","parameter":"q\[1\]"}`
+		var got []batchProbeTarget
+		if err := decodeToolListArg(raw, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || got[0].Parameter != `q\[1\]` {
+			t.Fatalf("got %+v, want parameter %q", got, `q\[1\]`)
+		}
+	})
+}
+
+// TestRepairJSONStringEscapes checks the repair touches only invalid escapes and
+// leaves well-formed JSON (valid escapes, \uXXXX, structure) byte-identical.
+func TestRepairJSONStringEscapes(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		changed bool
+	}{
+		{"valid escapes untouched", `"a\nb\t\"c\\d\/e"`, `"a\nb\t\"c\\d\/e"`, false},
+		{"valid unicode untouched", `"é"`, `"é"`, false},
+		{"invalid brackets repaired", `"x\[y\]"`, `"x\\[y\\]"`, true},
+		{"invalid unicode repaired", `"\uZZZZ"`, `"\\uZZZZ"`, true},
+		{"trailing backslash repaired", `"ab\`, `"ab\\`, true},
+		{"backslash-free structure untouched", `[1,2]`, `[1,2]`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed := repairJSONStringEscapes(tc.in)
+			if got != tc.want || changed != tc.changed {
+				t.Fatalf("repair(%q) = (%q,%v), want (%q,%v)", tc.in, got, changed, tc.want, tc.changed)
+			}
+		})
+	}
+}
