@@ -1199,6 +1199,11 @@ func (s *Server) Start() error {
 	// is 0, so installs that keep scans forever only pay for an hourly wake-up.
 	go s.startRetentionSweeper()
 
+	// Force-finalize scans that are "running" in memory but have stopped doing
+	// any work (a hung resume), so a zombie can't be reported as running forever
+	// and never fire its completion webhook. See stale_scan_reaper.go.
+	go s.startStaleScanReaper()
+
 	// Reap expired session cookies in the background so the auth map cannot
 	// grow unbounded from abandoned logins.
 	if authConfigured(s.cfg) {
