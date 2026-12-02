@@ -273,12 +273,14 @@ func EnsureToolCallIDs(calls []ToolCall, prefix string) []ToolCall {
 // logic across every call site, this pure function is applied to the request
 // snapshot only — the agent's own history is never mutated.
 //
-// When the history contains no native tool calls it is returned unchanged, so
-// the legacy XML path keeps byte-identical requests.
+// When the history contains neither native tool calls nor tool results it is
+// returned unchanged, so the legacy XML path keeps byte-identical requests. A
+// tool result on its own still counts: pruning can drop every assistant turn
+// that carried calls and keep only results, which the provider rejects.
 func NormalizeNativeToolHistory(msgs []Message) []Message {
 	hasNative := false
 	for _, m := range msgs {
-		if len(m.ToolCalls) > 0 {
+		if len(m.ToolCalls) > 0 || m.Role == "tool" {
 			hasNative = true
 			break
 		}
@@ -306,7 +308,13 @@ func NormalizeNativeToolHistory(msgs []Message) []Message {
 	for _, m := range msgs {
 		switch {
 		case m.Role == "tool":
-			// Re-emitted under its assistant turn (or demoted below if orphaned).
+			if !claimed[m.ToolCallID] {
+				// Orphaned result (its assistant turn was pruned away):
+				// demote it to a user turn where it sits, so it is not
+				// read as the answer to a later call.
+				out = append(out, Message{Role: "user", Content: "(tool result) " + m.Content})
+			}
+			// Otherwise it is re-emitted under its assistant turn.
 			continue
 		case len(m.ToolCalls) == 0:
 			out = append(out, m)
@@ -323,13 +331,6 @@ func NormalizeNativeToolHistory(msgs []Message) []Message {
 					Content:    "no result recorded (call was blocked, skipped or truncated)",
 				})
 			}
-		}
-	}
-	// Orphaned results (their assistant turn was pruned away) become user
-	// turns. Iterating the original slice keeps the order deterministic.
-	for _, m := range msgs {
-		if m.Role == "tool" && !claimed[m.ToolCallID] {
-			out = append(out, Message{Role: "user", Content: "(tool result) " + m.Content})
 		}
 	}
 	return out
