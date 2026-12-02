@@ -30,13 +30,13 @@ import (
 
 // planTaskInput is the LLM-supplied task shape for build_plan.
 type planTaskInput struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Phase     int      `json:"phase"`
-	VulnClass string   `json:"vuln_class"`
-	Endpoint  string   `json:"endpoint"`
-	DependsOn []string `json:"depends_on"`
-	Notes     string   `json:"notes"`
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	Phase     flexInt        `json:"phase"`
+	VulnClass string         `json:"vuln_class"`
+	Endpoint  string         `json:"endpoint"`
+	DependsOn flexStringList `json:"depends_on"`
+	Notes     string         `json:"notes"`
 }
 
 // registerPlanTools adds build_plan and update_plan to the registry. The agent
@@ -101,11 +101,11 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 		t := &Task{
 			ID:        id,
 			Title:     strings.TrimSpace(in.Title),
-			Phase:     clampPhase(in.Phase),
+			Phase:     clampPhase(int(in.Phase)),
 			VulnClass: strings.ToLower(strings.TrimSpace(in.VulnClass)),
 			Endpoint:  strings.TrimSpace(in.Endpoint),
 			Status:    TaskPending,
-			DependsOn: trimIDList(in.DependsOn),
+			DependsOn: trimIDList([]string(in.DependsOn)),
 			Notes:     strings.TrimSpace(in.Notes),
 			Origin:    "llm",
 		}
