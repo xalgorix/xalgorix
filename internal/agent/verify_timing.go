@@ -114,7 +114,13 @@ func (a *Agent) verifyTimingTool(args map[string]string) (tools.Result, error) {
 	extraHeaders := map[string]string{}
 	if raw := strings.TrimSpace(args["headers"]); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &extraHeaders); err != nil {
-			return tools.Result{Error: "headers must be a JSON object whose values are strings"}, nil
+			// Some models emit the headers arg as XML elements rather than a
+			// JSON object under native tool calling; recover that before erroring.
+			rec, ok := httpclient.RecoverXMLHeaders(raw)
+			if !ok {
+				return tools.Result{Error: "headers must be a JSON object whose values are strings"}, nil
+			}
+			extraHeaders = rec
 		}
 	}
 	headers := mergeHeaders(extraHeaders, a.probeAuthHeaders())

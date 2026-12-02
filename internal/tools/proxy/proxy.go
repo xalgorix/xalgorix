@@ -18,6 +18,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/ratelimit"
 	"github.com/xalgord/xalgorix/v4/internal/tools"
+	"github.com/xalgord/xalgorix/v4/internal/tools/httpclient"
 )
 
 // globalLimiter is initialized once from config when the package is loaded.
@@ -114,6 +115,11 @@ func parseHeaders(headersJSON string) (map[string]string, error) {
 	}
 	var headers map[string]string
 	if err := json.Unmarshal([]byte(headersJSON), &headers); err != nil {
+		// Some models emit the headers arg as XML elements rather than a JSON
+		// object under native tool calling; recover that dialect before erroring.
+		if rec, ok := httpclient.RecoverXMLHeaders(headersJSON); ok {
+			return rec, nil
+		}
 		return nil, fmt.Errorf("invalid headers JSON: %w", err)
 	}
 	return headers, nil

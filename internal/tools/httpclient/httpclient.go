@@ -152,13 +152,22 @@ func executeWithContext(contextID string, guard tools.RequestGuard, dialGuard to
 		// control) — track those separately so we can OMIT the header
 		// entirely rather than sending a malformed blank one.
 		var rawHdrs map[string]any
-		if json.Unmarshal([]byte(headersStr), &rawHdrs) == nil {
-			for k, v := range rawHdrs {
-				lk := strings.ToLower(strings.TrimSpace(k))
-				hdrsProvided[lk] = struct{}{}
-				if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
-					blankOverride[lk] = struct{}{}
+		if json.Unmarshal([]byte(headersStr), &rawHdrs) != nil {
+			// Mirror applyHeaders' XML-dialect recovery so a caller that passed
+			// headers as XML elements still gets its explicit overrides tracked
+			// (otherwise session auth would clobber them).
+			if rec, ok := RecoverXMLHeaders(headersStr); ok {
+				rawHdrs = make(map[string]any, len(rec))
+				for k, v := range rec {
+					rawHdrs[k] = v
 				}
+			}
+		}
+		for k, v := range rawHdrs {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			hdrsProvided[lk] = struct{}{}
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				blankOverride[lk] = struct{}{}
 			}
 		}
 	}
@@ -280,7 +289,16 @@ func executeWithContext(contextID string, guard tools.RequestGuard, dialGuard to
 func applyHeaders(req *http.Request, rawJSON string) error {
 	var hdrs map[string]any
 	if err := json.Unmarshal([]byte(rawJSON), &hdrs); err != nil {
-		return fmt.Errorf("invalid headers JSON: %w", err)
+		// Some models emit the headers arg as XML elements rather than a JSON
+		// object under native tool calling; recover that dialect before erroring.
+		rec, ok := RecoverXMLHeaders(rawJSON)
+		if !ok {
+			return fmt.Errorf("invalid headers JSON: %w", err)
+		}
+		hdrs = make(map[string]any, len(rec))
+		for k, v := range rec {
+			hdrs[k] = v
+		}
 	}
 	for k, v := range hdrs {
 		switch val := v.(type) {
