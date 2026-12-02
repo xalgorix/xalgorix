@@ -22,7 +22,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -84,7 +83,7 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 		return tools.Result{Error: "tasks is required (a JSON array of task objects)"}, nil
 	}
 	var inputs []planTaskInput
-	if err := json.Unmarshal([]byte(raw), &inputs); err != nil {
+	if err := decodeToolListArg(raw, &inputs); err != nil {
 		return tools.Result{Error: "invalid tasks JSON: " + err.Error() + " — expected an array like [{\"id\":\"test-sqli\",\"title\":\"...\",\"phase\":6,\"vuln_class\":\"sqli\",\"depends_on\":[\"recon\"]}]"}, nil
 	}
 	if len(inputs) == 0 {

@@ -402,7 +402,9 @@ func formatLoc(h scanctx.Hypothesis) string {
 	return " " + strings.Join(parts, " ")
 }
 
-// parsePreconditions accepts either a JSON array or a comma-separated list.
+// parsePreconditions accepts a JSON array, an <item>-wrapped list (the form a
+// model may emit under native tool calls), or a comma-separated list. The strict
+// JSON array is tried first so a literal element is never mistaken for an <item>.
 func parsePreconditions(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -413,6 +415,9 @@ func parsePreconditions(raw string) []string {
 		if err := json.Unmarshal([]byte(raw), &arr); err == nil {
 			return arr
 		}
+	}
+	if items, ok := itemTagStrings(raw); ok {
+		return items
 	}
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))
