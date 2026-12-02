@@ -79,10 +79,19 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 	if h := strings.TrimSpace(args["headers"]); h != "" {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(h), &m); err != nil {
-			return tools.Result{Error: "invalid headers JSON: " + err.Error()}, nil
-		}
-		for k, v := range m {
-			extra[k] = fmt.Sprint(v)
+			// Some models emit the headers arg as XML elements rather than a
+			// JSON object under native tool calling; recover that before erroring.
+			rec, ok := httpclient.RecoverXMLHeaders(h)
+			if !ok {
+				return tools.Result{Error: "invalid headers JSON: " + err.Error()}, nil
+			}
+			for k, v := range rec {
+				extra[k] = v
+			}
+		} else {
+			for k, v := range m {
+				extra[k] = fmt.Sprint(v)
+			}
 		}
 	}
 
