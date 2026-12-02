@@ -2,6 +2,8 @@ package web
 
 import (
 	"testing"
+
+	"github.com/xalgord/xalgorix/v4/internal/config"
 )
 
 // TestMissingFeatureFlagsExposed guards that the engine feature flags added to
@@ -49,9 +51,12 @@ func TestMissingFeatureFlagsExposed(t *testing.T) {
 // NEW scans pick them up without a server restart — including toggling a
 // default-on convergence flag off, and the integer tunables.
 func TestMissingFeatureFlagsHotApply(t *testing.T) {
-	s := newTestServer(t, nil)
+	// Start from the shipped defaults of the default-on convergence flags so
+	// saving "false" has to switch them off. With a zero Config they already
+	// read false and the assertion below would pass without the hot-apply.
+	s := newTestServer(t, &config.Config{ConvergeFinish: true, ConvergeReconcile: true})
 
-	restart, err := s.applyEnvironmentUpdates(map[string]string{
+	updates := map[string]string{
 		"XALGORIX_BATCH_PROBE":         "true",
 		"XALGORIX_BATCH_EXEC":          "true",
 		"XALGORIX_LEAN_TOOL_SCHEMA":    "true",
@@ -64,7 +69,11 @@ func TestMissingFeatureFlagsHotApply(t *testing.T) {
 		"XALGORIX_PLAN_COMPLETE_IDLE":  "800",
 		"XALGORIX_SCAN_RETENTION_DAYS": "30",
 		"XALGORIX_OOB_DISABLE":         "true",
-	})
+	}
+	for key := range updates {
+		t.Setenv(key, "") // restore the process env these saves set
+	}
+	restart, err := s.applyEnvironmentUpdates(updates)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -104,6 +113,8 @@ func TestMissingFeatureFlagsHotApply(t *testing.T) {
 // clamped to a sane range on save, matching the house style for numeric
 // settings (so a fat-fingered value cannot wedge a scan).
 func TestMissingFeatureFlagsClampIntegers(t *testing.T) {
+	t.Setenv("XALGORIX_MAX_STUCK_ADVANCES", "")
+	t.Setenv("XALGORIX_SCAN_RETENTION_DAYS", "")
 	s := newTestServer(t, nil)
 
 	if _, err := s.applyEnvironmentUpdates(map[string]string{
