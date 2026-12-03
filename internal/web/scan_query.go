@@ -937,8 +937,21 @@ func (s *Server) applyInstanceSnapshot(rec *ScanRecord, includeEvents bool) {
 	// still win for those (see TestApplyInstanceSnapshotDoesNotErasePersistedResumeData).
 	// But a completed scan is done forever: a stale in-memory instance left
 	// after a restart/auto-resume must not downgrade it back to "running".
-	if isFinalScanStatus(rec.Status) && !isFinalScanStatus(snapshot.Status) {
-		log.Printf("[scan] %s (instance %s): kept final disk status %q over stale in-memory instance status %q — not downgrading a final scan to running",
+	keepPersisted := isFinalScanStatus(rec.Status) && !isFinalScanStatus(snapshot.Status)
+	// A scan the stale-running reaper force-finalized (stopped/stalled_no_progress)
+	// is terminal: a leftover in-memory instance still marked "running" — e.g. a
+	// wedged driver the reaper could not unwind — must not resurrect it to
+	// "running" and restart the zombie-reporting loop. Every other "stopped"
+	// record keeps the existing live-running-wins behavior (it may be resuming),
+	// so resume display is unaffected.
+	if !keepPersisted &&
+		strings.EqualFold(strings.TrimSpace(snapshot.Status), "running") &&
+		strings.EqualFold(strings.TrimSpace(rec.Status), "stopped") &&
+		strings.EqualFold(strings.TrimSpace(rec.StopReason), staleScanReapReason) {
+		keepPersisted = true
+	}
+	if keepPersisted {
+		log.Printf("[scan] %s (instance %s): kept persisted status %q over stale in-memory instance status %q — not resurrecting a terminal scan to running",
 			rec.ID, rec.InstanceID, rec.Status, snapshot.Status)
 	} else {
 		rec.Status = snapshot.Status
