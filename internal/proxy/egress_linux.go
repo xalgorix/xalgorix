@@ -28,6 +28,7 @@ package proxy
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -88,6 +89,29 @@ func EgressNamespace() (nsPath string, ok bool) {
 		return "", false
 	}
 	return egressNSPath, true
+}
+
+// egressBridgeClientAllowed reports whether a connection to the local proxy
+// bridge, bound to the gateway address, comes from a client the bridge serves:
+// the egress namespace's peer address (scan commands) or this host itself (the
+// browser and other engine-side clients connect from the gateway address or
+// loopback). Other network namespaces and neighbors that route through the
+// host can reach the gateway address too, and must not get an unauthenticated
+// relay to the operator's upstream. Spoofed sources cannot pass: a packet from
+// another interface claiming one of the host's own addresses is dropped as a
+// martian, and a forged peer address never completes the TCP handshake.
+func egressBridgeClientAllowed(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return ip4.Equal(net.ParseIP(egressPeerIP)) || ip4.Equal(net.ParseIP(egressGatewayIP))
 }
 
 func setupEgressNamespace() error {

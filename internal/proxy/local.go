@@ -71,6 +71,14 @@ func LocalURL() (string, error) {
 			m.localErr = fmt.Errorf("listen for local proxy (egress_active=%v): %w", egressActive, err)
 			return
 		}
+		if egressActive {
+			// The gateway address is not loopback: by Linux's weak-host model
+			// any network namespace on this host (containers included) or any
+			// neighbor that routes through it can reach it too. The bridge is
+			// unauthenticated and forwards through the operator's upstream, so
+			// serve only the clients it exists for.
+			ln = &clientFilterListener{Listener: ln, allow: egressBridgeClientAllowed}
+		}
 		m.localURL = "http://" + ln.Addr().String()
 		m.localListener = ln
 		srv := &http.Server{
@@ -81,6 +89,26 @@ func LocalURL() (string, error) {
 		go func() { _ = srv.Serve(ln) }()
 	})
 	return m.localURL, m.localErr
+}
+
+// clientFilterListener closes accepted connections whose peer address allow
+// rejects, before any byte is read from them.
+type clientFilterListener struct {
+	net.Listener
+	allow func(net.IP) bool
+}
+
+func (l *clientFilterListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if addr, ok := c.RemoteAddr().(*net.TCPAddr); ok && l.allow(addr.IP) {
+			return c, nil
+		}
+		_ = c.Close()
+	}
 }
 
 // hopByHopHeaders lists headers that must not be forwarded by a proxy (RFC 7230 Section 6.1).
