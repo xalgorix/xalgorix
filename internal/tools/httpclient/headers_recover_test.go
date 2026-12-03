@@ -56,6 +56,12 @@ func TestRecoverXMLHeaders(t *testing.T) {
 			want: map[string]string{"Cookie": "session=abc"},
 			ok:   true,
 		},
+		{
+			name: "non-ASCII space in a value is kept",
+			in:   "<X-Forwarded-For>" + string(rune(0xA0)) + "127.0.0.1</X-Forwarded-For>",
+			want: map[string]string{"X-Forwarded-For": string(rune(0xA0)) + "127.0.0.1"},
+			ok:   true,
+		},
 		// Rejections — the caller keeps its original strict-JSON error.
 		{name: "valid JSON object", in: `{"Content-Type":"application/json"}`, ok: false},
 		{name: "plain string, no tags", in: "not-json", ok: false},
@@ -138,6 +144,7 @@ func TestExecuteXMLHeadersOverrideSessionAuth(t *testing.T) {
 		{"empty element strips the session credential", "<Authorization></Authorization>", nil, []string{"sid=1"}},
 		{"explicit value wins over the session credential", "<Authorization>Bearer mine</Authorization>", []string{"Bearer mine"}, []string{"sid=1"}},
 		{"unrelated header keeps session auth", "<X-Test>1</X-Test>", []string{"Bearer session"}, []string{"sid=1"}},
+		{"value on its own line is sent trimmed", "<Cookie>\n  sid=2\n</Cookie>", []string{"Bearer session"}, []string{"sid=2"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
