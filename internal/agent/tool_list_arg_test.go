@@ -197,6 +197,7 @@ func TestParsePreconditionsItemWrapped(t *testing.T) {
 		{"json array", `["a","b"]`, []string{"a", "b"}},
 		{"json array wins over item text", `["<item>x</item>"]`, []string{"<item>x</item>"}},
 		{"comma separated", "a, b , c", []string{"a", "b", "c"}},
+		{"item text inside free text stays comma separated", "XML body with <item>id</item> reflected, admin session", []string{"XML body with <item>id</item> reflected", "admin session"}},
 		{"empty", "   ", nil},
 	}
 	for _, tc := range cases {
@@ -266,6 +267,7 @@ func TestRepairJSONStringEscapes(t *testing.T) {
 	}{
 		{"valid escapes untouched", `"a\nb\t\"c\\d\/e"`, `"a\nb\t\"c\\d\/e"`, false},
 		{"valid unicode untouched", `"é"`, `"é"`, false},
+		{"valid \\uXXXX escapes untouched", `"café é"`, `"café é"`, false},
 		{"invalid brackets repaired", `"x\[y\]"`, `"x\\[y\\]"`, true},
 		{"invalid unicode repaired", `"\uZZZZ"`, `"\\uZZZZ"`, true},
 		{"trailing backslash repaired", `"ab\`, `"ab\\`, true},
@@ -278,5 +280,138 @@ func TestRepairJSONStringEscapes(t *testing.T) {
 				t.Fatalf("repair(%q) = (%q,%v), want (%q,%v)", tc.in, got, changed, tc.want, tc.changed)
 			}
 		})
+	}
+}
+
+// TestDecodeToolListArgIgnoresItemTextInsideValues pins that the <item>
+// recovery applies only to an argument that is nothing but <item> elements. An
+// XML body inside a JSON command (an XXE or SOAP probe) that happens to contain
+// <item> elements must never be replaced by that element's text, which would run
+// a different command than the one the model wrote.
+func TestDecodeToolListArgIgnoresItemTextInsideValues(t *testing.T) {
+	const curl = `curl -s -d '<cart><item>whoami</item></cart>' http://t/api`
+	t.Run("single object whose command holds an XML body", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg(`{"label":"xml","command":"`+curl+`"}`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || got[0].Label != "xml" || got[0].Command != curl {
+			t.Fatalf("got %+v, want one item label=xml command=%q", got, curl)
+		}
+	})
+	t.Run("single command string holding an XML body", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg(`"`+curl+`"`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || got[0].Command != curl {
+			t.Fatalf("got %+v, want one item command=%q", got, curl)
+		}
+	})
+	t.Run("invalid escape plus item elements in an XXE body", func(t *testing.T) {
+		raw := `[{"command":"curl -d '<!DOCTYPE r \[ <!ENTITY x SYSTEM \"file:///etc/passwd\"> \]><items><item>&x;</item></items>' t"}]`
+		var got []batchExecItem
+		if err := decodeToolListArg(raw, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || !strings.HasPrefix(got[0].Command, "curl -d ") || !strings.Contains(got[0].Command, "<item>&x;</item>") {
+			t.Fatalf("got %+v, want the whole curl command", got)
+		}
+	})
+	for _, tc := range []struct{ name, raw string }{
+		{"truncated array with an item in a body", `["curl -s -d '<order><item>id</item></order>' http://t/api", "echo b"`},
+		{"text before the items", `run these: <item>echo a</item><item>echo b</item>`},
+		{"text after the items", `<item>echo a</item> and then more`},
+		{"item nested in an item's XML body", `<item>curl -d '<cart><item>x</item></cart>' u</item>`},
+		{"stray closing item tag", `<item>echo a</item></item>`},
+		{"unclosed item opened inside another", `<item>echo a <item>echo b</item>`},
+		{"doctype outside the items", `<!DOCTYPE x><item>echo a</item>`},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			var got []batchExecItem
+			if err := decodeToolListArg(tc.raw, &got); err == nil {
+				t.Fatalf("decodeToolListArg(%q) = %+v, want the strict-parse error", tc.raw, got)
+			}
+		})
+	}
+	t.Run("wrapper tags with attributes and whitespace still recover", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg("<commands type=\"array\">\n  <item>echo a</item>\n  <item>echo b</item>\n</commands>", &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 2 || got[0].Command != "echo a" || got[1].Command != "echo b" {
+			t.Fatalf("got %+v, want echo a, echo b", got)
+		}
+	})
+}
+
+// TestDecodeToolListArgUnwrapsOneKeyObject covers a model that names the
+// argument inside its own value ({"commands":[...]}). The array is decoded, for
+// each tool's element type; before, the object was taken as one element with no
+// known fields, which surfaced as an empty command or a misleading task error.
+func TestDecodeToolListArgUnwrapsOneKeyObject(t *testing.T) {
+	t.Run("commands", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg(`{"commands":["echo a",{"label":"b","command":"echo b"}]}`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 2 || got[0].Command != "echo a" || got[1].Label != "b" || got[1].Command != "echo b" {
+			t.Fatalf("got %+v, want echo a, b:echo b", got)
+		}
+	})
+	t.Run("targets", func(t *testing.T) {
+		var got []batchProbeTarget
+		if err := decodeToolListArg(`{"targets":[{"url":"http://h/a","parameter":"id"}]}`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || got[0].URL != "http://h/a" || got[0].Parameter != "id" {
+			t.Fatalf("got %+v, want one target url=http://h/a parameter=id", got)
+		}
+	})
+	t.Run("tasks", func(t *testing.T) {
+		var got []planTaskInput
+		if err := decodeToolListArg(`{"tasks":[{"id":"t1","title":"T1","phase":6,"vuln_class":"sqli"},{"id":"t2","title":"T2","phase":7,"vuln_class":"xss"}]}`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 2 || got[0].ID != "t1" || got[1].ID != "t2" {
+			t.Fatalf("got %+v, want tasks t1, t2", got)
+		}
+	})
+	t.Run("with an invalid escape inside", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg(`{"commands":["grep '\[a\]' f"]}`, &got); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(got) != 1 || got[0].Command != `grep '\[a\]' f` {
+			t.Fatalf("got %+v, want one command %q", got, `grep '\[a\]' f`)
+		}
+	})
+	t.Run("an array that does not decode is an error, not an empty element", func(t *testing.T) {
+		var got []batchExecItem
+		if err := decodeToolListArg(`{"commands":[true]}`, &got); err == nil {
+			t.Fatalf("got %+v, want an error", got)
+		}
+	})
+}
+
+// TestBatchExecRunsTheCommandNotItsXMLBody is the end-to-end form of the
+// <item> anchoring: a single command object whose body holds an <item> element
+// must run that command, not the element's text.
+func TestBatchExecRunsTheCommandNotItsXMLBody(t *testing.T) {
+	ag := newBatchExecAgent(t, true)
+	res, err := ag.batchExecTool(map[string]string{
+		"commands": `{"label":"xml","command":"echo '<cart><item>echo hijacked</item></cart>'"}`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected go error: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("unexpected tool error: %s", res.Error)
+	}
+	if n, _ := res.Metadata["ran"].(int); n != 1 {
+		t.Errorf("ran=%v want 1 (output:\n%s)", res.Metadata["ran"], res.Output)
+	}
+	if !strings.Contains(res.Output, "<cart><item>echo hijacked</item></cart>") {
+		t.Errorf("output does not show the echoed XML body, so a different command ran:\n%s", res.Output)
 	}
 }

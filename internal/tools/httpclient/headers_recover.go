@@ -60,7 +60,10 @@ func RecoverXMLHeaders(raw string) (map[string]string, bool) {
 		if !strings.EqualFold(openName, closeName) {
 			return nil, false
 		}
-		out[openName] = xmlEntityUnescaper.Replace(s[m[4]:m[5]])
+		// Trim like the <item> list recovery does: a model that puts the value
+		// on its own line means the value, and net/http refuses a header value
+		// that still carries the newline.
+		out[openName] = strings.TrimSpace(xmlEntityUnescaper.Replace(s[m[4]:m[5]]))
 		pos = m[1]
 	}
 	// Reject trailing non-whitespace after the last element.
