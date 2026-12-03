@@ -116,7 +116,7 @@ func TestBuildPlanDecodeCoercesFieldLeaks(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var inputs []planTaskInput
-			if err := decodeToolListArg(c.raw, &inputs); err != nil {
+			if err := decodeToolListArg(c.raw, &inputs, "tasks"); err != nil {
 				t.Fatalf("decodeToolListArg rejected %q: %v", c.raw, err)
 			}
 			if len(inputs) != 1 {

@@ -15,8 +15,9 @@
 //
 // decodeToolListArg keeps the strict parse as the fast path (a well-formed array
 // is untouched and pays nothing) and only on failure attempts recovery: rebuild a
-// JSON array from the <item> payloads, or wrap a lone element the model passed
-// without its enclosing array. The destination's element type governs how each
+// JSON array from the <item> payloads, unwrap a one-key object around the array,
+// or wrap a lone element the model passed without its enclosing array. The
+// destination's element type governs how each
 // payload is decoded, so one helper serves string items, string-or-object items
 // and object items alike. On total failure it returns the original strict-parse
 // error, so each caller's own message and the existing error contract are
@@ -30,8 +31,22 @@ import (
 )
 
 // itemTagRe matches one <item>...</item> element: case-insensitive, any
-// attributes, payload may span newlines. It captures the inner payload.
-var itemTagRe = regexp.MustCompile(`(?is)<item\b[^>]*>(.*?)</item>`)
+// attributes, payload may span newlines. It captures the inner payload. The tag
+// name must end at whitespace or '>', so <item-id> or <items> is not an item.
+var itemTagRe = regexp.MustCompile(`(?is)<item(?:\s[^>]*)?>(.*?)</item\s*>`)
+
+// itemOpenOrCloseTagRe finds any <item ...>, <item/> or </item> tag. One inside a
+// payload or between elements means the items are nested or unbalanced, so the
+// payload boundaries are a guess and the recovery is refused.
+var itemOpenOrCloseTagRe = regexp.MustCompile(`(?i)</?item(?:[\s/>]|$)`)
+
+// listWrapperTagRe matches one bare open, close or self-closing tag of a wrapper
+// element the model may put around its items, such as <commands> or </tasks>.
+var listWrapperTagRe = regexp.MustCompile(`</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?/?>`)
+
+// listXMLPrologRe matches an XML declaration or comment, which a model may also
+// put around its items.
+var listXMLPrologRe = regexp.MustCompile(`(?s)<\?[^<>]*\?>|<!--.*?-->`)
 
 // xmlEntityUnescaper reverses the five standard XML entities a model uses when it
 // escapes shell metacharacters inside an <item> payload. It is deliberately
@@ -50,66 +65,154 @@ var xmlEntityUnescaper = strings.NewReplacer(
 )
 
 // decodeToolListArg unmarshals a JSON-array argument into dst, a pointer to a
-// slice. It tries the raw value as-is first; only if that fails does it attempt
-// to recover the <item>-wrapped form, a single element passed without its
-// enclosing array, then an invalid-escape repair. On success dst holds the
-// decoded slice and the return is nil;
-// otherwise the original strict-parse error is returned and dst must not be used.
-func decodeToolListArg(raw string, dst any) error {
+// slice. argName is the tool argument's own name ("commands", "targets",
+// "tasks"); an empty argName disables the wrapper-object recovery. It tries the
+// raw value as-is first; only if that fails does it attempt to recover the
+// <item>-wrapped form, the argument wrapped in an object under its own name, a
+// single element passed without its enclosing array, then an invalid-escape
+// repair. On success dst holds the decoded slice and the return is nil;
+// otherwise an error is returned (the original strict-parse error, or the
+// decode error of the wrapped value) and dst must not be used.
+func decodeToolListArg(raw string, dst any, argName string) error {
 	raw = strings.TrimSpace(raw)
 	strictErr := json.Unmarshal([]byte(raw), dst)
 	if strictErr == nil {
 		return nil
 	}
-	// Recovery 1: the model wrapped each element in <item>...</item> tags.
+	// Recovery 1: the model wrapped each element in <item>...</item> tags. Only
+	// an argument that is nothing but those elements qualifies (see
+	// itemTagStrings), so an XML body inside a JSON command is never mined for
+	// <item> text.
 	if arr, ok := itemTagsToJSONArray(raw); ok {
 		if json.Unmarshal(arr, dst) == nil {
 			return nil
 		}
 	}
-	// Recovery 2: the model passed a single element (one command string, or one
-	// target object) without the enclosing array.
-	if isLikelySingleJSONElement(raw) {
-		if json.Unmarshal([]byte("["+raw+"]"), dst) == nil {
-			return nil
-		}
+	// Recovery 2: the model wrapped the argument in an object under its own
+	// name, or passed a single element (one command string, or one target
+	// object) without the enclosing array.
+	if done, err := decodeJSONListShapes(raw, dst, argName); done {
+		return err
 	}
 	// Recovery 3: the model wrote a valid array/object but over-escaped a shell,
 	// regex or XML metacharacter inside a string (e.g. \[ in an XXE DOCTYPE),
 	// which JSON rejects as an invalid escape. Rewrite each invalid \X to a
-	// literal backslash and retry the array parse and the single-element wrap.
+	// literal backslash and retry the array parse and the recovery-2 shapes.
 	if repaired, changed := repairJSONStringEscapes(raw); changed {
 		if json.Unmarshal([]byte(repaired), dst) == nil {
 			return nil
 		}
-		if isLikelySingleJSONElement(repaired) {
-			if json.Unmarshal([]byte("["+repaired+"]"), dst) == nil {
-				return nil
-			}
+		if done, err := decodeJSONListShapes(repaired, dst, argName); done {
+			return err
 		}
 	}
 	return strictErr
 }
 
+// decodeJSONListShapes decodes the JSON-shaped near-misses of a list argument
+// into dst. done reports that s had one of these shapes and dst is decoded, or,
+// for a wrapper object, that s was the argument under its own name and err is
+// why its value did not decode (a more useful error than the strict parse's).
+//
+//   - {"<argName>": value}: the argument wrapped in an object under its own
+//     name. Its value is decoded as the argument itself. Any other one-key
+//     object is not unwrapped: {"command":["bash","-lc","id"]} is one malformed
+//     element, not a list of three commands.
+//   - "<item>a</item><item>b</item>": an <item> list sent as one JSON string.
+//   - a lone element (one command string, or one object) without its array.
+func decodeJSONListShapes(s string, dst any, argName string) (done bool, err error) {
+	if v, ok := wrappedArgValue(s, argName); ok {
+		return true, decodeToolListArg(string(v), dst, "")
+	}
+	if !isLikelySingleJSONElement(s) {
+		return false, nil
+	}
+	if s[0] == '"' {
+		var inner string
+		if json.Unmarshal([]byte(s), &inner) == nil {
+			if arr, ok := itemTagsToJSONArray(inner); ok {
+				return json.Unmarshal(arr, dst) == nil, nil
+			}
+			// An <item> list the anchoring refused (nested or unbalanced) is
+			// reported like its unquoted form, not run as one command.
+			if t := strings.TrimSpace(inner); strings.HasPrefix(t, "<") && itemOpenOrCloseTagRe.MatchString(t) {
+				return false, nil
+			}
+		}
+	}
+	return json.Unmarshal([]byte("["+s+"]"), dst) == nil, nil
+}
+
+// wrappedArgValue returns the value of a JSON object whose one key is argName
+// (case-insensitive), e.g. the array in {"commands":["id"]}.
+func wrappedArgValue(s, argName string) (json.RawMessage, bool) {
+	if argName == "" || s == "" || s[0] != '{' {
+		return nil, false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(s), &obj) != nil || len(obj) != 1 {
+		return nil, false
+	}
+	for k, v := range obj {
+		if strings.EqualFold(strings.TrimSpace(k), argName) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // itemTagStrings returns the XML-unescaped, trimmed payload of each non-empty
-// <item> element in raw, or ok=false when raw holds none. It is the raw list a
-// model produced with the XML dialect's element form; callers shape it as they
-// need (a JSON array for a typed slice, or a plain string list).
+// <item> element in raw, or ok=false when raw is not the XML dialect's list
+// form. It is the raw list a model produced with that element form; callers
+// shape it as they need (a JSON array for a typed slice, or a plain string
+// list).
+//
+// Like httpclient.RecoverXMLHeaders, it accepts only input that is
+// unambiguously that form: it must begin with '<', and outside the <item>
+// elements there may be only whitespace and bare wrapper tags (<commands>,
+// </tasks>). Anything else, such as a JSON value or a shell command that merely
+// contains an XML body with <item> elements in it, is refused, because taking
+// the item text out of it would run or record something the model never wrote
+// as an element. Nested or unbalanced <item> tags are refused for the same
+// reason.
 func itemTagStrings(raw string) ([]string, bool) {
-	matches := itemTagRe.FindAllStringSubmatch(raw, -1)
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "<") {
+		// Cheap early exit for JSON and plain text; the leading-gap check
+		// below refuses such input too.
+		return nil, false
+	}
+	matches := itemTagRe.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
 		return nil, false
 	}
 	out := make([]string, 0, len(matches))
+	pos := 0
 	for _, m := range matches {
-		if p := strings.TrimSpace(xmlEntityUnescaper.Replace(m[1])); p != "" {
+		payload := s[m[2]:m[3]]
+		if !onlyListWrapperTags(s[pos:m[0]]) || itemOpenOrCloseTagRe.MatchString(payload) {
+			return nil, false
+		}
+		if p := strings.TrimSpace(xmlEntityUnescaper.Replace(payload)); p != "" {
 			out = append(out, p)
 		}
+		pos = m[1]
 	}
-	if len(out) == 0 {
+	if !onlyListWrapperTags(s[pos:]) || len(out) == 0 {
 		return nil, false
 	}
 	return out, true
+}
+
+// onlyListWrapperTags reports whether gap, the text between (or around) <item>
+// elements, holds nothing but whitespace, an XML declaration or comment, and
+// wrapper tags other than <item>.
+func onlyListWrapperTags(gap string) bool {
+	if itemOpenOrCloseTagRe.MatchString(gap) {
+		return false
+	}
+	gap = listXMLPrologRe.ReplaceAllString(gap, "")
+	return strings.TrimSpace(listWrapperTagRe.ReplaceAllString(gap, "")) == ""
 }
 
 // itemTagsToJSONArray rebuilds a JSON array from the <item> payloads in raw, or

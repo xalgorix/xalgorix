@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 )
@@ -47,6 +48,18 @@ func TestRecoverXMLHeaders(t *testing.T) {
 			name: "empty value preserved (deliberate blank override)",
 			in:   "<Authorization></Authorization>",
 			want: map[string]string{"Authorization": ""},
+			ok:   true,
+		},
+		{
+			name: "value on its own line is trimmed",
+			in:   "<Cookie>\n  session=abc\n</Cookie>",
+			want: map[string]string{"Cookie": "session=abc"},
+			ok:   true,
+		},
+		{
+			name: "non-ASCII space in a value is kept",
+			in:   "<X-Forwarded-For>" + string(rune(0xA0)) + "127.0.0.1</X-Forwarded-For>",
+			want: map[string]string{"X-Forwarded-For": string(rune(0xA0)) + "127.0.0.1"},
 			ok:   true,
 		},
 		// Rejections — the caller keeps its original strict-JSON error.
@@ -98,5 +111,57 @@ func TestApplyHeadersStillRejectsMalformed(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://example.test/", nil)
 	if err := applyHeaders(req, "not-json"); err == nil {
 		t.Fatal("expected error for non-JSON, non-XML headers input")
+	}
+}
+
+// TestExecuteXMLHeadersOverrideSessionAuth covers http_request's explicit-override
+// tracking for headers sent in the XML-element dialect. An empty element is the
+// deliberate "send this request without that credential" override (used to
+// prove broken access control) and must strip the session credential; a value
+// must win over it; an unrelated header must leave session auth in place.
+func TestExecuteXMLHeadersOverrideSessionAuth(t *testing.T) {
+	const ctxID = "xml-override-session-auth"
+	SetSessionAuth(ctxID, map[string]string{"Authorization": "Bearer session", "Cookie": "sid=1"})
+	defer SetSessionAuth(ctxID, nil)
+
+	type seen struct {
+		auth    []string
+		cookies []string
+	}
+	got := make(chan seen, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- seen{auth: r.Header.Values("Authorization"), cookies: r.Header.Values("Cookie")}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		name       string
+		headers    string
+		wantAuth   []string
+		wantCookie []string
+	}{
+		{"empty element strips the session credential", "<Authorization></Authorization>", nil, []string{"sid=1"}},
+		{"explicit value wins over the session credential", "<Authorization>Bearer mine</Authorization>", []string{"Bearer mine"}, []string{"sid=1"}},
+		{"unrelated header keeps session auth", "<X-Test>1</X-Test>", []string{"Bearer session"}, []string{"sid=1"}},
+		{"value on its own line is sent trimmed", "<Cookie>\n  sid=2\n</Cookie>", []string{"Bearer session"}, []string{"sid=2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := executeWithContext(ctxID, nil, nil, map[string]string{"url": srv.URL, "headers": tc.headers})
+			if err != nil {
+				t.Fatalf("executeWithContext: %v", err)
+			}
+			if res.Error != "" {
+				t.Fatalf("tool error: %s", res.Error)
+			}
+			s := <-got
+			if !reflect.DeepEqual(s.auth, tc.wantAuth) {
+				t.Errorf("Authorization = %q, want %q", s.auth, tc.wantAuth)
+			}
+			if !reflect.DeepEqual(s.cookies, tc.wantCookie) {
+				t.Errorf("Cookie = %q, want %q", s.cookies, tc.wantCookie)
+			}
+		})
 	}
 }
