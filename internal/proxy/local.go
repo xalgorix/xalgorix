@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,11 +19,13 @@ import (
 	xproxy "golang.org/x/net/proxy"
 )
 
-// LocalURL returns an unauthenticated, loopback-only HTTP proxy which forwards
-// through the configured upstream. Chromium and common CLI tools cannot all
-// consume authenticated upstream proxy URLs directly, so this bridge keeps
-// credentials out of their command lines. It never connects directly to a
-// requested destination when the upstream is unavailable.
+// LocalURL returns an unauthenticated HTTP proxy which forwards through the
+// configured upstream. Chromium and common CLI tools cannot all consume
+// authenticated upstream proxy URLs directly, so this bridge keeps credentials
+// out of their command lines. It never connects directly to a requested
+// destination when the upstream is unavailable. It binds to the egress
+// namespace's gateway address when network isolation is active (so isolated
+// scan commands can reach it) and to loopback otherwise.
 func LocalURL() (string, error) {
 	m := defaultManager.Load()
 	if m == nil || !m.required || !m.enabled || m.pool == nil || m.pool.Len() != 1 {
@@ -43,9 +46,29 @@ func LocalURL() (string, error) {
 		tr := clonedDefaultTransport()
 		tr.Proxy = http.ProxyURL(upstreamURL)
 		m.localTransport = tr
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		// Bind the bridge to the egress namespace's gateway address when network
+		// isolation is available, so scan commands inside that namespace can
+		// reach the proxy — their only route out. Without isolation, stay on
+		// loopback for host-process clients (e.g. the browser); scan commands
+		// then get no network at all rather than a direct, leaking route (see
+		// scan_namespace_linux.go).
+		listenAddr := "127.0.0.1:0"
+		egressActive := false
+		if gw, egErr := ensureEgress(); egErr == nil {
+			listenAddr = net.JoinHostPort(gw, "0")
+			egressActive = true
+		} else {
+			log.Printf("[egress] network isolation unavailable; scan shell commands will have no egress (fail-closed): %v", egErr)
+		}
+		// When egress isolation is active the proxy MUST live on the gateway
+		// address: scan commands' HTTP_PROXY points at this URL, and inside their
+		// network namespace a loopback address is their own empty loopback, not
+		// the host proxy. So do not fall back to loopback here — a bind failure is
+		// surfaced as an error, which refuses scan commands (fail-closed, no leak)
+		// rather than silently handing them an unreachable proxy.
+		ln, err := net.Listen("tcp", listenAddr)
 		if err != nil {
-			m.localErr = fmt.Errorf("listen on loopback: %w", err)
+			m.localErr = fmt.Errorf("listen for local proxy (egress_active=%v): %w", egressActive, err)
 			return
 		}
 		m.localURL = "http://" + ln.Addr().String()

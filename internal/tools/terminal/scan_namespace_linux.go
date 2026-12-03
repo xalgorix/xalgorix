@@ -48,22 +48,34 @@ import (
 	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	egressproxy "github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
 
-// scanNamespaceInit is PID 1 of a scan's namespace. The mount namespace starts
+// scanNamespaceInitScript builds the script PID 1 of a scan's namespace runs.
+// The mount namespace starts
 // as a copy of the engine's, with the host's propagation (usually shared). It
 // must become a slave first. Otherwise mounting the private /proc would
 // propagate back and replace the host's /proc. A slave still receives mounts
 // the host makes later. The read loop ends when the engine closes the pipe on
 // stdin. bash reaps orphans that are reparented to it while it waits.
-const scanNamespaceInit = `mount --make-rslave / || exit 96
+func scanNamespaceInitScript(netIsolate bool) string {
+	// When the namespace has its own network namespace (CLONE_NEWNET), its
+	// loopback starts down; bring it up so the scan's own localhost tooling
+	// works. Best-effort: without it a command in the no-egress fallback simply
+	// has no loopback either, which cannot leak.
+	loUp := ""
+	if netIsolate {
+		loUp = "ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true\n"
+	}
+	return `mount --make-rslave / || exit 96
 mount -t proc -o nosuid,nodev,noexec proc /proc || exit 97
-trap '' HUP INT QUIT TERM PIPE USR1 USR2 ALRM
+` + loUp + `trap '' HUP INT QUIT TERM PIPE USR1 USR2 ALRM
 echo ready
 exec >/dev/null 2>&1
 while read -r _; do :; done
 `
+}
 
 // scanNamespaceExec runs inside the namespace, between nsenter and the real
 // command. The engine applies OOM and memory limits to the PID it starts,
@@ -186,6 +198,13 @@ func isolateCommand(contextID string, cmd *exec.Cmd, memLimitBytes int64) bool {
 		limitKB = memLimitBytes / 1024
 	}
 	args := []string{nsenter, "--target", strconv.Itoa(pid), "--pid", "--mount"}
+	if nsPath, ok := egressproxy.EgressNamespace(); ok {
+		// Also enter the shared egress namespace, whose only route out is the
+		// local proxy. The scan's own (empty) network namespace is the
+		// fail-closed fallback when egress isolation could not be set up: the
+		// command then has no network rather than a direct, leaking route.
+		args = append(args, "--net="+nsPath)
+	}
 	if cmd.Dir != "" {
 		// Entering a mount namespace resets the working directory to its root.
 		args = append(args, "--wd="+cmd.Dir)
@@ -221,7 +240,7 @@ func scanNamespacePID(contextID string) (int, bool) {
 		return 0, false // the scan is over; don't start a namespace nobody will release
 	}
 
-	ns, err := startScanNamespace()
+	ns, err := startScanNamespace(egressproxy.Required())
 	if err != nil {
 		var permanent permanentIsolationError
 		if errors.As(err, &permanent) {
@@ -255,7 +274,7 @@ type permanentIsolationError struct{ err error }
 func (e permanentIsolationError) Error() string { return e.err.Error() }
 func (e permanentIsolationError) Unwrap() error { return e.err }
 
-func startScanNamespace() (*scanNamespace, error) {
+func startScanNamespace(netIsolate bool) (*scanNamespace, error) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		return nil, permanentIsolationError{fmt.Errorf("bash not found: %w", err)}
@@ -271,16 +290,33 @@ func startScanNamespace() (*scanNamespace, error) {
 		return nil, err
 	}
 
+	// A fresh network namespace (CLONE_NEWNET) gives the scan no route out: its
+	// commands can reach the network only when they are additionally entered
+	// into the shared egress namespace (nsenter --net), whose sole route is the
+	// local proxy. If that egress namespace is unavailable, commands stay in
+	// this empty namespace and have no network at all — they can never egress
+	// directly and leak the host's address. Only added in proxy-required mode;
+	// otherwise the scan keeps the host network as before.
+	cloneflags := uintptr(syscall.CLONE_NEWPID | syscall.CLONE_NEWNS)
+	if netIsolate {
+		cloneflags |= syscall.CLONE_NEWNET
+	}
+	// Include the sbin dirs so the init can find `ip`/`ifconfig` to raise lo.
+	pathEnv := os.Getenv("PATH")
+	if netIsolate {
+		pathEnv += ":/sbin:/usr/sbin:/usr/local/sbin"
+	}
+
 	cmd := &exec.Cmd{
 		Path:   bash,
-		Args:   []string{"xalgorix-scan-init", "-c", scanNamespaceInit},
+		Args:   []string{"xalgorix-scan-init", "-c", scanNamespaceInitScript(netIsolate)},
 		Dir:    "/",
-		Env:    []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"},
+		Env:    []string{"PATH=" + pathEnv, "LC_ALL=C"},
 		Stdin:  keepR,
 		Stdout: readyW,
 		Stderr: readyW,
 		SysProcAttr: &syscall.SysProcAttr{
-			Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
+			Cloneflags: cloneflags,
 			Setsid:     true,
 		},
 	}
