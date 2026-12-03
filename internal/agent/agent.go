@@ -1833,6 +1833,13 @@ func (a *Agent) Run(targets []string, instruction string) {
 	stopWatchdog := a.startWatchdog()
 	defer stopWatchdog()
 
+	// Diagnostic: if the context is canceled but this owner loop does not wind
+	// down within a grace window, dump goroutine stacks so a wedged scan (the
+	// "running + no worker" zombie) is captured for a precise fix. Observability
+	// only — it changes no status and never finalizes the scan.
+	stopStuckDiag := a.startStuckCancelDiagnostic()
+	defer stopStuckDiag()
+
 	// Resolve the always-on-core flag before the prompt is built so the phase-
 	// playbook deferral (mutually exclusive with it) is skipped for the root
 	// agent. Discovery and delegated specialists already run compact prompts.
