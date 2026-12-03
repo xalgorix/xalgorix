@@ -38,7 +38,7 @@ var itemTagRe = regexp.MustCompile(`(?is)<item(?:\s[^>]*)?>(.*?)</item\s*>`)
 // itemOpenOrCloseTagRe finds any <item ...>, <item/> or </item> tag. One inside a
 // payload or between elements means the items are nested or unbalanced, so the
 // payload boundaries are a guess and the recovery is refused.
-var itemOpenOrCloseTagRe = regexp.MustCompile(`(?i)</?item[\s/>]`)
+var itemOpenOrCloseTagRe = regexp.MustCompile(`(?i)</?item(?:[\s/>]|$)`)
 
 // listWrapperTagRe matches one bare open, close or self-closing tag of a wrapper
 // element the model may put around its items, such as <commands> or </tasks>.
@@ -132,6 +132,11 @@ func decodeJSONListShapes(s string, dst any, argName string) (done bool, err err
 		if json.Unmarshal([]byte(s), &inner) == nil {
 			if arr, ok := itemTagsToJSONArray(inner); ok {
 				return json.Unmarshal(arr, dst) == nil, nil
+			}
+			// An <item> list the anchoring refused (nested or unbalanced) is
+			// reported like its unquoted form, not run as one command.
+			if t := strings.TrimSpace(inner); strings.HasPrefix(t, "<") && itemOpenOrCloseTagRe.MatchString(t) {
+				return false, nil
 			}
 		}
 	}

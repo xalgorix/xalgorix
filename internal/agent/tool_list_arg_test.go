@@ -328,6 +328,8 @@ func TestDecodeToolListArgIgnoresItemTextInsideValues(t *testing.T) {
 		{"item nested in an item's XML body", `<item>curl -d '<cart><item>x</item></cart>' u</item>`},
 		{"stray closing item tag", `<item>echo a</item></item>`},
 		{"unclosed item opened inside another", `<item>echo a <item>echo b</item>`},
+		{"item open tag at the end of a payload", `<item>echo a <item</item>`},
+		{"quoted nested item list", `"<item>curl -d '<item>x</item>' u</item>"`},
 		{"doctype outside the items", `<!DOCTYPE x><item>echo a</item>`},
 	} {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
