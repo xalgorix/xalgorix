@@ -491,7 +491,7 @@ type Config struct {
 	ProxyRequired bool   // XALGORIX_PROXY_REQUIRED — require one configured proxy for target-facing HTTP/browser traffic
 	ProxyFile     string // XALGORIX_PROXY_FILE — path to proxies.txt
 	ProxyRotation string // XALGORIX_PROXY_ROTATION — "roundrobin" (default) or "random"
-	ProxyURL      string // XALGORIX_PROXY_URL — single proxy URL (overrides file)
+	ProxyURL      string // XALGORIX_PROXY_URL — one or more proxy URLs, comma/space separated (overrides file)
 
 	// Paths
 	HomeDir     string // ~/.xalgorix

@@ -368,6 +368,10 @@ func guardedDialer(guard GuardFunc) *net.Dialer {
 // dialConnect opens the tunnel for a CONNECT to target.
 func (h *localHandler) dialConnect(ctx context.Context, target string) (net.Conn, io.Reader, error) {
 	if h.guard == nil {
+		if h.manager != nil {
+			// Required-proxy bridge: try healthy upstreams with failover.
+			return h.bridgeDialConnect(ctx, target)
+		}
 		return dialThroughUpstream(ctx, h.upstream, target)
 	}
 	if h.exempt[target] {

@@ -236,12 +236,19 @@ func NewDirectClient(tlsSkipVerify bool) *http.Client {
 // Pool — proxy rotation
 // ---------------------------------------------------------------------------
 
-// Pool manages a list of proxies and provides round-robin / random rotation.
+// Pool manages a list of proxies and provides round-robin / random rotation,
+// plus sticky health-aware selection for proxy-required failover.
 type Pool struct {
 	mu      sync.Mutex
 	proxies []*Proxy
 	index   int
 	rng     *rand.Rand
+
+	// sticky is the index PickHealthy prefers, so the egress IP stays stable
+	// until the chosen proxy fails. downUntil[i], when after now, marks proxy i
+	// as cooling down after a failure so PickHealthy skips it.
+	sticky    int
+	downUntil []time.Time
 }
 
 // NewPool creates a Pool from a slice of raw proxy strings.
@@ -259,6 +266,7 @@ func NewPool(rawList []string) *Pool {
 		}
 		p.proxies = append(p.proxies, prx)
 	}
+	p.downUntil = make([]time.Time, len(p.proxies))
 	return p
 }
 
@@ -325,4 +333,64 @@ func (p *Pool) All() []*Proxy {
 	out := make([]*Proxy, len(p.proxies))
 	copy(out, p.proxies)
 	return out
+}
+
+// PickHealthy returns a proxy for sticky-failover use: the current sticky proxy
+// when it is not cooling down, otherwise the next proxy (scanning from sticky)
+// that is not cooling down, which then becomes sticky. The egress IP therefore
+// stays on one proxy until that proxy fails, instead of rotating per request.
+// When every proxy is cooling down it returns the one whose cooldown ends
+// soonest (keep trying rather than give up). Returns nil only when the pool is
+// empty.
+func (p *Pool) PickHealthy() *Proxy {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.proxies)
+	if n == 0 {
+		return nil
+	}
+	now := time.Now()
+	if p.sticky < 0 || p.sticky >= n {
+		p.sticky = 0
+	}
+	// Prefer the sticky proxy while it is healthy.
+	if !now.Before(p.downUntil[p.sticky]) {
+		return p.proxies[p.sticky]
+	}
+	// Otherwise find the next healthy proxy, scanning from the sticky one.
+	soonest := p.sticky
+	for i := 1; i <= n; i++ {
+		idx := (p.sticky + i) % n
+		if !now.Before(p.downUntil[idx]) {
+			p.sticky = idx
+			return p.proxies[idx]
+		}
+		if p.downUntil[idx].Before(p.downUntil[soonest]) {
+			soonest = idx
+		}
+	}
+	// All cooling down: stick with the soonest to recover and keep trying.
+	p.sticky = soonest
+	return p.proxies[soonest]
+}
+
+// Report records the outcome of using prx. A failure puts prx into a cooldown so
+// PickHealthy skips it for that window; a success clears any cooldown. Unknown
+// proxies (not from this pool) are ignored.
+func (p *Pool) Report(prx *Proxy, ok bool, cooldown time.Duration) {
+	if prx == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, x := range p.proxies {
+		if x == prx {
+			if ok {
+				p.downUntil[i] = time.Time{}
+			} else {
+				p.downUntil[i] = time.Now().Add(cooldown)
+			}
+			return
+		}
+	}
 }

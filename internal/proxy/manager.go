@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,20 +20,20 @@ import (
 // Go's http.Transport to reuse idle TCP connections (Keep-Alive) and avoids
 // socket exhaustion under load.
 type Manager struct {
-	enabled        bool
-	pool           *Pool
-	rotation       string // "roundrobin" | "random"
-	required       bool
-	timeout        time.Duration
-	client         *http.Client // shared client used when proxy routing is disabled
-	mu             sync.Mutex   // guards the loopback listener and closed state
-	closed         bool
-	localOnce      sync.Once
-	localURL       string
-	localErr       error
-	localListener  net.Listener
-	localServer    *http.Server
-	localTransport *http.Transport
+	enabled       bool
+	pool          *Pool
+	rotation      string // "roundrobin" | "random"
+	required      bool
+	timeout       time.Duration
+	client        *http.Client // shared client used when proxy routing is disabled
+	mu            sync.Mutex   // guards the loopback listener and closed state
+	closed        bool
+	localOnce     sync.Once
+	localURL      string
+	localErr      error
+	localListener net.Listener
+	localServer   *http.Server
+	localBridge   *localHandler // failover bridge handler; held for transport cleanup
 }
 
 var defaultManager atomic.Pointer[Manager]
@@ -49,10 +50,13 @@ func Init(useProxy bool, proxyURL, proxyFile, rotation string, timeout time.Dura
 	return InitWithPolicy(useProxy, false, proxyURL, proxyFile, rotation, timeout)
 }
 
-// InitWithPolicy enables the optional proxy-required mode. That mode accepts
-// exactly one upstream proxy so a scan cannot switch egress IP mid-session.
-// Proxy-required mode covers Xalgorix's built-in HTTP and browser paths;
-// arbitrary subprocesses additionally need OS-level egress isolation.
+// InitWithPolicy enables the optional proxy-required mode. That mode accepts one
+// or more upstream proxies; with several, it uses sticky failover (see
+// Pool.PickHealthy) so a scan keeps one egress IP until that proxy fails rather
+// than rotating per request. XALGORIX_PROXY_URL may list several proxies
+// separated by commas or whitespace. Proxy-required mode covers Xalgorix's
+// built-in HTTP and browser paths; arbitrary subprocesses additionally need
+// OS-level egress isolation.
 func InitWithPolicy(useProxy, required bool, proxyURL, proxyFile, rotation string, timeout time.Duration) error {
 	if required && (!useProxy || proxyURL == "") {
 		return fmt.Errorf("proxy-required mode needs XALGORIX_USE_PROXY=true and XALGORIX_PROXY_URL")
@@ -67,7 +71,7 @@ func InitWithPolicy(useProxy, required bool, proxyURL, proxyFile, rotation strin
 	if useProxy {
 		switch {
 		case proxyURL != "":
-			m.pool = NewPool([]string{proxyURL})
+			m.pool = NewPool(splitProxyList(proxyURL))
 		case proxyFile != "":
 			pool, err := LoadFile(proxyFile)
 			if err != nil {
@@ -87,8 +91,8 @@ func InitWithPolicy(useProxy, required bool, proxyURL, proxyFile, rotation strin
 			m.enabled = false
 		}
 	}
-	if required && (m.pool == nil || m.pool.Len() != 1) {
-		return fmt.Errorf("proxy-required mode needs exactly one valid upstream proxy")
+	if required && (m.pool == nil || m.pool.Len() < 1) {
+		return fmt.Errorf("proxy-required mode needs at least one valid upstream proxy")
 	}
 
 	// Pre-build a shared no-proxy client (inherits DefaultTransport).
@@ -124,10 +128,55 @@ func GetProxy() *Proxy {
 	if m == nil || !m.enabled || m.pool == nil {
 		return nil
 	}
+	return m.pickUpstream()
+}
+
+// proxyFailoverCooldown is how long a proxy is skipped by sticky selection after
+// a connection failure, so a flapping or dead upstream is routed around instead
+// of taking down every scan.
+const proxyFailoverCooldown = 30 * time.Second
+
+// splitProxyList splits XALGORIX_PROXY_URL into individual proxy entries.
+// Entries are separated by commas or whitespace; neither can appear inside a
+// single proxy string (ip:port:user:pass or scheme://user:pass@host:port), so a
+// lone proxy is returned unchanged.
+func splitProxyList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+}
+
+// pickUpstream returns the upstream for the next connection. In proxy-required
+// mode it uses sticky health-aware selection (stable egress IP, failover only on
+// failure); otherwise it honors the configured rotation.
+func (m *Manager) pickUpstream() *Proxy {
+	if m == nil || m.pool == nil {
+		return nil
+	}
+	if m.required {
+		return m.pool.PickHealthy()
+	}
 	if m.rotation == "random" {
 		return m.pool.Random()
 	}
 	return m.pool.Next()
+}
+
+// reportUpstream feeds the outcome of using prx back into the pool's health, so
+// a failing upstream is skipped by the next PickHealthy.
+func (m *Manager) reportUpstream(prx *Proxy, ok bool) {
+	if m == nil || m.pool == nil {
+		return
+	}
+	m.pool.Report(prx, ok, proxyFailoverCooldown)
+}
+
+// poolLen reports the number of configured upstream proxies.
+func (m *Manager) poolLen() int {
+	if m == nil || m.pool == nil {
+		return 0
+	}
+	return m.pool.Len()
 }
 
 // GetClient returns an *http.Client ready to use for the next request.
@@ -154,14 +203,7 @@ func GetClient() (*http.Client, error) {
 		// Return the pre-built shared client — zero extra allocation.
 		return m.client, nil
 	}
-	var p *Proxy
-	if m.pool != nil {
-		if m.rotation == "random" {
-			p = m.pool.Random()
-		} else {
-			p = m.pool.Next()
-		}
-	}
+	p := m.pickUpstream()
 	if p == nil {
 		if m.required {
 			return nil, fmt.Errorf("proxy-required mode has no upstream proxy")
@@ -216,9 +258,14 @@ func (m *Manager) Close() error {
 	m.localURL = ""
 	// Never reset a sync.Once while LocalURL may still be using it. A closed
 	// manager is terminal; InitWithPolicy constructs a fresh manager instead.
-	if m.localTransport != nil {
-		m.localTransport.CloseIdleConnections()
-		m.localTransport = nil
+	if m.localBridge != nil {
+		m.localBridge.bridgeTransports.Range(func(_, v any) bool {
+			if tr, ok := v.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+			return true
+		})
+		m.localBridge = nil
 	}
 	if m.client != nil {
 		m.client.CloseIdleConnections()
