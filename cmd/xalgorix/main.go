@@ -484,7 +484,7 @@ func printUsage() {
 	fmt.Println("Proxy:")
 	fmt.Println("  XALGORIX_USE_PROXY=true             Enable proxy routing")
 	fmt.Println("  XALGORIX_PROXY_REQUIRED=true        Require single upstream proxy for target HTTP/browser traffic")
-	fmt.Println("  XALGORIX_PROXY_URL=ip:port          Single proxy (HTTP/SOCKS5)")
+	fmt.Println("  XALGORIX_PROXY_URL=ip:port[,ip:port] One or more proxies, with failover (HTTP/SOCKS5)")
 	fmt.Println("  XALGORIX_PROXY_FILE=proxies.txt     Proxy list with rotation")
 	fmt.Println("  XALGORIX_PROXY_ROTATION=roundrobin  Rotation: roundrobin or random")
 	fmt.Println()

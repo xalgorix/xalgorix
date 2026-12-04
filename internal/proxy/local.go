@@ -28,8 +28,8 @@ import (
 // scan commands can reach it) and to loopback otherwise.
 func LocalURL() (string, error) {
 	m := defaultManager.Load()
-	if m == nil || !m.required || !m.enabled || m.pool == nil || m.pool.Len() != 1 {
-		return "", fmt.Errorf("local proxy requires one initialized, required upstream")
+	if m == nil || !m.required || !m.enabled || m.pool == nil || m.pool.Len() < 1 {
+		return "", fmt.Errorf("local proxy requires an initialized, required upstream")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -37,15 +37,6 @@ func LocalURL() (string, error) {
 		return "", fmt.Errorf("local proxy manager is closed")
 	}
 	m.localOnce.Do(func() {
-		upstream := m.pool.proxies[0]
-		upstreamURL, err := upstream.URL()
-		if err != nil {
-			m.localErr = fmt.Errorf("invalid upstream proxy: %w", err)
-			return
-		}
-		tr := clonedDefaultTransport()
-		tr.Proxy = http.ProxyURL(upstreamURL)
-		m.localTransport = tr
 		// Bind the bridge to the egress namespace's gateway address when network
 		// isolation is available, so scan commands inside that namespace can
 		// reach the proxy — their only route out. Without isolation, stay on
@@ -81,8 +72,12 @@ func LocalURL() (string, error) {
 		}
 		m.localURL = "http://" + ln.Addr().String()
 		m.localListener = ln
+		// The bridge forwards through healthy upstreams from the pool, failing
+		// over on connection errors (see bridgeDialConnect / bridgeRoundTrip).
+		handler := &localHandler{manager: m}
+		m.localBridge = handler
 		srv := &http.Server{
-			Handler:           &localHandler{upstream: upstream, transport: tr},
+			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		m.localServer = srv
@@ -139,13 +134,20 @@ func removeHopByHopHeaders(h http.Header) {
 }
 
 type localHandler struct {
-	// upstream is the proxy the unguarded required-proxy bridge (LocalURL)
-	// forwards every request through; a guarded handler uses fixed or
-	// routes instead.
+	// upstream is the proxy a legacy single-upstream bridge forwards through;
+	// a guarded handler uses fixed or routes instead. The failover bridge uses
+	// manager instead and leaves this nil.
 	upstream *Proxy
-	// transport sends plain-HTTP requests: through upstream for the bridge,
+	// transport sends plain-HTTP requests: through upstream for a legacy bridge,
 	// directly (with the guard's dial-time check) for a guarded handler.
 	transport *http.Transport
+	// manager, when non-nil, makes the required-proxy bridge pick a healthy
+	// upstream per connection and fail over to another on a connection error, so
+	// one dead upstream proxy does not take down every scan.
+	manager *Manager
+	// bridgeTransports caches one *http.Transport per upstream proxy for the
+	// failover HTTP path, so connections to a proxy are reused across requests.
+	bridgeTransports sync.Map // *Proxy -> *http.Transport
 	// guard, when non-nil, refuses destinations (see StartGuardedLocal).
 	guard GuardFunc
 	// fixed is the upstream a guarded handler forwards everything through,
@@ -219,7 +221,15 @@ func (h *localHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	resp, err := transport.RoundTrip(out)
+	var resp *http.Response
+	var err error
+	if h.guard == nil && h.manager != nil {
+		// Required-proxy bridge: forward through a healthy upstream, failing
+		// over to another on a connection error.
+		resp, err = h.bridgeRoundTrip(out)
+	} else {
+		resp, err = transport.RoundTrip(out)
+	}
 	if err != nil {
 		var refused *refusedDestinationError
 		if errors.As(err, &refused) {
@@ -326,6 +336,96 @@ func (h *localHandler) serveConnect(w http.ResponseWriter, r *http.Request) {
 		done <- struct{}{}
 	}()
 	<-done
+}
+
+// bridgeTransport returns a cached *http.Transport that forwards through prx,
+// building one on first use so connections to a given upstream are reused.
+func (h *localHandler) bridgeTransport(prx *Proxy) (*http.Transport, error) {
+	if v, ok := h.bridgeTransports.Load(prx); ok {
+		if tr, ok := v.(*http.Transport); ok {
+			return tr, nil
+		}
+	}
+	u, err := prx.URL()
+	if err != nil {
+		return nil, err
+	}
+	tr := clonedDefaultTransport()
+	tr.Proxy = http.ProxyURL(u)
+	actual, _ := h.bridgeTransports.LoadOrStore(prx, tr)
+	if t, ok := actual.(*http.Transport); ok {
+		return t, nil
+	}
+	return tr, nil
+}
+
+// bridgeRoundTrip forwards a plain-HTTP request through a healthy upstream,
+// failing over to another upstream on a connection error. The upstream's own
+// HTTP error responses are returned as-is (not retried). A request that carries
+// a body is tried once, since a consumed body cannot be resent.
+func (h *localHandler) bridgeRoundTrip(out *http.Request) (*http.Response, error) {
+	attempts := h.manager.poolLen()
+	if attempts < 1 {
+		attempts = 1
+	}
+	if out.Body != nil && out.Body != http.NoBody {
+		attempts = 1
+	}
+	tried := make(map[*Proxy]bool, attempts)
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		prx := h.manager.pickUpstream()
+		if prx == nil || tried[prx] {
+			break
+		}
+		tried[prx] = true
+		tr, err := h.bridgeTransport(prx)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		resp, err := tr.RoundTrip(out)
+		if err == nil {
+			h.manager.reportUpstream(prx, true)
+			return resp, nil
+		}
+		lastErr = err
+		h.manager.reportUpstream(prx, false)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no upstream proxy available")
+	}
+	return nil, lastErr
+}
+
+// bridgeDialConnect opens a CONNECT tunnel to target through a healthy upstream,
+// failing over to another upstream on error. CONNECT carries no request body, so
+// every upstream in the pool can be tried.
+func (h *localHandler) bridgeDialConnect(ctx context.Context, target string) (net.Conn, io.Reader, error) {
+	attempts := h.manager.poolLen()
+	if attempts < 1 {
+		attempts = 1
+	}
+	tried := make(map[*Proxy]bool, attempts)
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		prx := h.manager.pickUpstream()
+		if prx == nil || tried[prx] {
+			break
+		}
+		tried[prx] = true
+		conn, reader, err := dialThroughUpstream(ctx, prx, target)
+		if err == nil {
+			h.manager.reportUpstream(prx, true)
+			return conn, reader, nil
+		}
+		lastErr = err
+		h.manager.reportUpstream(prx, false)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no upstream proxy available")
+	}
+	return nil, nil, lastErr
 }
 
 // dialThroughUpstream opens a connection to target through proxy p. The TCP
