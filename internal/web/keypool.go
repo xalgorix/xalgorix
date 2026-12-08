@@ -66,6 +66,9 @@ func cleanKeyPoolInput(keys []string) ([]string, error) {
 		if strings.ContainsAny(k, "\r\n,") {
 			return nil, fmt.Errorf("API keys cannot contain commas or newlines")
 		}
+		if !isPlainKeyToken(k) {
+			return nil, fmt.Errorf("API keys may only contain printable characters without spaces, quotes or shell metacharacters")
+		}
 		if len(k) > maxKeyPoolKeyLen {
 			return nil, fmt.Errorf("API key exceeds the maximum length of %d", maxKeyPoolKeyLen)
 		}
@@ -82,6 +85,22 @@ func cleanKeyPoolInput(keys []string) ([]string, error) {
 		return nil, fmt.Errorf("too many keys (max %d)", maxKeyPoolSize)
 	}
 	return out, nil
+}
+
+// isPlainKeyToken reports whether k looks like a provider API key: printable
+// ASCII with no whitespace, quotes or shell metacharacters. The pool is
+// written to the env file, and a machine client must not be able to store
+// anything there that a shell or env parser would interpret.
+func isPlainKeyToken(k string) bool {
+	for _, r := range k {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+		if strings.ContainsRune("\"'`$\\;&|<>(){}!*?#", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // handleKeyPool serves GET /api/pool (masked pool view) and POST /api/pool

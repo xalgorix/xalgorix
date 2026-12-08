@@ -1311,6 +1311,19 @@ func finalizeScanRecordForResponse(rec *ScanRecord) {
 	if isCompletedScanStatus(rec.Status) && phaseAllowed(rec.Phases, 22) {
 		rec.CurrentPhase = 22
 	}
+	redactScanRecordWebhook(rec)
+}
+
+// redactScanRecordWebhook drops the stored webhook URL from a record served
+// by the API, keeping only whether one is configured. Webhook URLs are bearer
+// credentials (see dispatch_state.go) and the dashboard only displays the
+// configured flag; API clients, machine tokens included, never need the URL.
+func redactScanRecordWebhook(rec *ScanRecord) {
+	if rec == nil || rec.DiscordWebhook == "" {
+		return
+	}
+	rec.DiscordWebhookConfigured = true
+	rec.DiscordWebhook = ""
 }
 
 // rebuildInstancesFromDisk populates s.instances from all saved scan.json files on disk.

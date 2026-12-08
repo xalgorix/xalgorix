@@ -39,6 +39,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/xalgord/xalgorix/v4/internal/auth"
@@ -58,7 +59,102 @@ func (s *Server) checkScanRequestDestinations(ctx context.Context, req ScanReque
 	if err := s.validateScanWebhook(req.DiscordWebhook); err != nil {
 		return err
 	}
+	if req.MachineOrigin {
+		if err := s.checkMachineScanSources(req); err != nil {
+			return err
+		}
+	}
 	return s.checkScanAPIBaseOverride(ctx, req)
+}
+
+var (
+	errMachineScanContextPath = errors.New("scan_context from an API token must be a context upload (under the data directory's context folder)")
+	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@); local paths are operator-only")
+)
+
+// checkMachineScanSources limits what a machine API token may name as scan
+// inputs. scan_context and source_repo are read from the scanner host and fed
+// to the agent (and so to whatever LLM endpoint the scan uses), so a machine
+// client may only point scan_context at a context upload and source_repo at a
+// remote repository. Operator sessions keep full path access.
+func (s *Server) checkMachineScanSources(req ScanRequest) error {
+	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isContextUploadPath(p) {
+		return errMachineScanContextPath
+	}
+	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) {
+		return errMachineSourceRepoPath
+	}
+	return nil
+}
+
+// isContextUploadPath reports whether p resolves, symlinks included, to a
+// path inside <dataDir>/context, where POST /api/upload-context stores files.
+// A path that does not exist (yet) is refused.
+func (s *Server) isContextUploadPath(p string) bool {
+	if s.dataDir == "" || !filepath.IsAbs(p) {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(filepath.Join(s.dataDir, "context"))
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == "." {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// isRemoteGitURL reports whether repo names a remote repository rather than
+// a path on the scanner host: codesearch.ResolveSource opens an existing local
+// directory in place and clones local "*.git" paths, which a machine client
+// must not be able to reach.
+func isRemoteGitURL(repo string) bool {
+	lower := strings.ToLower(repo)
+	for _, prefix := range []string{"https://", "http://", "ssh://"} {
+		if strings.HasPrefix(lower, prefix) {
+			return len(repo) > len(prefix)
+		}
+	}
+	// scp-like syntax: git@host:path
+	if strings.HasPrefix(repo, "git@") {
+		host, _, ok := strings.Cut(repo[len("git@"):], ":")
+		return ok && host != "" && !strings.ContainsAny(host, "/\\")
+	}
+	return false
+}
+
+// withoutOperatorScanDefaults returns a copy of cfg without the operator's
+// global target credentials, scan context and source repo. A machine API
+// token chooses its own targets and may choose its own LLM endpoint, so those
+// operator-only values would otherwise reach a destination the token holder
+// controls: the target credentials are attached to every request the scan
+// makes and are written into the prompt, and the context and source are read
+// into the prompt. Per-scan values in the request still apply.
+// scanConfigForRun is the config a registered scan run uses: cfg itself for
+// operator scans, and cfg without the operator's global defaults for scans a
+// machine API token started.
+func scanConfigForRun(req ScanRequest, cfg *config.Config) *config.Config {
+	if req.MachineOrigin {
+		return withoutOperatorScanDefaults(cfg)
+	}
+	return cfg
+}
+
+func withoutOperatorScanDefaults(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	c := *cfg
+	c.TargetAuth = ""
+	c.TargetAuthSecondary = ""
+	c.ScanContext = ""
+	c.SourceRepo = ""
+	return &c
 }
 
 // applyScanLLMOverrides copies a request's ad-hoc LLM overrides into the

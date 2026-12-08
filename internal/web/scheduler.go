@@ -48,6 +48,10 @@ type ScanSchedule struct {
 	LogoPath       string    `json:"logo_path,omitempty"`
 	DiscordWebhook string    `json:"discord_webhook,omitempty"`
 	Model          string    `json:"model,omitempty"`
+	// MachineOrigin is set server-side when a machine API token creates or
+	// edits the schedule; its runs get ScanRequest.MachineOrigin. The value
+	// in a request body is ignored.
+	MachineOrigin bool `json:"machine_origin,omitempty"`
 }
 
 // runAtPattern validates ScanSchedule.RunAt as a 24h "HH:MM" time of day.
@@ -328,6 +332,7 @@ func (s *Server) checkAndRunSchedules() {
 					DiscordWebhook: sch.DiscordWebhook,
 					Name:           sch.Name + " (Scheduled)",
 					Model:          sch.Model,
+					MachineOrigin:  sch.MachineOrigin,
 				}
 
 				scanCfg := *s.cfg

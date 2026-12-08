@@ -435,8 +435,13 @@ type ScanRequest struct {
 	// Critical: a client must not be able to set InstanceID to spoof
 	// broadcasts to another scan, or set IsResume to bypass the resume
 	// codepath's safety checks.
-	InstanceID           string   `json:"-"` // parent instance ID, threaded server-side
-	IsResume             bool     `json:"-"` // true when auto-resuming after restart
+	InstanceID string `json:"-"` // parent instance ID, threaded server-side
+	IsResume   bool   `json:"-"` // true when auto-resuming after restart
+	// MachineOrigin is true when a machine API token started the scan (or the
+	// schedule, saved scan or queue it resumes). Such scans never inherit the
+	// operator's global target credentials, scan context or source repo; see
+	// withoutOperatorScanDefaults.
+	MachineOrigin        bool     `json:"-"`
 	ResumeQueueStatePath string   `json:"-"`
 	ResumeActiveTarget   string   `json:"-"`
 	ResumeScanDir        string   `json:"-"`
@@ -647,6 +652,7 @@ type QueueState struct {
 	CompanyName           string   `json:"company_name,omitempty"`
 	LogoPath              string   `json:"logo_path,omitempty"`
 	DiscordWebhook        string   `json:"discord_webhook,omitempty"`
+	MachineOrigin         bool     `json:"machine_origin,omitempty"`     // started by a machine API token; restored on resume
 	ExcludeSubdomains     []string `json:"exclude_subdomains,omitempty"` // per-scan wildcard exclusions, restored on resume
 	Paused                bool     `json:"paused,omitempty"`
 	ActiveTarget          string   `json:"active_target,omitempty"`
@@ -702,12 +708,15 @@ type ScanInstance struct {
 	// on-disk instance record or exposed via the API. Survives save→start
 	// within the running process; a process restart drops them (the operator
 	// re-enters auth), which is the safe default for secrets.
-	TargetAuth          string        `json:"-"`
-	TargetAuthSecondary string        `json:"-"`
-	SourceRepo          string        `json:"-"`
-	ScanContext         string        `json:"-"`
-	Vulns               []VulnSummary `json:"vulns,omitempty"`
-	CurrentPhase        int           `json:"current_phase,omitempty"`
+	TargetAuth          string `json:"-"`
+	TargetAuthSecondary string `json:"-"`
+	SourceRepo          string `json:"-"`
+	ScanContext         string `json:"-"`
+	// machineOrigin carries ScanRequest.MachineOrigin to saved-scan starts and
+	// paused resumes that rebuild the request from the instance.
+	machineOrigin bool
+	Vulns         []VulnSummary `json:"vulns,omitempty"`
+	CurrentPhase  int           `json:"current_phase,omitempty"`
 	// Wildcard progress is mirrored from the persisted parent record so the
 	// exact instance endpoint can serve a complete snapshot without a data-dir
 	// walk. SubScans intentionally omits `omitempty`: an empty array is the
@@ -1761,6 +1770,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
+	req.MachineOrigin = isMachineCaller(r.Context())
 
 	// Code-first scans: the subject is source (SourceRepo), not a live URL.
 	// "review" needs no target; "provision" synthesizes a loopback target the
@@ -1877,6 +1887,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			TargetAuthSecondary: req.TargetAuthSecondary,
 			SourceRepo:          req.SourceRepo,
 			ScanContext:         req.ScanContext,
+			machineOrigin:       req.MachineOrigin,
 		}
 		chatCfg := scanCfg
 		inst.chatCfg = &chatCfg
@@ -2898,6 +2909,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 		targetAuthB := inst.TargetAuthSecondary
 		sourceRepo := inst.SourceRepo
 		scanContext := inst.ScanContext
+		machineOrigin := inst.machineOrigin
 		inst.mu.RUnlock()
 
 		// Build a new ScanRequest from stored config
@@ -2917,6 +2929,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			TargetAuthSecondary: targetAuthB,
 			SourceRepo:          sourceRepo,
 			ScanContext:         scanContext,
+			MachineOrigin:       machineOrigin,
 		}
 
 		scanCfg := *s.cfg // shallow copy
@@ -2958,6 +2971,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			TargetAuthSecondary: inst.TargetAuthSecondary,
 			SourceRepo:          inst.SourceRepo,
 			ScanContext:         inst.ScanContext,
+			MachineOrigin:       inst.machineOrigin,
 		}
 		inst.mu.RUnlock()
 

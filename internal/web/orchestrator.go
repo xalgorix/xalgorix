@@ -179,6 +179,7 @@ func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*mul
 		TargetAuthSecondary: req.TargetAuthSecondary,
 		SourceRepo:          req.SourceRepo,
 		ScanContext:         req.ScanContext,
+		machineOrigin:       req.MachineOrigin,
 		SubScans:            make([]SubScanSummary, 0),
 		snapshotFinalizing:  true,
 		Iterations:          req.ResumeIterations,
@@ -308,6 +309,10 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 	instanceID := run.instanceID
 	instance := run.instance
 	defer run.ownership.release()
+	// Every scan path (new, saved, scheduled, resumed) passes through here,
+	// so this is where a machine-started scan drops the operator's global
+	// target credentials, scan context and source repo.
+	scanCfg = scanConfigForRun(req, scanCfg)
 
 	// Persist the queue state immediately, BEFORE the admission wait loop.
 	// Previously the first saveQueueState ran only after admission (well past

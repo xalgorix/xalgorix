@@ -46,6 +46,7 @@ func (s *Server) saveQueueStateDurable(idx int, req ScanRequest, progress ...que
 		CompanyName:    req.CompanyName,
 		LogoPath:       req.LogoPath,
 		DiscordWebhook: req.DiscordWebhook,
+		MachineOrigin:  req.MachineOrigin,
 	}
 	state.ExcludeSubdomains = append([]string(nil), req.ExcludeSubdomains...)
 	if len(progress) > 0 {
@@ -345,6 +346,7 @@ func scanRequestFromQueueState(state *QueueState, sourcePath string) ScanRequest
 		CompanyName:          state.CompanyName,
 		LogoPath:             state.LogoPath,
 		DiscordWebhook:       state.DiscordWebhook,
+		MachineOrigin:        state.MachineOrigin,
 		ExcludeSubdomains:    append([]string(nil), state.ExcludeSubdomains...),
 		ResumeActiveTarget:   state.ActiveTarget,
 		ResumeScanDir:        state.ActiveScanDir,
@@ -421,6 +423,11 @@ func fillResumeRequestDefaults(req *ScanRequest, defaults ScanRequest) {
 	if req.DiscordWebhook == "" {
 		req.DiscordWebhook = defaults.DiscordWebhook
 	}
+	// Either record marking the scan machine-started is enough: never resume
+	// a machine-started scan with the operator's global defaults.
+	if defaults.MachineOrigin {
+		req.MachineOrigin = true
+	}
 }
 
 func (s *Server) scanRequestForPausedInstance(instanceID string, inst *ScanInstance) (ScanRequest, bool, string) {
@@ -441,6 +448,7 @@ func (s *Server) scanRequestForPausedInstance(instanceID string, inst *ScanInsta
 		ScanIntensity:  inst.ScanIntensity,
 		CompanyName:    inst.CompanyName,
 		LogoPath:       inst.LogoPath,
+		MachineOrigin:  inst.machineOrigin,
 		IsResume:       true,
 	}
 	scanDir := inst.scanDir
