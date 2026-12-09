@@ -137,10 +137,16 @@ func GetProxy() *Proxy {
 const proxyFailoverCooldown = 30 * time.Second
 
 // splitProxyList splits XALGORIX_PROXY_URL into individual proxy entries.
-// Entries are separated by commas or whitespace; neither can appear inside a
-// single proxy string (ip:port:user:pass or scheme://user:pass@host:port), so a
-// lone proxy is returned unchanged.
+// Entries are separated by commas or whitespace. Credentials may contain
+// either (a URL userinfo may hold a comma, and the ip:port:user:pass form a
+// space), so a value that parses as one proxy is kept whole: splitting it
+// would drop the proxy and could turn a password fragment into a "host".
 func splitProxyList(s string) []string {
+	if one := strings.Trim(s, ", \t\r\n"); one != "" {
+		if _, err := Parse(one); err == nil {
+			return []string{one}
+		}
+	}
 	return strings.FieldsFunc(s, func(r rune) bool {
 		return r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
 	})

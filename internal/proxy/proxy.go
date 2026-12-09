@@ -14,8 +14,10 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +116,12 @@ func parseURI(raw string) (*Proxy, error) {
 	default:
 		return nil, fmt.Errorf("proxy: unsupported URI scheme")
 	}
+	// A proxy URL has no path, query or fragment. Refusing them also stops
+	// a list such as "http://p1:3128/,http://p2:3128/" from parsing as one
+	// proxy (everything after the first "/" would be its path).
+	if u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("proxy: unexpected path, query or fragment in proxy URL")
+	}
 
 	p.Host = u.Hostname()
 	p.Port = u.Port()
@@ -130,20 +138,50 @@ func parseURI(raw string) (*Proxy, error) {
 		p.Password, _ = u.User.Password()
 	}
 
-	if p.Host == "" {
-		return nil, fmt.Errorf("proxy: missing host in %q", raw)
+	if err := validateHostPort(p.Host, p.Port); err != nil {
+		return nil, err
 	}
 
 	return p, nil
 }
 
+// validateHostPort rejects an upstream address that cannot name a remote
+// proxy. An empty host is the important case: net.JoinHostPort("", port)
+// dials the local machine, so such an entry would send proxy-required
+// traffic to whatever listens on that local port instead of failing closed.
+// Its errors never echo the entry, which may carry credentials.
+func validateHostPort(host, port string) error {
+	if host == "" {
+		return errors.New("proxy: missing host")
+	}
+	// url.Parse only checks what follows the last colon, so a list such as
+	// "socks5://u:p@h:1,2.2.2.2:2" would otherwise parse as one proxy with
+	// host "h:1,2.2.2.2". A colon is valid only in an IPv6 literal (zones
+	// such as fe80::1%eth0 included).
+	if strings.ContainsAny(host, "@/,; \t\r\n") {
+		return errors.New("proxy: invalid host")
+	}
+	if strings.Contains(host, ":") {
+		if _, err := netip.ParseAddr(host); err != nil {
+			return errors.New("proxy: invalid host")
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return errors.New("proxy: invalid port")
+	}
+	return nil
+}
+
 // parsePlain handles the "ip:port" and "ip:port:user:pass" formats.
-// FIX (Gemini medium): use net.SplitHostPort to correctly handle IPv6
-// addresses like [::1]:8080 which contain multiple colons.
+// net.SplitHostPort handles IPv6 addresses like [::1]:8080, which contain
+// multiple colons.
 func parsePlain(raw string) (*Proxy, error) {
 	// First, try to split as "host:port" (handles IPv6 brackets)
 	// If it succeeds we have a plain ip:port entry.
 	if host, port, err := net.SplitHostPort(raw); err == nil {
+		if err := validateHostPort(host, port); err != nil {
+			return nil, err
+		}
 		return &Proxy{
 			Raw:  raw,
 			Type: ProxyTypeHTTP,
@@ -155,6 +193,9 @@ func parsePlain(raw string) (*Proxy, error) {
 	// Fallback: ip:port:user:pass (four colon-separated fields, IPv4 only)
 	parts := strings.Split(raw, ":")
 	if len(parts) == 4 {
+		if err := validateHostPort(parts[0], parts[1]); err != nil {
+			return nil, err
+		}
 		return &Proxy{
 			Raw:      raw,
 			Type:     ProxyTypeHTTP,

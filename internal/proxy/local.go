@@ -362,7 +362,10 @@ func (h *localHandler) bridgeTransport(prx *Proxy) (*http.Transport, error) {
 // bridgeRoundTrip forwards a plain-HTTP request through a healthy upstream,
 // failing over to another upstream on a connection error. The upstream's own
 // HTTP error responses are returned as-is (not retried). A request that carries
-// a body is tried once, since a consumed body cannot be resent.
+// a body is tried once, since a consumed body cannot be resent, and so is a
+// non-idempotent request once it may have reached the target (see
+// retryOnAnotherUpstream). A failure caused by the client giving up is not
+// held against the upstream.
 func (h *localHandler) bridgeRoundTrip(out *http.Request) (*http.Response, error) {
 	attempts := h.manager.poolLen()
 	if attempts < 1 {
@@ -390,12 +393,35 @@ func (h *localHandler) bridgeRoundTrip(out *http.Request) (*http.Response, error
 			return resp, nil
 		}
 		lastErr = err
+		if out.Context().Err() != nil {
+			// The client disconnected or its deadline passed: every
+			// further attempt would fail the same way, and none of it
+			// says anything about the upstream.
+			break
+		}
 		h.manager.reportUpstream(prx, false)
+		if !retryOnAnotherUpstream(out, err) {
+			break
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no upstream proxy available")
 	}
 	return nil, lastErr
+}
+
+// retryOnAnotherUpstream reports whether a failed forward may be sent again
+// through another upstream. Idempotent methods may; other methods only when
+// the failure happened while connecting to the proxy, before anything could
+// reach the target. Otherwise a DELETE or bodyless POST that the target
+// already processed would run twice, from two egress addresses.
+func retryOnAnotherUpstream(req *http.Request, err error) bool {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "proxyconnect"
 }
 
 // bridgeDialConnect opens a CONNECT tunnel to target through a healthy upstream,
@@ -420,6 +446,11 @@ func (h *localHandler) bridgeDialConnect(ctx context.Context, target string) (ne
 			return conn, reader, nil
 		}
 		lastErr = err
+		if ctx.Err() != nil {
+			// The client gave up; not the upstream's fault (see
+			// bridgeRoundTrip).
+			break
+		}
 		h.manager.reportUpstream(prx, false)
 	}
 	if lastErr == nil {
