@@ -124,6 +124,7 @@ func (s *Server) persistPendingDispatchSnapshot(req ScanRequest, instanceID stri
 		Status: "pending", ScanMode: req.ScanMode, Instruction: req.Instruction,
 		SeverityFilter:           append([]string(nil), req.SeverityFilter...),
 		DiscordWebhookConfigured: req.DiscordWebhook != "" || s.discordWebhook != "",
+		MachineOrigin:            req.MachineOrigin,
 		ReconMode:                req.ReconMode, ScanIntensity: req.ScanIntensity,
 		Events: []WSEvent{}, Vulns: []VulnSummary{}, SubScans: []SubScanSummary{},
 		CompanyName: req.CompanyName, LogoPath: req.LogoPath,

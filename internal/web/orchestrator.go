@@ -1011,6 +1011,7 @@ func (s *Server) runSingleTarget(ctx context.Context, scanCfg *config.Config, re
 		targetAuthB:        req.TargetAuthSecondary,
 		sourceRepo:         req.SourceRepo,
 		scanContext:        req.ScanContext,
+		machineOrigin:      req.MachineOrigin,
 		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
 	}
 	s.executeScanSession(sess)
@@ -1084,6 +1085,7 @@ func (s *Server) runDASTTarget(ctx context.Context, scanCfg *config.Config, req 
 		targetAuthB:        req.TargetAuthSecondary,
 		sourceRepo:         req.SourceRepo,
 		scanContext:        req.ScanContext,
+		machineOrigin:      req.MachineOrigin,
 		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
 	}
 	s.executeScanSession(sess)
@@ -1245,6 +1247,7 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 			targetAuthB:        req.TargetAuthSecondary,
 			sourceRepo:         req.SourceRepo,
 			scanContext:        req.ScanContext,
+			machineOrigin:      req.MachineOrigin,
 			llmClient:          s.scanLLMClientForRequest(req, scanCfg),
 		}
 		s.executeScanSession(discoverySess)
@@ -1638,6 +1641,7 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 				targetAuthB:          req.TargetAuthSecondary,
 				sourceRepo:           req.SourceRepo,
 				scanContext:          req.ScanContext,
+				machineOrigin:        req.MachineOrigin,
 				llmClient:            s.scanLLMClientForRequest(req, scanCfg),
 			}
 			s.executeScanSession(subSess)
@@ -1683,6 +1687,7 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 						SeverityFilter:           append([]string(nil), req.SeverityFilter...),
 						DiscordWebhook:           req.DiscordWebhook,
 						DiscordWebhookConfigured: req.DiscordWebhook != "" || s.discordWebhook != "",
+						MachineOrigin:            req.MachineOrigin,
 						TelegramConfigured:       s.telegramConfigured(),
 						ReconMode:                req.ReconMode,
 						ScanIntensity:            req.ScanIntensity,

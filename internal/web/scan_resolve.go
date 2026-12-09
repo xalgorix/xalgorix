@@ -69,32 +69,34 @@ func (s *Server) checkScanRequestDestinations(ctx context.Context, req ScanReque
 
 var (
 	errMachineScanContextPath = errors.New("scan_context from an API token must be a context upload (under the data directory's context folder)")
-	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@); local paths are operator-only")
+	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@) or a source upload (under the data directory's sources folder); other local paths are operator-only")
 )
 
 // checkMachineScanSources limits what a machine API token may name as scan
 // inputs. scan_context and source_repo are read from the scanner host and fed
 // to the agent (and so to whatever LLM endpoint the scan uses), so a machine
 // client may only point scan_context at a context upload and source_repo at a
-// remote repository. Operator sessions keep full path access.
+// remote repository or a source upload. Operator sessions keep full path
+// access.
 func (s *Server) checkMachineScanSources(req ScanRequest) error {
-	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isContextUploadPath(p) {
+	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isUploadPath("context", p) {
 		return errMachineScanContextPath
 	}
-	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) {
+	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) && !s.isUploadPath("sources", repo) {
 		return errMachineSourceRepoPath
 	}
 	return nil
 }
 
-// isContextUploadPath reports whether p resolves, symlinks included, to a
-// path inside <dataDir>/context, where POST /api/upload-context stores files.
-// A path that does not exist (yet) is refused.
-func (s *Server) isContextUploadPath(p string) bool {
+// isUploadPath reports whether p resolves, symlinks included, to a path inside
+// <dataDir>/<folder>: "context" for POST /api/upload-context, "sources" for
+// POST /api/upload-source (which returns that path for use as source_repo).
+// A path that does not exist (yet) is refused, and so is the folder itself.
+func (s *Server) isUploadPath(folder, p string) bool {
 	if s.dataDir == "" || !filepath.IsAbs(p) {
 		return false
 	}
-	root, err := filepath.EvalSymlinks(filepath.Join(s.dataDir, "context"))
+	root, err := filepath.EvalSymlinks(filepath.Join(s.dataDir, folder))
 	if err != nil {
 		return false
 	}
@@ -112,29 +114,24 @@ func (s *Server) isContextUploadPath(p string) bool {
 // isRemoteGitURL reports whether repo names a remote repository rather than
 // a path on the scanner host: codesearch.ResolveSource opens an existing local
 // directory in place and clones local "*.git" paths, which a machine client
-// must not be able to reach.
+// must not be able to reach. Schemes are matched case-sensitively, as the
+// clone path matches them, and a host starting with "-" is refused so it can
+// never be read as an option by git or ssh.
 func isRemoteGitURL(repo string) bool {
-	lower := strings.ToLower(repo)
 	for _, prefix := range []string{"https://", "http://", "ssh://"} {
-		if strings.HasPrefix(lower, prefix) {
-			return len(repo) > len(prefix)
+		if strings.HasPrefix(repo, prefix) {
+			u, err := url.Parse(repo)
+			return err == nil && u.Hostname() != "" && !strings.HasPrefix(u.Hostname(), "-")
 		}
 	}
 	// scp-like syntax: git@host:path
 	if strings.HasPrefix(repo, "git@") {
 		host, _, ok := strings.Cut(repo[len("git@"):], ":")
-		return ok && host != "" && !strings.ContainsAny(host, "/\\")
+		return ok && host != "" && !strings.HasPrefix(host, "-") && !strings.ContainsAny(host, "/\\")
 	}
 	return false
 }
 
-// withoutOperatorScanDefaults returns a copy of cfg without the operator's
-// global target credentials, scan context and source repo. A machine API
-// token chooses its own targets and may choose its own LLM endpoint, so those
-// operator-only values would otherwise reach a destination the token holder
-// controls: the target credentials are attached to every request the scan
-// makes and are written into the prompt, and the context and source are read
-// into the prompt. Per-scan values in the request still apply.
 // scanConfigForRun is the config a registered scan run uses: cfg itself for
 // operator scans, and cfg without the operator's global defaults for scans a
 // machine API token started.
@@ -145,6 +142,13 @@ func scanConfigForRun(req ScanRequest, cfg *config.Config) *config.Config {
 	return cfg
 }
 
+// withoutOperatorScanDefaults returns a copy of cfg without the operator's
+// global target credentials, scan context and source repo. A machine API
+// token chooses its own targets and may choose its own LLM endpoint, so those
+// operator-only values would otherwise reach a destination the token holder
+// controls: the target credentials are attached to every request the scan
+// makes and are written into the prompt, and the context and source are read
+// into the prompt. Per-scan values in the request still apply.
 func withoutOperatorScanDefaults(cfg *config.Config) *config.Config {
 	if cfg == nil {
 		return nil

@@ -612,6 +612,7 @@ type ScanRecord struct {
 	SeverityFilter           []string  `json:"severity_filter,omitempty"`            // severity filter for scan
 	DiscordWebhook           string    `json:"discord_webhook,omitempty"`            // discord notification webhook
 	DiscordWebhookConfigured bool      `json:"discord_webhook_configured,omitempty"` // true when a per-scan or global webhook is configured
+	MachineOrigin            bool      `json:"machine_origin,omitempty"`             // a machine API token started or saved the scan (kept across restarts; see ScanRequest.MachineOrigin)
 	TelegramConfigured       bool      `json:"telegram_configured,omitempty"`        // true when global Telegram notifications are configured (token never exposed)
 	ReconMode                string    `json:"recon_mode,omitempty"`                 // active or passive reconnaissance
 	ScanIntensity            string    `json:"scan_intensity,omitempty"`             // active or passive testing/scanning
@@ -1948,6 +1949,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 				LogoPath:                 req.LogoPath,
 				DiscordWebhook:           req.DiscordWebhook,
 				DiscordWebhookConfigured: req.DiscordWebhook != "" || s.discordWebhook != "",
+				MachineOrigin:            req.MachineOrigin,
 				TelegramConfigured:       s.telegramConfigured(),
 			}
 			s.saveScanRecordTo(rec, savedDir)
@@ -3156,6 +3158,7 @@ type scanSession struct {
 	targetAuthB         string               // per-scan second account for IDOR/BOLA (see ScanRequest.TargetAuthSecondary)
 	sourceRepo          string               // per-scan whitebox source repo/path (see ScanRequest.SourceRepo)
 	scanContext         string               // per-scan attack-surface context path (see ScanRequest.ScanContext)
+	machineOrigin       bool                 // started by a machine API token (see ScanRequest.MachineOrigin); persisted on the record
 	codeScanMode        agent.CodeScanMode   // code-first scan mode (see ScanRequest.CodeScan)
 	allowLoopbackPorts  []int                // per-scan loopback allowlist for provision scans (scope-guard exemption)
 
@@ -3654,10 +3657,16 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 
 	totalRemaining := 0
 	firstIdx := entries[0].state.CurrentIdx
+	machineCaller := isMachineCaller(r.Context())
 	for _, entry := range entries {
 		req := scanRequestFromQueueState(entry.state, entry.path)
 		if len(req.Targets) == 0 {
 			continue
+		}
+		if machineCaller {
+			// See rerunRequestFromInstance: a token-driven resume never runs
+			// with the operator's global defaults.
+			req.MachineOrigin = true
 		}
 		totalRemaining += len(req.Targets)
 		scanCfg := *s.cfg

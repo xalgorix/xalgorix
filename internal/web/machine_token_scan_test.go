@@ -85,6 +85,16 @@ func TestMachineScanContextMustBeAContextUpload(t *testing.T) {
 
 func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 	s := newTestServer(t, nil)
+	// POST /api/upload-source extracts under <dataDir>/sources and hands the
+	// path back as source_repo; API clients must be able to use it.
+	upload := filepath.Join(s.dataDir, "sources", "1700000000000_app")
+	if err := os.MkdirAll(upload, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(s.dataDir, "sources", "escape")
+	if err := os.Symlink(t.TempDir(), escape); err != nil {
+		t.Fatal(err)
+	}
 	refused := []string{
 		"/",
 		"/root",
@@ -95,6 +105,14 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 		"git@:path",
 		"git@/etc:repo",
 		"https://",
+		"HTTPS://github.com/org/app", // the clone path matches schemes case-sensitively
+		"ssh://-oProxyCommand=id/repo",
+		"ssh://git@-oProxyCommand=id/repo",
+		"git@-oProxyCommand=id:repo",
+		filepath.Join(s.dataDir, "sources"), // every upload
+		escape,                              // symlink out of the uploads
+		filepath.Join(s.dataDir, "sources", "..", "_saved"), // dot-dot out of the uploads
+		filepath.Join(s.dataDir, "context"),
 	}
 	for _, repo := range refused {
 		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo, MachineOrigin: true}
@@ -104,10 +122,10 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 	}
 	accepted := []string{
 		"https://github.com/org/app.git",
-		"HTTPS://github.com/org/app",
 		"http://git.example.com/app.git",
 		"ssh://git@github.com/org/app.git",
 		"git@github.com:org/app.git",
+		upload,
 	}
 	for _, repo := range accepted {
 		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo, MachineOrigin: true}
@@ -172,8 +190,11 @@ func TestMachineOriginSurvivesQueueStateAndPausedResume(t *testing.T) {
 
 	// The wire cannot set it.
 	var wire ScanRequest
-	if err := json.Unmarshal([]byte(`{"targets":["https://example.com"],"MachineOrigin":false,"machine_origin":false}`), &wire); err != nil {
+	if err := json.Unmarshal([]byte(`{"targets":["https://example.com"],"MachineOrigin":true,"machine_origin":true}`), &wire); err != nil {
 		t.Fatal(err)
+	}
+	if wire.MachineOrigin {
+		t.Fatal("a scan request body must not be able to set MachineOrigin")
 	}
 	wire.MachineOrigin = true
 	out, _ := json.Marshal(wire)
@@ -206,6 +227,47 @@ func TestMachineRerunOfRebuiltInstanceDropsOperatorDefaults(t *testing.T) {
 	marked := &ScanInstance{Targets: "https://token-chosen.example", machineOrigin: true}
 	if !rerunRequestFromInstance(marked, false).MachineOrigin {
 		t.Fatal("a machine-started instance stays machine-origin when the operator re-runs it")
+	}
+}
+
+// The mark is persisted on the scan record, so an instance rebuilt from disk
+// (e.g. a token-saved scan after a restart) stays machine-origin even when the
+// operator starts it.
+func TestMachineOriginSurvivesRebuildFromDisk(t *testing.T) {
+	s := newTestServer(t, nil)
+	for id, machine := range map[string]bool{"tokensaved": true, "opsaved": false} {
+		dir := filepath.Join(s.dataDir, "_saved", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rec := &ScanRecord{ID: id, Name: id, Target: "https://token-chosen.example", Status: "saved", MachineOrigin: machine}
+		s.saveScanRecordTo(rec, dir)
+	}
+	s.rebuildInstancesFromDisk()
+
+	tok := s.instances["tokensaved"]
+	if tok == nil {
+		t.Fatal("token-saved scan was not rebuilt from disk")
+	}
+	if !rerunRequestFromInstance(tok, false).MachineOrigin {
+		t.Fatal("a token-saved scan rebuilt from disk must stay machine-origin when the operator starts it")
+	}
+	if op := s.instances["opsaved"]; op == nil || rerunRequestFromInstance(op, false).MachineOrigin {
+		t.Fatal("an operator-saved scan rebuilt from disk must stay operator-origin")
+	}
+	if rec := s.scanRecordFromInstance(tok); rec == nil || !rec.MachineOrigin {
+		t.Fatal("records built from a machine-origin instance must keep the mark")
+	}
+
+	// Session records: a fresh run writes the mark, and a resumed run never
+	// clears one that is already on disk.
+	if !s.freshScanRecordForSession(&scanSession{id: "s1", machineOrigin: true}, "now").MachineOrigin {
+		t.Fatal("a machine-origin session must write the mark on its scan record")
+	}
+	onDisk := &ScanRecord{ID: "s1", MachineOrigin: true}
+	s.refreshResumedScanRecord(onDisk, &scanSession{id: "s1"}, "now")
+	if !onDisk.MachineOrigin {
+		t.Fatal("resuming must not clear the machine-origin mark")
 	}
 }
 
