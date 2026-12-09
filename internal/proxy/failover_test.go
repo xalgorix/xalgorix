@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,6 +25,10 @@ func TestSplitProxyList(t *testing.T) {
 		{"a:1\n b:2\tc:3", []string{"a:1", "b:2", "c:3"}},
 		{"socks5://u:p@h:1,2.2.2.2:2", []string{"socks5://u:p@h:1", "2.2.2.2:2"}},
 		{"   ", nil},
+		// A value that parses as one proxy is kept whole: credentials may
+		// contain the separators.
+		{"http://user:p,ss@1.2.3.4:8080", []string{"http://user:p,ss@1.2.3.4:8080"}},
+		{" 1.2.3.4:8080:user:pa ss ", []string{"1.2.3.4:8080:user:pa ss"}},
 	}
 	for _, c := range cases {
 		got := splitProxyList(c.in)
@@ -33,6 +38,36 @@ func TestSplitProxyList(t *testing.T) {
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("splitProxyList(%q) = %v, want %v", c.in, got, c.want)
 		}
+	}
+}
+
+// An entry with an empty host would make the CONNECT path dial the local
+// machine, so it and other unusable addresses must not parse.
+func TestParseRejectsUnusableUpstreamAddress(t *testing.T) {
+	for _, raw := range []string{
+		":8080", "1.2.3.4:", "1.2.3.4:abc", "1.2.3.4:0", "1.2.3.4:70000",
+		"ss@1.2.3.4:8080", ":8080:user:pass", "1.2.3.4:port:user:pass",
+		"http://:8080", "socks5://h:0", "socks5://u:p@h:1,2.2.2.2:2", "http://h:1:2",
+	} {
+		if p, err := Parse(raw); err == nil {
+			t.Errorf("Parse(%q) = %+v, want an error", raw, p)
+		} else if strings.Contains(err.Error(), "pass") {
+			t.Errorf("Parse(%q) error must not echo the entry: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"1.2.3.4:8080", "[::1]:8080", "proxy.example:3128", "1.2.3.4:8080:user:pa ss",
+		"http://user:p,ss@1.2.3.4:8080", "socks5://h", "https://u:p@proxy.example:443",
+		"http://[2001:db8::1]:3128",
+	} {
+		if _, err := Parse(raw); err != nil {
+			t.Errorf("Parse(%q) = %v, want it accepted", raw, err)
+		}
+	}
+	// A stray space no longer yields a ":8080" upstream, so proxy-required
+	// mode refuses to start instead of dialing locally.
+	if n := NewPool(splitProxyList("1.2.3.4 :8080")).Len(); n != 0 {
+		t.Fatalf("pool from %q has %d upstreams, want 0", "1.2.3.4 :8080", n)
 	}
 }
 
@@ -159,6 +194,78 @@ func TestBridgeRoundTripAllUpstreamsDown(t *testing.T) {
 	req.RequestURI = ""
 	if _, err := h.bridgeRoundTrip(req); err == nil {
 		t.Fatal("expected an error when all upstreams are down, got nil")
+	}
+}
+
+// A non-idempotent request that an upstream accepted and then dropped may
+// already have reached the target, so it must not be sent again through the
+// next upstream; an idempotent one still fails over.
+func TestBridgeRoundTripDoesNotResendNonIdempotentRequest(t *testing.T) {
+	var liveHits atomic.Int32
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		liveHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer live.Close()
+	// Reads the request, then drops the connection, as a proxy that dies
+	// mid-request does.
+	dropper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer dropper.Close()
+
+	for _, tc := range []struct {
+		method   string
+		wantLive int32
+	}{
+		{http.MethodDelete, 0},
+		{http.MethodPost, 0},
+		{http.MethodGet, 1},
+	} {
+		liveHits.Store(0)
+		h := newRequiredBridge([]*Proxy{parseProxyHostPort(t, dropper.URL), parseProxyHostPort(t, live.URL)})
+		req, _ := http.NewRequest(tc.method, "http://example.test/item/5", nil)
+		req.RequestURI = ""
+		resp, err := h.bridgeRoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if got := liveHits.Load(); got != tc.wantLive {
+			t.Errorf("%s: second upstream saw %d requests, want %d", tc.method, got, tc.wantLive)
+		}
+		if (err == nil) != (tc.wantLive == 1) {
+			t.Errorf("%s: err = %v", tc.method, err)
+		}
+	}
+}
+
+// A request the client already gave up on fails on every upstream; that must
+// not put healthy upstreams into cooldown and move the egress address.
+func TestBridgeCanceledRequestDoesNotMarkUpstreamsDown(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ok.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	h := newRequiredBridge([]*Proxy{parseProxyHostPort(t, ok.URL), parseProxyHostPort(t, ok.URL)})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.test/", nil)
+	req.RequestURI = ""
+	if _, err := h.bridgeRoundTrip(req); err == nil {
+		t.Fatal("a canceled request must fail")
+	}
+	if _, _, err := h.bridgeDialConnect(ctx, "example.test:443"); err == nil {
+		t.Fatal("a canceled CONNECT must fail")
+	}
+	for i, until := range h.manager.pool.downUntil {
+		if !until.IsZero() {
+			t.Errorf("upstream %d was put into cooldown by a canceled request", i)
+		}
 	}
 }
 
