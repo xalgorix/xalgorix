@@ -116,6 +116,7 @@ func TestPhaseFilter_FileUploadOnlySelection(t *testing.T) {
 	recon := p.Get("recon")
 	if recon == nil {
 		t.Fatal("phase-10-only scan must still carry a (prerequisite) recon task to locate upload functionality")
+		return
 	}
 	if !recon.Prerequisite {
 		t.Error("recon on a restricted scan that excluded Phase 1 must be marked Prerequisite (not Phase 1 methodology)")
@@ -123,6 +124,7 @@ func TestPhaseFilter_FileUploadOnlySelection(t *testing.T) {
 	dirbust := p.Get("dirbust")
 	if dirbust == nil {
 		t.Fatal("phase-10-only scan must carry a bounded route-discovery prerequisite to locate upload routes")
+		return
 	}
 	if !dirbust.Prerequisite {
 		t.Error("dirbust on a phase-10-only scan must be marked Prerequisite (Phase 3 was not selected)")
