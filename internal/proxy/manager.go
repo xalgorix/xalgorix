@@ -142,7 +142,7 @@ const proxyFailoverCooldown = 30 * time.Second
 // space), so a value that parses as one proxy is kept whole: splitting it
 // would drop the proxy and could turn a password fragment into a "host".
 func splitProxyList(s string) []string {
-	if one := strings.TrimSpace(s); one != "" {
+	if one := strings.Trim(s, ", \t\r\n"); one != "" {
 		if _, err := Parse(one); err == nil {
 			return []string{one}
 		}

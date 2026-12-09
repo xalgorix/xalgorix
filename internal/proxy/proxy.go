@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -115,6 +116,12 @@ func parseURI(raw string) (*Proxy, error) {
 	default:
 		return nil, fmt.Errorf("proxy: unsupported URI scheme")
 	}
+	// A proxy URL has no path, query or fragment. Refusing them also stops
+	// a list such as "http://p1:3128/,http://p2:3128/" from parsing as one
+	// proxy (everything after the first "/" would be its path).
+	if u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("proxy: unexpected path, query or fragment in proxy URL")
+	}
 
 	p.Host = u.Hostname()
 	p.Port = u.Port()
@@ -142,18 +149,24 @@ func parseURI(raw string) (*Proxy, error) {
 // proxy. An empty host is the important case: net.JoinHostPort("", port)
 // dials the local machine, so such an entry would send proxy-required
 // traffic to whatever listens on that local port instead of failing closed.
-// Errors never echo the entry, which may carry credentials.
+// Its errors never echo the entry, which may carry credentials.
 func validateHostPort(host, port string) error {
 	if host == "" {
 		return errors.New("proxy: missing host")
 	}
 	// url.Parse only checks what follows the last colon, so a list such as
 	// "socks5://u:p@h:1,2.2.2.2:2" would otherwise parse as one proxy with
-	// host "h:1,2.2.2.2". A colon is valid only in an IPv6 literal.
-	if strings.ContainsAny(host, "@/,; \t\r\n") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+	// host "h:1,2.2.2.2". A colon is valid only in an IPv6 literal (zones
+	// such as fe80::1%eth0 included).
+	if strings.ContainsAny(host, "@/,; \t\r\n") {
 		return errors.New("proxy: invalid host")
 	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+	if strings.Contains(host, ":") {
+		if _, err := netip.ParseAddr(host); err != nil {
+			return errors.New("proxy: invalid host")
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 		return errors.New("proxy: invalid port")
 	}
 	return nil

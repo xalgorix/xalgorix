@@ -29,6 +29,11 @@ func TestSplitProxyList(t *testing.T) {
 		// contain the separators.
 		{"http://user:p,ss@1.2.3.4:8080", []string{"http://user:p,ss@1.2.3.4:8080"}},
 		{" 1.2.3.4:8080:user:pa ss ", []string{"1.2.3.4:8080:user:pa ss"}},
+		{"http://user:p,ss@1.2.3.4:8080,", []string{"http://user:p,ss@1.2.3.4:8080"}},
+		// A list whose first URL ends in "/" is still a list, not one proxy
+		// with the rest as its path.
+		{"http://p1:3128/,http://p2:3128/", []string{"http://p1:3128/", "http://p2:3128/"}},
+		{"socks5://h:1080/ 2.2.2.2:3128", []string{"socks5://h:1080/", "2.2.2.2:3128"}},
 	}
 	for _, c := range cases {
 		got := splitProxyList(c.in)
@@ -48,6 +53,7 @@ func TestParseRejectsUnusableUpstreamAddress(t *testing.T) {
 		":8080", "1.2.3.4:", "1.2.3.4:abc", "1.2.3.4:0", "1.2.3.4:70000",
 		"ss@1.2.3.4:8080", ":8080:user:pass", "1.2.3.4:port:user:pass",
 		"http://:8080", "socks5://h:0", "socks5://u:p@h:1,2.2.2.2:2", "http://h:1:2",
+		"1.2.3.4:+80", "http://h:3128/path", "http://h:3128/?x=1", "http://h:3128/#f",
 	} {
 		if p, err := Parse(raw); err == nil {
 			t.Errorf("Parse(%q) = %+v, want an error", raw, p)
@@ -58,7 +64,8 @@ func TestParseRejectsUnusableUpstreamAddress(t *testing.T) {
 	for _, raw := range []string{
 		"1.2.3.4:8080", "[::1]:8080", "proxy.example:3128", "1.2.3.4:8080:user:pa ss",
 		"http://user:p,ss@1.2.3.4:8080", "socks5://h", "https://u:p@proxy.example:443",
-		"http://[2001:db8::1]:3128",
+		"http://[2001:db8::1]:3128", "http://[fe80::1%25eth0]:3128", "[fe80::1%eth0]:3128",
+		"http://h:3128/",
 	} {
 		if _, err := Parse(raw); err != nil {
 			t.Errorf("Parse(%q) = %v, want it accepted", raw, err)
@@ -240,6 +247,32 @@ func TestBridgeRoundTripDoesNotResendNonIdempotentRequest(t *testing.T) {
 		if (err == nil) != (tc.wantLive == 1) {
 			t.Errorf("%s: err = %v", tc.method, err)
 		}
+	}
+}
+
+// A non-idempotent request whose first upstream refused the connection never
+// reached the target, so it still fails over.
+func TestBridgeRoundTripFailsOverNonIdempotentOnProxyConnectError(t *testing.T) {
+	var liveHits atomic.Int32
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		liveHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer live.Close()
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close() // connections now refuse
+
+	h := newRequiredBridge([]*Proxy{parseProxyHostPort(t, deadURL), parseProxyHostPort(t, live.URL)})
+	req, _ := http.NewRequest(http.MethodDelete, "http://example.test/item/5", nil)
+	req.RequestURI = ""
+	resp, err := h.bridgeRoundTrip(req)
+	if err != nil {
+		t.Fatalf("DELETE must fail over when the first upstream refuses the connection: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := liveHits.Load(); got != 1 {
+		t.Fatalf("live upstream saw %d requests, want 1", got)
 	}
 }
 
