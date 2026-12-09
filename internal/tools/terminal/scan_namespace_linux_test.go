@@ -75,6 +75,7 @@ func namespacePIDFor(t *testing.T, contextID string) int {
 	ns := scanNamespaces[contextID]
 	if ns == nil {
 		t.Fatalf("no namespace for %q", contextID)
+		return 0
 	}
 	return ns.pid
 }

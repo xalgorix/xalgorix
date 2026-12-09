@@ -159,6 +159,7 @@ func TestPhaseDispositionEvidenceBeatsNALabel(t *testing.T) {
 		task := state.Plan.Get(id)
 		if task == nil {
 			t.Fatalf("expected %s on the fixture surface", id)
+			return
 		}
 		task.Status = TaskSkipped
 		task.Disposition = DispositionNotApplicable

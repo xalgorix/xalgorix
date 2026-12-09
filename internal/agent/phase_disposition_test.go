@@ -64,6 +64,7 @@ func TestPhaseDispositionFromTasks(t *testing.T) {
 	} {
 		if t12 == nil {
 			t.Fatal("expected business-logic/race-condition tasks on the workflow surface")
+			return
 		}
 		t12.Status = TaskCompleted
 	}
