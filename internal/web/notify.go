@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	egressproxy "github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/safe"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 )
@@ -32,6 +34,10 @@ var (
 	// address. Scan targets get the same self-scan protection (scopeguard);
 	// notifications must not become a way around it.
 	errWebhookDestination = errors.New("discord_webhook must not point at this machine, the dashboard listener, or a link-local/metadata address")
+	// errWebhookUnresolved refuses a webhook name that does not resolve on
+	// this machine when the egress proxy runs on this machine: that proxy is
+	// only handed checked addresses (see webhookProxyTransport).
+	errWebhookUnresolved = errors.New("discord_webhook host does not resolve on this machine, and the egress proxy on this machine is only given checked addresses")
 
 	// cloudMetadataIPs are instance-metadata / host-agent addresses that sit
 	// outside the link-local range, so the range checks below miss them.
@@ -84,9 +90,10 @@ func (s *Server) isOperatorWebhook(webhook string) bool {
 // RFC1918 hosts stay allowed (a LAN relay is legitimate and scan targets may
 // be private too); this machine's own addresses follow the same
 // AllowLocalTargets opt-in as scan targets, and the dashboard listener is
-// never reachable. The dial-time guard in notificationClient enforces the same
-// rules against the address actually connected to, which covers DNS answers
-// that change after this check.
+// never reachable. notificationClient enforces the same rules again when the
+// notification is sent: against the address actually connected to, or, through
+// an egress proxy, against the addresses the name resolves to then (see
+// webhookProxyTransport). That covers DNS answers that change after this check.
 func (s *Server) validateScanWebhook(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || s.isOperatorWebhook(raw) {
@@ -99,7 +106,8 @@ func (s *Server) validateScanWebhook(raw string) error {
 	// A trailing dot ("169.254.169.254.") still names the same host, and a
 	// zone ("fe80::1%eth0") or a non-canonical numeric form can reach a
 	// blocked address without parsing as an IP here. When an egress proxy
-	// applies, this check is the only one, so refuse those forms outright.
+	// applies, no connection-time check sees them, so refuse those forms
+	// outright.
 	host := strings.TrimSuffix(u.Hostname(), ".")
 	if strings.Contains(host, "%") || (net.ParseIP(host) == nil && numericHostRe.MatchString(host)) {
 		return errWebhookDestination
@@ -111,7 +119,8 @@ func (s *Server) validateScanWebhook(raw string) error {
 	} else if addrs, err := scopeguard.LookupHost(host); err == nil {
 		// A name that resolves to a link-local/metadata address is refused
 		// up front too: when an egress proxy applies, the dial guard below
-		// never sees the destination address.
+		// never sees the destination address (webhookProxyTransport checks
+		// the name's addresses again when the notification is sent).
 		for _, a := range addrs {
 			if ip := net.ParseIP(a); ip != nil && webhookIPBlocked(ip) {
 				return errWebhookDestination
@@ -128,6 +137,12 @@ func (s *Server) validateScanWebhook(raw string) error {
 // against the exact IP being connected to, so a hostname that re-resolves to
 // a blocked address between validation and delivery is still refused.
 func (s *Server) webhookDialGuard(_, address string, _ syscall.RawConn) error {
+	return s.checkWebhookAddress(address)
+}
+
+// checkWebhookAddress refuses a caller-supplied webhook connection to address,
+// an "ip:port".
+func (s *Server) checkWebhookAddress(address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errWebhookDestination
@@ -139,6 +154,10 @@ func (s *Server) webhookDialGuard(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
+// webhookProxyOnThisMachine reports whether the egress proxy at u runs on this
+// machine. A variable so tests can treat a loopback test proxy as a remote one.
+var webhookProxyOnThisMachine = egressproxy.ProxyURLOnThisMachine
+
 // notificationClient returns the HTTP client used to deliver a Discord
 // notification to webhook. The operator's global webhook keeps a plain client.
 // Any other (caller-supplied) webhook gets a client that checks every
@@ -146,7 +165,8 @@ func (s *Server) webhookDialGuard(_, address string, _ syscall.RawConn) error {
 // a redirect nor a re-resolving hostname can steer the POST somewhere the
 // request-time validation would have refused. When an egress proxy from the
 // environment applies, the proxy resolves and connects to the destination, so
-// only the request-time validation applies (no dial-time re-check).
+// webhookProxyTransport checks the destination when the notification is sent
+// instead.
 //
 // Whether a webhook is the operator's is decided at send time: if the global
 // webhook changes mid-scan, a scan still holding the old value is treated as
@@ -161,23 +181,140 @@ func (s *Server) notificationClient(webhook string) *http.Client {
 	}
 	tr := base.Clone()
 	tr.DisableKeepAlives = true
-	proxied := false
+	var proxyURL *url.URL
 	if u, err := url.Parse(webhook); err == nil && tr.Proxy != nil {
 		if p, perr := tr.Proxy(&http.Request{URL: u}); perr == nil && p != nil {
-			proxied = true
+			proxyURL = p
 		}
 	}
-	if !proxied {
-		d := &net.Dialer{Timeout: notifyHTTPTimeout, KeepAlive: 30 * time.Second, Control: s.webhookDialGuard}
-		tr.DialContext = d.DialContext
-	}
-	return &http.Client{
-		Timeout:   notifyHTTPTimeout,
-		Transport: tr,
+	client := &http.Client{
+		Timeout: notifyHTTPTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	if proxyURL == nil {
+		d := &net.Dialer{Timeout: notifyHTTPTimeout, KeepAlive: 30 * time.Second, Control: s.webhookDialGuard}
+		tr.DialContext = d.DialContext
+		client.Transport = tr
+		return client
+	}
+	// Keep the proxy chosen for the webhook URL: a request sent to a checked
+	// address must not be re-matched against NO_PROXY by that address.
+	tr.Proxy = http.ProxyURL(proxyURL)
+	client.Transport = &webhookProxyTransport{s: s, base: tr, proxy: proxyURL}
+	return client
+}
+
+// webhookProxyTransport sends a caller-supplied webhook through an egress
+// proxy. The proxy resolves and connects to the destination itself, so the
+// destination is checked here when the notification is sent, the way the
+// guarded local proxy checks one (see proxy.StartGuardedLocal):
+//
+//   - A proxy on this machine could resolve a name to this machine, so it is
+//     only handed a checked address. The name is resolved here, every address
+//     it resolves to is checked, and the request is sent to one of them; a
+//     name that does not resolve here is refused. TLS and the Host header
+//     keep the name.
+//   - Any other proxy is sent the name once every address the name resolves
+//     to here passes the check. Where that proxy resolves the name, it
+//     reaches its own network, not this machine, and a name only it can
+//     resolve still works, as it did when the webhook was accepted.
+//
+// Where the proxy runs is decided per request, on the goroutine that sends
+// the notification, since it may take a lookup of the proxy's own name.
+type webhookProxyTransport struct {
+	s     *Server
+	base  *http.Transport
+	proxy *url.URL
+}
+
+func (t *webhookProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := strings.TrimSuffix(req.URL.Hostname(), ".")
+	port := req.URL.Port()
+	if port == "" {
+		port = "80"
+		if strings.EqualFold(req.URL.Scheme, "https") {
+			port = "443"
+		}
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IP{ip}
+	} else if addrs, err := scopeguard.LookupHost(host); err == nil {
+		for _, a := range addrs {
+			if ip := net.ParseIP(a); ip != nil {
+				ips = append(ips, ip)
+			}
+		}
+	}
+	// A RoundTripper closes the request body even when it sends nothing.
+	refuse := func(err error) (*http.Response, error) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	onThisMachine := webhookProxyOnThisMachine(t.proxy)
+	if len(ips) == 0 && onThisMachine {
+		return refuse(errWebhookUnresolved)
+	}
+	var pick net.IP
+	for _, ip := range ips {
+		if err := t.s.checkWebhookAddress(net.JoinHostPort(ip.String(), port)); err != nil {
+			return refuse(err)
+		}
+		if pick == nil || (pick.To4() == nil && ip.To4() != nil) {
+			pick = ip
+		}
+	}
+	if !onThisMachine {
+		return t.base.RoundTrip(req)
+	}
+	tr := t.base.Clone()
+	checked := net.JoinHostPort(pick.String(), port)
+	pinned := req.Clone(req.Context())
+	pinned.URL.Host = checked
+	if pinned.Host == "" {
+		pinned.Host = req.URL.Host
+	}
+	// net/http treats exactly these schemes as SOCKS: the connection goes to
+	// the request URL's host and the request is written as to the destination.
+	proxyScheme := strings.ToLower(t.proxy.Scheme)
+	socks := proxyScheme == "socks5" || proxyScheme == "socks5h"
+	if !socks && !strings.EqualFold(req.URL.Scheme, "https") {
+		// Through an HTTP proxy, net/http writes the Host field, not the URL's
+		// host, into a plain-HTTP request line, which would hand the proxy
+		// the name. An opaque "//address/path" puts the checked address
+		// there and leaves the Host header with the name.
+		path := req.URL.EscapedPath()
+		if path == "" {
+			path = "/"
+		}
+		pinned.URL.Opaque = "//" + checked + path
+	}
+	if net.ParseIP(host) == nil && strings.EqualFold(req.URL.Scheme, "https") {
+		cfg := tr.TLSClientConfig.Clone()
+		if cfg == nil {
+			cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		if proxyScheme == "https" {
+			// net/http also uses TLSClientConfig for the TLS connection to an
+			// https:// proxy; that one must still be checked against the
+			// proxy's own name, not the webhook's.
+			proxyCfg := cfg.Clone()
+			proxyCfg.ServerName = t.proxy.Hostname()
+			proxyCfg.NextProtos = nil
+			d := &tls.Dialer{
+				NetDialer: &net.Dialer{Timeout: notifyHTTPTimeout, KeepAlive: 30 * time.Second},
+				Config:    proxyCfg,
+			}
+			tr.DialTLSContext = d.DialContext
+		}
+		cfg.ServerName = host
+		tr.TLSClientConfig = cfg
+	}
+	return tr.RoundTrip(pinned)
 }
 
 // The finding notification body is authored once in Discord Markdown
