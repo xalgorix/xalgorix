@@ -182,6 +182,33 @@ func TestMachineOriginSurvivesQueueStateAndPausedResume(t *testing.T) {
 	}
 }
 
+// A token re-running an instance (start/restart) must not get the operator's
+// defaults back once the in-memory machine-origin mark is gone, e.g. for an
+// instance rebuilt from disk after a process restart.
+func TestMachineRerunOfRebuiltInstanceDropsOperatorDefaults(t *testing.T) {
+	op := &config.Config{TargetAuth: "Cookie: session=operator-canary", ScanContext: "/srv/operator/context"}
+	rebuilt := &ScanInstance{Targets: "https://token-chosen.example, https://second.example", Status: "finished", Name: "token scan"}
+
+	req := rerunRequestFromInstance(rebuilt, true)
+	if !req.MachineOrigin {
+		t.Fatal("a re-run requested by a machine token must be machine-origin")
+	}
+	if got := scanConfigForRun(req, op); got.TargetAuth != "" || got.ScanContext != "" {
+		t.Fatalf("token re-run inherited operator defaults: auth=%q context=%q", got.TargetAuth, got.ScanContext)
+	}
+	if want := []string{"https://token-chosen.example", "https://second.example"}; strings.Join(req.Targets, "|") != strings.Join(want, "|") || req.Name != "token scan" {
+		t.Fatalf("stored config not carried over: targets=%q name=%q", req.Targets, req.Name)
+	}
+
+	if rerunRequestFromInstance(rebuilt, false).MachineOrigin {
+		t.Fatal("an operator re-run of an unmarked instance stays operator-origin")
+	}
+	marked := &ScanInstance{Targets: "https://token-chosen.example", machineOrigin: true}
+	if !rerunRequestFromInstance(marked, false).MachineOrigin {
+		t.Fatal("a machine-started instance stays machine-origin when the operator re-runs it")
+	}
+}
+
 func TestScanRecordResponseOmitsWebhookURL(t *testing.T) {
 	const hook = "https://discord.com/api/webhooks/123456789/abcdefTOKEN"
 	rec := &ScanRecord{ID: "scan-1", DiscordWebhook: hook}

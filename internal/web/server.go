@@ -354,6 +354,36 @@ func canStartInstanceStatus(status string) bool {
 	}
 }
 
+// rerunRequestFromInstance builds the request for a new run of an existing
+// instance (POST /api/instances/{id}/start and /restart) from its stored
+// config. The run is machine-origin when the instance is, and also whenever a
+// machine API token asks for it: instances rebuilt from disk after a process
+// restart no longer carry the in-memory mark, so without this a token could
+// re-run a scan it started against its own target and get the operator's
+// global target credentials, scan context and source repo.
+func rerunRequestFromInstance(inst *ScanInstance, machineCaller bool) ScanRequest {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return ScanRequest{
+		Targets:             strings.Split(inst.Targets, ", "),
+		Instruction:         inst.Instruction,
+		ScanMode:            inst.ScanMode,
+		SeverityFilter:      inst.SeverityFilter,
+		DiscordWebhook:      inst.DiscordWebhook,
+		Name:                inst.Name,
+		Phases:              inst.Phases,
+		ReconMode:           inst.ReconMode,
+		ScanIntensity:       inst.ScanIntensity,
+		CompanyName:         inst.CompanyName,
+		LogoPath:            inst.LogoPath,
+		TargetAuth:          inst.TargetAuth,
+		TargetAuthSecondary: inst.TargetAuthSecondary,
+		SourceRepo:          inst.SourceRepo,
+		ScanContext:         inst.ScanContext,
+		MachineOrigin:       inst.machineOrigin || machineCaller,
+	}
+}
+
 // ─── Authentication ─────────────────────────────────────────────────────────
 
 // logRecover is a deferred recovery helper used by best-effort cleanup
@@ -2893,44 +2923,8 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		inst.mu.RLock()
-		targets := strings.Split(inst.Targets, ", ")
-		instruction := inst.Instruction
-		scanMode := inst.ScanMode
-		severityFilter := inst.SeverityFilter
-		discordWebhook := inst.DiscordWebhook
-		phases := inst.Phases
-		reconMode := inst.ReconMode
-		scanIntensity := inst.ScanIntensity
-		companyName := inst.CompanyName
-		logoPath := inst.LogoPath
-		instName := inst.Name
-		targetAuth := inst.TargetAuth
-		targetAuthB := inst.TargetAuthSecondary
-		sourceRepo := inst.SourceRepo
-		scanContext := inst.ScanContext
-		machineOrigin := inst.machineOrigin
-		inst.mu.RUnlock()
-
 		// Build a new ScanRequest from stored config
-		req := ScanRequest{
-			Targets:             targets,
-			Instruction:         instruction,
-			ScanMode:            scanMode,
-			SeverityFilter:      severityFilter,
-			DiscordWebhook:      discordWebhook,
-			Name:                instName,
-			Phases:              phases,
-			ReconMode:           reconMode,
-			ScanIntensity:       scanIntensity,
-			CompanyName:         companyName,
-			LogoPath:            logoPath,
-			TargetAuth:          targetAuth,
-			TargetAuthSecondary: targetAuthB,
-			SourceRepo:          sourceRepo,
-			ScanContext:         scanContext,
-			MachineOrigin:       machineOrigin,
-		}
+		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
 
 		scanCfg := *s.cfg // shallow copy
 		go s.runMultiScan(req, &scanCfg)
@@ -2953,27 +2947,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		inst.mu.RLock()
-		targets := strings.Split(inst.Targets, ", ")
-		req := ScanRequest{
-			Targets:             targets,
-			Instruction:         inst.Instruction,
-			ScanMode:            inst.ScanMode,
-			SeverityFilter:      inst.SeverityFilter,
-			DiscordWebhook:      inst.DiscordWebhook,
-			Name:                inst.Name,
-			Phases:              inst.Phases,
-			ReconMode:           inst.ReconMode,
-			ScanIntensity:       inst.ScanIntensity,
-			CompanyName:         inst.CompanyName,
-			LogoPath:            inst.LogoPath,
-			TargetAuth:          inst.TargetAuth,
-			TargetAuthSecondary: inst.TargetAuthSecondary,
-			SourceRepo:          inst.SourceRepo,
-			ScanContext:         inst.ScanContext,
-			MachineOrigin:       inst.machineOrigin,
-		}
-		inst.mu.RUnlock()
+		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
 
 		if currentStatus == "saved" {
 			// Remove the saved placeholder — runMultiScan creates a new
@@ -3068,6 +3042,11 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 		// Key everything on the resolved instance, not the URL id, which may
 		// be a record id that resolveInstanceForAction mapped to it.
 		req, ok, reason := s.scanRequestForPausedInstance(inst.ID, inst)
+		if isMachineCaller(r.Context()) {
+			// See rerunRequestFromInstance: a token-driven resume never runs
+			// with the operator's global defaults.
+			req.MachineOrigin = true
+		}
 		if !ok {
 			ownership.release()
 			w.WriteHeader(http.StatusConflict)
