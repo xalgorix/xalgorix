@@ -107,6 +107,9 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 		"ssh://-oProxyCommand=id/repo",
 		"ssh://git@-oProxyCommand=id/repo",
 		"git@-oProxyCommand=id:repo",
+		// ssh remotes authenticate with the operator's SSH keys.
+		"ssh://git@github.com/org/app.git",
+		"git@github.com:org/app.git",
 		filepath.Join(s.dataDir, "sources"),
 		filepath.Join(s.dataDir, "context"),
 	}
@@ -119,8 +122,7 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 	accepted := []string{
 		"https://github.com/org/app.git",
 		"http://git.example.com/app.git",
-		"ssh://git@github.com/org/app.git",
-		"git@github.com:org/app.git",
+		"https://x-access-token:tok@github.com/org/app.git",
 	}
 	for _, repo := range accepted {
 		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo, MachineOrigin: true}
@@ -128,9 +130,11 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 			t.Errorf("machine source_repo %q must be accepted, got %v", repo, err)
 		}
 	}
-	req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: "/srv/app"}
-	if err := s.checkScanRequestDestinations(t.Context(), req); err != nil {
-		t.Fatalf("operator source_repo must stay unrestricted, got %v", err)
+	for _, repo := range []string{"/srv/app", "git@github.com:org/app.git"} {
+		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo}
+		if err := s.checkScanRequestDestinations(t.Context(), req); err != nil {
+			t.Fatalf("operator source_repo %q must stay unrestricted, got %v", repo, err)
+		}
 	}
 }
 

@@ -263,6 +263,10 @@ type Agent struct {
 	codeScanMode CodeScanMode // code-first scan mode (source review / provision), see SetCodeScanMode
 	secretValues []string     // auth values to redact from emitted telemetry
 
+	// sourceUntrusted: sourceRepo came from a machine API token, not the
+	// operator (see SetSourceUntrusted / resolveScanSource).
+	sourceUntrusted bool
+
 	// scanContextBriefing is built from scanContext in prepareScanEnvironment
 	// and injected as a high-priority user message at the start of Run.
 	scanContextBriefing string
@@ -705,11 +709,7 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 				}
 			}
 			subAgent.SetActivityPolicy(a.reconMode, a.scanIntensity, a.activityHosts)
-			subAgent.SetTargetAuth(a.targetAuth)
-			subAgent.SetTargetAuthSecondary(a.targetAuthB)
-			subAgent.SetSourceRepo(a.sourceRepo)
-			subAgent.SetScanContext(a.scanContext)
-			subAgent.SetCodeScanMode(a.codeScanMode)
+			a.inheritScanInputs(subAgent)
 			if a.discoveryMode {
 				subAgent.SetDiscoveryMode(true)
 			}
@@ -3137,7 +3137,7 @@ func (a *Agent) prepareScanEnvironment() {
 		// own "authentication failed for <url>" error output.
 		a.secretValues = append(a.secretValues, credentialsInURL(a.sourceRepo)...)
 		a.emit(Event{Type: "message", Content: fmt.Sprintf("📦 Whitebox: resolving source (%s)…", a.redactSecrets(a.sourceRepo))})
-		if root, err := codesearch.ResolveSource(a.sourceRepo, dest); err != nil {
+		if root, err := a.resolveScanSource(dest); err != nil {
 			a.emit(Event{Type: "error", Content: "Whitebox source unavailable: " + a.redactSecrets(err.Error()) + " — continuing black-box."})
 			log.Printf("[agent] whitebox source unavailable (%s): %v", a.redactSecrets(a.sourceRepo), a.redactSecrets(err.Error()))
 		} else if root != "" {

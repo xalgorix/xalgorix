@@ -9,7 +9,9 @@
 package codesearch
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -506,9 +508,35 @@ func parseIntSafe(s string) (int, error) {
 // directory. A pre-existing local path is used in place; a Git URL is
 // shallow-cloned into destDir. Returns the resolved absolute path.
 func ResolveSource(repo, destDir string) (string, error) {
+	return ResolveSourceWith(repo, destDir, CloneOptions{})
+}
+
+// CloneOptions changes how ResolveSourceWith resolves a repository reference.
+type CloneOptions struct {
+	// Untrusted marks a reference the operator did not choose, such as the
+	// source_repo of a scan a machine API token started. It is cloned only as
+	// an http:// or https:// URL, never opened as a local path, with none of
+	// the host's git or curl configuration, credentials or proxy settings,
+	// and every connection goes through Proxy.
+	Untrusted bool
+	// Proxy is the HTTP proxy an untrusted clone connects through, normally
+	// a guarded loopback proxy that refuses destinations on the scanning
+	// machine itself. An untrusted clone without one is refused.
+	Proxy string
+}
+
+// errUntrustedSourceURL refuses an untrusted reference that is not a plain
+// http(s) git URL.
+var errUntrustedSourceURL = errors.New("source from an API token must be an http:// or https:// git URL")
+
+// ResolveSourceWith is ResolveSource with options; see CloneOptions.
+func ResolveSourceWith(repo, destDir string, opts CloneOptions) (string, error) {
 	repo = strings.TrimSpace(repo)
 	if repo == "" {
 		return "", nil
+	}
+	if opts.Untrusted {
+		return cloneUntrusted(repo, destDir, opts.Proxy)
 	}
 	// Local directory already on disk → use directly (read-only intent).
 	if info, err := os.Stat(repo); err == nil && info.IsDir() {
@@ -519,11 +547,110 @@ func ResolveSource(repo, destDir string) (string, error) {
 	if !looksLikeGitURL(repo) {
 		return "", fmt.Errorf("source %q is neither an existing directory nor a git URL", repo)
 	}
+	if err := prepareCloneDest(destDir); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("git", "clone", "--depth", "1", "--single-branch", repo, destDir)
+	return runClone(cmd, destDir)
+}
+
+// cloneUntrusted shallow-clones an http(s) git URL the operator did not
+// choose. The clone must not reach anything the scan itself may not reach, so
+// every connection git makes, redirects included, goes through proxyURL. The
+// host's git and curl setup stays out of it: the operator's gitconfig (proxy
+// and URL rewrites, extra headers, credential helpers), ~/.netrc, a Kerberos
+// ticket and the environment's proxy and NO_PROXY settings would otherwise let
+// a caller-chosen URL skip the proxy or be sent the operator's credentials.
+// Symlinks are checked out as plain files: the caller chose the repository's
+// content too, and a link to a path on this machine would let the source
+// tools read the host's files through the clone.
+func cloneUntrusted(repo, destDir, proxyURL string) (string, error) {
+	if !isHTTPGitURL(repo) {
+		return "", errUntrustedSourceURL
+	}
+	if strings.TrimSpace(proxyURL) == "" {
+		return "", errors.New("no guarded proxy for a source from an API token")
+	}
+	home, err := os.MkdirTemp("", "xalgorix-git-home-")
+	if err != nil {
+		return "", fmt.Errorf("prepare clone environment: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	if err := prepareCloneDest(destDir); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("git",
+		"-c", "http.proxy="+proxyURL,
+		"-c", "credential.helper=",
+		"-c", "http.emptyAuth=false",
+		"-c", "core.symlinks=false",
+		"clone", "--depth", "1", "--single-branch", "--", repo, destDir)
+	cmd.Env = isolatedGitEnv(os.Environ(), home)
+	return runClone(cmd, destDir)
+}
+
+// isHTTPGitURL reports whether repo is an http:// or https:// URL with a host
+// (schemes are matched case-sensitively, as the rest of the clone path does).
+func isHTTPGitURL(repo string) bool {
+	if !strings.HasPrefix(repo, "https://") && !strings.HasPrefix(repo, "http://") {
+		return false
+	}
+	u, err := url.Parse(repo)
+	return err == nil && u.Hostname() != "" && !strings.HasPrefix(u.Hostname(), "-")
+}
+
+// isolatedGitEnv returns base without the variables that carry the host's git,
+// ssh, Kerberos and proxy setup or the operator's secrets, plus a private empty
+// HOME and settings that make git ignore system and global configuration,
+// never prompt, find no Kerberos ticket, and speak only HTTP(S).
+// The TLS trust settings (GIT_SSL_CAINFO, GIT_SSL_CAPATH, SSL_CERT_*) are kept
+// so a host with a private CA still verifies servers.
+func isolatedGitEnv(base []string, home string) []string {
+	env := make([]string, 0, len(base)+8)
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		if dropFromIsolatedGitEnv(name) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+home,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=http:https",
+		"GCM_INTERACTIVE=never",
+		"KRB5CCNAME=FILE:"+filepath.Join(home, "krb5cc-none"),
+	)
+}
+
+func dropFromIsolatedGitEnv(name string) bool {
+	upper := strings.ToUpper(name)
+	switch upper {
+	case "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
+		return false
+	case "HOME", "XDG_CONFIG_HOME", "NETRC", "CURL_HOME", "KRB5CCNAME":
+		return true
+	}
+	return strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "GCM_") ||
+		strings.HasPrefix(upper, "SSH_") || strings.HasSuffix(upper, "_PROXY") ||
+		strings.HasPrefix(upper, "XALGORIX_") || tools.SecretEnvKey(name)
+}
+
+// prepareCloneDest makes destDir's parent and removes any previous clone.
+func prepareCloneDest(destDir string) error {
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o750); err != nil {
-		return "", fmt.Errorf("prepare source dir: %w", err)
+		return fmt.Errorf("prepare source dir: %w", err)
 	}
 	_ = os.RemoveAll(destDir)
-	cmd := exec.Command("git", "clone", "--depth", "1", "--single-branch", repo, destDir)
+	return nil
+}
+
+// runClone runs a prepared git clone with a 3-minute limit and returns the
+// absolute path of destDir.
+func runClone(cmd *exec.Cmd, destDir string) (string, error) {
 	done := make(chan struct{})
 	var out []byte
 	var err error

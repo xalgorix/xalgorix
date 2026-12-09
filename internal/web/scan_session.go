@@ -299,6 +299,10 @@ func (s *Server) executeScanSession(sess *scanSession) {
 	if sess.sourceRepo != "" {
 		agnt.SetSourceRepo(sess.sourceRepo)
 	}
+	// A machine API token's source_repo is cloned in isolation, through the
+	// scan's dial guard: it must not reach the scanner host or the operator's
+	// git credentials.
+	agnt.SetSourceUntrusted(sess.machineOrigin)
 	if sess.scanContext != "" {
 		agnt.SetScanContext(sess.scanContext)
 	}
