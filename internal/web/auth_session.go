@@ -328,7 +328,9 @@ func authMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 					// — CSRF protects cookie-based browser sessions; a bearer
 					// credential is not auto-attached by browsers and a
 					// valid token never needs the login limiter or a session.
-					next.ServeHTTP(w, r)
+					// The context mark lets shared routes (scans, schedules)
+					// withhold operator-only material from machine clients.
+					next.ServeHTTP(w, r.WithContext(withMachineCaller(r.Context())))
 					return
 				}
 				if isMachineAPIPath(path) {

@@ -61,6 +61,10 @@ type wsClient struct {
 	// client could pivot the LLM to an attacker-controlled endpoint.
 	authenticated bool
 	fromLoopback  bool
+	// machine is true when the upgrade was authorized by a machine API
+	// token; its scan requests get the same machine-origin limits as
+	// POST /api/scan.
+	machine bool
 }
 
 // writePump drains the send channel and writes to the WebSocket.
@@ -149,6 +153,7 @@ func (c *wsClient) readPump() {
 			continue
 		}
 		normalizeScanRequestActivity(&in.ScanRequest)
+		in.MachineOrigin = c.machine
 
 		// Only authenticated (or loopback-when-auth-off) clients may override
 		// LLM provider settings — otherwise an attacker could repoint the
@@ -213,6 +218,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		server:        s,
 		authenticated: authed,
 		fromLoopback:  loopback,
+		machine:       isMachineCaller(r.Context()),
 	}
 
 	s.mu.Lock()

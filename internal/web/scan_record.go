@@ -50,6 +50,7 @@ func (s *Server) freshScanRecordForSession(sess *scanSession, startedAt string) 
 		SeverityFilter:           append([]string(nil), sess.severityFilter...),
 		DiscordWebhook:           sess.discordWebhook,
 		DiscordWebhookConfigured: sess.discordWebhook != "" || s.discordWebhook != "",
+		MachineOrigin:            sess.machineOrigin,
 		TelegramConfigured:       s.telegramConfigured(),
 		ReconMode:                normalizeActivityMode(sess.reconMode),
 		ScanIntensity:            normalizeActivityMode(sess.scanIntensity),
@@ -70,6 +71,8 @@ func (s *Server) refreshResumedScanRecord(rec *ScanRecord, sess *scanSession, fa
 		rec.ID = sess.id
 	}
 	rec.InstanceID = sess.instanceID
+	// The mark only ever turns on: a resumed run never clears it.
+	rec.MachineOrigin = rec.MachineOrigin || sess.machineOrigin
 	if sess.name != "" || rec.Name == "" {
 		rec.Name = sess.name
 	}

@@ -17,6 +17,7 @@
 package web
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
@@ -136,4 +137,23 @@ func classifyMachineAuth(r *http.Request, hashes [][sha256.Size]byte) machineAut
 		return machineAuthValid
 	}
 	return machineAuthInvalid
+}
+
+// machineCallerKey marks a request context that authMiddleware admitted on a
+// machine API token rather than an operator session.
+type machineCallerKey struct{}
+
+// withMachineCaller returns ctx marked as a machine-token request.
+func withMachineCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, machineCallerKey{}, true)
+}
+
+// isMachineCaller reports whether authMiddleware admitted the request on a
+// machine API token. Handlers use it to keep operator-only material (global
+// target credentials, host files, stored webhook URLs) away from automation
+// clients, which the route denylist alone cannot do on shared routes such as
+// /api/scan.
+func isMachineCaller(ctx context.Context) bool {
+	v, _ := ctx.Value(machineCallerKey{}).(bool)
+	return v
 }

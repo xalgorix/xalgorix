@@ -354,6 +354,36 @@ func canStartInstanceStatus(status string) bool {
 	}
 }
 
+// rerunRequestFromInstance builds the request for a new run of an existing
+// instance (POST /api/instances/{id}/start and /restart) from its stored
+// config. The run is machine-origin when the instance is, and also whenever a
+// machine API token asks for it: instances rebuilt from disk after a process
+// restart no longer carry the in-memory mark, so without this a token could
+// re-run a scan it started against its own target and get the operator's
+// global target credentials, scan context and source repo.
+func rerunRequestFromInstance(inst *ScanInstance, machineCaller bool) ScanRequest {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return ScanRequest{
+		Targets:             strings.Split(inst.Targets, ", "),
+		Instruction:         inst.Instruction,
+		ScanMode:            inst.ScanMode,
+		SeverityFilter:      inst.SeverityFilter,
+		DiscordWebhook:      inst.DiscordWebhook,
+		Name:                inst.Name,
+		Phases:              inst.Phases,
+		ReconMode:           inst.ReconMode,
+		ScanIntensity:       inst.ScanIntensity,
+		CompanyName:         inst.CompanyName,
+		LogoPath:            inst.LogoPath,
+		TargetAuth:          inst.TargetAuth,
+		TargetAuthSecondary: inst.TargetAuthSecondary,
+		SourceRepo:          inst.SourceRepo,
+		ScanContext:         inst.ScanContext,
+		MachineOrigin:       inst.machineOrigin || machineCaller,
+	}
+}
+
 // ─── Authentication ─────────────────────────────────────────────────────────
 
 // logRecover is a deferred recovery helper used by best-effort cleanup
@@ -435,8 +465,13 @@ type ScanRequest struct {
 	// Critical: a client must not be able to set InstanceID to spoof
 	// broadcasts to another scan, or set IsResume to bypass the resume
 	// codepath's safety checks.
-	InstanceID           string   `json:"-"` // parent instance ID, threaded server-side
-	IsResume             bool     `json:"-"` // true when auto-resuming after restart
+	InstanceID string `json:"-"` // parent instance ID, threaded server-side
+	IsResume   bool   `json:"-"` // true when auto-resuming after restart
+	// MachineOrigin is true when a machine API token started the scan (or the
+	// schedule, saved scan or queue it resumes). Such scans never inherit the
+	// operator's global target credentials, scan context or source repo; see
+	// withoutOperatorScanDefaults.
+	MachineOrigin        bool     `json:"-"`
 	ResumeQueueStatePath string   `json:"-"`
 	ResumeActiveTarget   string   `json:"-"`
 	ResumeScanDir        string   `json:"-"`
@@ -577,6 +612,7 @@ type ScanRecord struct {
 	SeverityFilter           []string  `json:"severity_filter,omitempty"`            // severity filter for scan
 	DiscordWebhook           string    `json:"discord_webhook,omitempty"`            // discord notification webhook
 	DiscordWebhookConfigured bool      `json:"discord_webhook_configured,omitempty"` // true when a per-scan or global webhook is configured
+	MachineOrigin            bool      `json:"machine_origin,omitempty"`             // a machine API token started or saved the scan (kept across restarts; see ScanRequest.MachineOrigin)
 	TelegramConfigured       bool      `json:"telegram_configured,omitempty"`        // true when global Telegram notifications are configured (token never exposed)
 	ReconMode                string    `json:"recon_mode,omitempty"`                 // active or passive reconnaissance
 	ScanIntensity            string    `json:"scan_intensity,omitempty"`             // active or passive testing/scanning
@@ -647,6 +683,7 @@ type QueueState struct {
 	CompanyName           string   `json:"company_name,omitempty"`
 	LogoPath              string   `json:"logo_path,omitempty"`
 	DiscordWebhook        string   `json:"discord_webhook,omitempty"`
+	MachineOrigin         bool     `json:"machine_origin,omitempty"`     // started by a machine API token; restored on resume
 	ExcludeSubdomains     []string `json:"exclude_subdomains,omitempty"` // per-scan wildcard exclusions, restored on resume
 	Paused                bool     `json:"paused,omitempty"`
 	ActiveTarget          string   `json:"active_target,omitempty"`
@@ -702,12 +739,15 @@ type ScanInstance struct {
 	// on-disk instance record or exposed via the API. Survives save→start
 	// within the running process; a process restart drops them (the operator
 	// re-enters auth), which is the safe default for secrets.
-	TargetAuth          string        `json:"-"`
-	TargetAuthSecondary string        `json:"-"`
-	SourceRepo          string        `json:"-"`
-	ScanContext         string        `json:"-"`
-	Vulns               []VulnSummary `json:"vulns,omitempty"`
-	CurrentPhase        int           `json:"current_phase,omitempty"`
+	TargetAuth          string `json:"-"`
+	TargetAuthSecondary string `json:"-"`
+	SourceRepo          string `json:"-"`
+	ScanContext         string `json:"-"`
+	// machineOrigin carries ScanRequest.MachineOrigin to saved-scan starts and
+	// paused resumes that rebuild the request from the instance.
+	machineOrigin bool
+	Vulns         []VulnSummary `json:"vulns,omitempty"`
+	CurrentPhase  int           `json:"current_phase,omitempty"`
 	// Wildcard progress is mirrored from the persisted parent record so the
 	// exact instance endpoint can serve a complete snapshot without a data-dir
 	// walk. SubScans intentionally omits `omitempty`: an empty array is the
@@ -1761,6 +1801,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
+	req.MachineOrigin = isMachineCaller(r.Context())
 
 	// Code-first scans: the subject is source (SourceRepo), not a live URL.
 	// "review" needs no target; "provision" synthesizes a loopback target the
@@ -1877,6 +1918,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			TargetAuthSecondary: req.TargetAuthSecondary,
 			SourceRepo:          req.SourceRepo,
 			ScanContext:         req.ScanContext,
+			machineOrigin:       req.MachineOrigin,
 		}
 		chatCfg := scanCfg
 		inst.chatCfg = &chatCfg
@@ -1907,6 +1949,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 				LogoPath:                 req.LogoPath,
 				DiscordWebhook:           req.DiscordWebhook,
 				DiscordWebhookConfigured: req.DiscordWebhook != "" || s.discordWebhook != "",
+				MachineOrigin:            req.MachineOrigin,
 				TelegramConfigured:       s.telegramConfigured(),
 			}
 			s.saveScanRecordTo(rec, savedDir)
@@ -2882,42 +2925,8 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		inst.mu.RLock()
-		targets := strings.Split(inst.Targets, ", ")
-		instruction := inst.Instruction
-		scanMode := inst.ScanMode
-		severityFilter := inst.SeverityFilter
-		discordWebhook := inst.DiscordWebhook
-		phases := inst.Phases
-		reconMode := inst.ReconMode
-		scanIntensity := inst.ScanIntensity
-		companyName := inst.CompanyName
-		logoPath := inst.LogoPath
-		instName := inst.Name
-		targetAuth := inst.TargetAuth
-		targetAuthB := inst.TargetAuthSecondary
-		sourceRepo := inst.SourceRepo
-		scanContext := inst.ScanContext
-		inst.mu.RUnlock()
-
 		// Build a new ScanRequest from stored config
-		req := ScanRequest{
-			Targets:             targets,
-			Instruction:         instruction,
-			ScanMode:            scanMode,
-			SeverityFilter:      severityFilter,
-			DiscordWebhook:      discordWebhook,
-			Name:                instName,
-			Phases:              phases,
-			ReconMode:           reconMode,
-			ScanIntensity:       scanIntensity,
-			CompanyName:         companyName,
-			LogoPath:            logoPath,
-			TargetAuth:          targetAuth,
-			TargetAuthSecondary: targetAuthB,
-			SourceRepo:          sourceRepo,
-			ScanContext:         scanContext,
-		}
+		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
 
 		scanCfg := *s.cfg // shallow copy
 		go s.runMultiScan(req, &scanCfg)
@@ -2940,26 +2949,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		inst.mu.RLock()
-		targets := strings.Split(inst.Targets, ", ")
-		req := ScanRequest{
-			Targets:             targets,
-			Instruction:         inst.Instruction,
-			ScanMode:            inst.ScanMode,
-			SeverityFilter:      inst.SeverityFilter,
-			DiscordWebhook:      inst.DiscordWebhook,
-			Name:                inst.Name,
-			Phases:              inst.Phases,
-			ReconMode:           inst.ReconMode,
-			ScanIntensity:       inst.ScanIntensity,
-			CompanyName:         inst.CompanyName,
-			LogoPath:            inst.LogoPath,
-			TargetAuth:          inst.TargetAuth,
-			TargetAuthSecondary: inst.TargetAuthSecondary,
-			SourceRepo:          inst.SourceRepo,
-			ScanContext:         inst.ScanContext,
-		}
-		inst.mu.RUnlock()
+		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
 
 		if currentStatus == "saved" {
 			// Remove the saved placeholder — runMultiScan creates a new
@@ -3054,6 +3044,11 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 		// Key everything on the resolved instance, not the URL id, which may
 		// be a record id that resolveInstanceForAction mapped to it.
 		req, ok, reason := s.scanRequestForPausedInstance(inst.ID, inst)
+		if isMachineCaller(r.Context()) {
+			// See rerunRequestFromInstance: a token-driven resume never runs
+			// with the operator's global defaults.
+			req.MachineOrigin = true
+		}
 		if !ok {
 			ownership.release()
 			w.WriteHeader(http.StatusConflict)
@@ -3163,6 +3158,7 @@ type scanSession struct {
 	targetAuthB         string               // per-scan second account for IDOR/BOLA (see ScanRequest.TargetAuthSecondary)
 	sourceRepo          string               // per-scan whitebox source repo/path (see ScanRequest.SourceRepo)
 	scanContext         string               // per-scan attack-surface context path (see ScanRequest.ScanContext)
+	machineOrigin       bool                 // started by a machine API token (see ScanRequest.MachineOrigin); persisted on the record
 	codeScanMode        agent.CodeScanMode   // code-first scan mode (see ScanRequest.CodeScan)
 	allowLoopbackPorts  []int                // per-scan loopback allowlist for provision scans (scope-guard exemption)
 
@@ -3661,10 +3657,16 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 
 	totalRemaining := 0
 	firstIdx := entries[0].state.CurrentIdx
+	machineCaller := isMachineCaller(r.Context())
 	for _, entry := range entries {
 		req := scanRequestFromQueueState(entry.state, entry.path)
 		if len(req.Targets) == 0 {
 			continue
+		}
+		if machineCaller {
+			// See rerunRequestFromInstance: a token-driven resume never runs
+			// with the operator's global defaults.
+			req.MachineOrigin = true
 		}
 		totalRemaining += len(req.Targets)
 		scanCfg := *s.cfg

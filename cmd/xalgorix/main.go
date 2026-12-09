@@ -641,6 +641,29 @@ func systemdAvailable() bool {
 	return false
 }
 
+// backgroundStartCommand builds the fallback "--web" launch used when systemd
+// is unavailable. The binary is executed directly, never through a shell: the
+// server loads ~/.xalgorix.env itself (config.Get; file values override the
+// inherited environment, as sourcing did), and sourcing that file in
+// bash would execute any command substitution stored in a value, and values
+// can be written through the API (settings, key pool).
+//
+// Task 3.6 / R6.4: don't re-derive a workspace from $CWD or invent a new
+// ~/xalgorix-workspace tree. The active Data_Dir is owned by
+// config.resolveDataDir; we just run from $HOME so relative paths the operator
+// supplies via env vars resolve predictably.
+func backgroundStartCommand(installPath, homeDir string, environ []string) *exec.Cmd {
+	env := append([]string(nil), environ...)
+	if homeDir == "" {
+		homeDir = "/root"
+		env = append(env, "HOME="+homeDir)
+	}
+	cmd := exec.Command(installPath, "--web")
+	cmd.Dir = homeDir
+	cmd.Env = env
+	return cmd
+}
+
 func startBackground() {
 	logFile, err := os.OpenFile("/tmp/xalgorix.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
@@ -651,20 +674,9 @@ func startBackground() {
 	// Use the same resolver as --update / --start
 	installPath := resolveInstallPath()
 
-	// Start via bash to source env file
-	homeDir := os.Getenv("HOME")
-	if homeDir == "" {
-		homeDir = "/root"
-	}
-	// Task 3.6 / R6.4: don't re-derive a workspace from $CWD or invent a
-	// new ~/xalgorix-workspace tree. The active Data_Dir is owned by
-	// config.resolveDataDir; we just run from $HOME so relative paths the
-	// operator supplies via env vars resolve predictably.
-	startCmd := exec.Command("/bin/bash", "-c", "source "+homeDir+"/.xalgorix.env && "+installPath+" --web")
+	startCmd := backgroundStartCommand(installPath, os.Getenv("HOME"), os.Environ())
 	startCmd.Stdout = logFile
 	startCmd.Stderr = logFile
-	startCmd.Dir = homeDir
-	startCmd.Env = os.Environ()
 
 	if err := startCmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ Failed to start xalgorix: %v\n", err)

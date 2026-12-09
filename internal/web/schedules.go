@@ -13,6 +13,18 @@ import (
 // scheduleIDPattern validates schedule IDs to prevent path traversal.
 var scheduleIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// scheduleForResponse returns the schedule as served to the caller. Webhook
+// URLs are bearer credentials, so a machine API token gets a copy without
+// the stored URL; the operator dashboard still gets it to prefill its form.
+func scheduleForResponse(sch *ScanSchedule, machine bool) *ScanSchedule {
+	if sch == nil || !machine || sch.DiscordWebhook == "" {
+		return sch
+	}
+	c := *sch
+	c.DiscordWebhook = ""
+	return &c
+}
+
 // handleSchedules handles GET /api/schedules and POST /api/schedules
 func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -20,9 +32,10 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.schedulesMu.RLock()
 		defer s.schedulesMu.RUnlock()
+		machine := isMachineCaller(r.Context())
 		list := make([]*ScanSchedule, 0, len(s.schedules))
 		for _, sch := range s.schedules {
-			list = append(list, sch)
+			list = append(list, scheduleForResponse(sch, machine))
 		}
 		// Sort by Name alphabetically
 		sort.Slice(list, func(i, j int) bool {
@@ -58,6 +71,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		req.ID = randomSlug()
 		req.Enabled = true
 		req.NextRun = calculateNextRun(&req, time.Now())
+		req.MachineOrigin = isMachineCaller(r.Context())
 
 		s.schedulesMu.Lock()
 		s.schedules[req.ID] = &req
@@ -120,6 +134,7 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 			DiscordWebhook: sch.DiscordWebhook,
 			Name:           sch.Name + " (Scheduled)",
 			Model:          sch.Model,
+			MachineOrigin:  sch.MachineOrigin,
 		}
 
 		scanCfg := *s.cfg
@@ -144,10 +159,14 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		_ = json.NewEncoder(w).Encode(sch)
+		s.schedulesMu.RLock()
+		resp := scheduleForResponse(sch, isMachineCaller(r.Context()))
+		s.schedulesMu.RUnlock()
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 
 	case http.MethodPut:
+		machine := isMachineCaller(r.Context())
 		var req ScanSchedule
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -186,8 +205,15 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 		sch.ScanIntensity = req.ScanIntensity
 		sch.CompanyName = req.CompanyName
 		sch.LogoPath = req.LogoPath
-		sch.DiscordWebhook = req.DiscordWebhook
+		// A machine client never sees the stored webhook URL, so an empty
+		// value from it means "unchanged", not "remove".
+		if !machine || req.DiscordWebhook != "" {
+			sch.DiscordWebhook = req.DiscordWebhook
+		}
 		sch.Model = req.Model
+		if machine {
+			sch.MachineOrigin = true
+		}
 
 		// If any timing field changed, or enabled transitioned false -> true, recalculate NextRun
 		if sch.timing() != oldTiming || (sch.Enabled && !oldEnabled) {
@@ -201,7 +227,7 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to save schedule: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(&diskCopy)
+		_ = json.NewEncoder(w).Encode(scheduleForResponse(&diskCopy, machine))
 		return
 
 	case http.MethodDelete:
