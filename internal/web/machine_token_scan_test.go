@@ -85,17 +85,15 @@ func TestMachineScanContextMustBeAContextUpload(t *testing.T) {
 
 func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 	s := newTestServer(t, nil)
-	// POST /api/upload-source extracts under <dataDir>/sources and hands the
-	// path back as source_repo; API clients must be able to use it.
+	// Source uploads stay operator-only: their names are predictable and show
+	// up in code-scan events, and nothing records who uploaded them, so a
+	// token must not be able to name the operator's uploaded code.
 	upload := filepath.Join(s.dataDir, "sources", "1700000000000_app")
 	if err := os.MkdirAll(upload, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	escape := filepath.Join(s.dataDir, "sources", "escape")
-	if err := os.Symlink(t.TempDir(), escape); err != nil {
-		t.Fatal(err)
-	}
 	refused := []string{
+		upload,
 		"/",
 		"/root",
 		s.dataDir,
@@ -109,9 +107,7 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 		"ssh://-oProxyCommand=id/repo",
 		"ssh://git@-oProxyCommand=id/repo",
 		"git@-oProxyCommand=id:repo",
-		filepath.Join(s.dataDir, "sources"), // every upload
-		escape,                              // symlink out of the uploads
-		filepath.Join(s.dataDir, "sources", "..", "_saved"), // dot-dot out of the uploads
+		filepath.Join(s.dataDir, "sources"),
 		filepath.Join(s.dataDir, "context"),
 	}
 	for _, repo := range refused {
@@ -125,7 +121,6 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 		"http://git.example.com/app.git",
 		"ssh://git@github.com/org/app.git",
 		"git@github.com:org/app.git",
-		upload,
 	}
 	for _, repo := range accepted {
 		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo, MachineOrigin: true}

@@ -69,29 +69,32 @@ func (s *Server) checkScanRequestDestinations(ctx context.Context, req ScanReque
 
 var (
 	errMachineScanContextPath = errors.New("scan_context from an API token must be a context upload (under the data directory's context folder)")
-	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@) or a source upload (under the data directory's sources folder); other local paths are operator-only")
+	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@); local paths are operator-only")
 )
 
 // checkMachineScanSources limits what a machine API token may name as scan
 // inputs. scan_context and source_repo are read from the scanner host and fed
 // to the agent (and so to whatever LLM endpoint the scan uses), so a machine
 // client may only point scan_context at a context upload and source_repo at a
-// remote repository or a source upload. Operator sessions keep full path
-// access.
+// remote repository. Operator sessions keep full path access.
+//
+// Source uploads (<dataDir>/sources) stay operator-only for now: their
+// directory names are predictable and appear in code-scan event logs, and
+// nothing records who uploaded them, so accepting them would let a token
+// scan the operator's own uploaded code.
 func (s *Server) checkMachineScanSources(req ScanRequest) error {
 	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isUploadPath("context", p) {
 		return errMachineScanContextPath
 	}
-	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) && !s.isUploadPath("sources", repo) {
+	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) {
 		return errMachineSourceRepoPath
 	}
 	return nil
 }
 
 // isUploadPath reports whether p resolves, symlinks included, to a path inside
-// <dataDir>/<folder>: "context" for POST /api/upload-context, "sources" for
-// POST /api/upload-source (which returns that path for use as source_repo).
-// A path that does not exist (yet) is refused, and so is the folder itself.
+// <dataDir>/<folder> ("context" for POST /api/upload-context). A path that
+// does not exist (yet) is refused, and so is the folder itself.
 func (s *Server) isUploadPath(folder, p string) bool {
 	if s.dataDir == "" || !filepath.IsAbs(p) {
 		return false
