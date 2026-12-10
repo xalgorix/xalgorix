@@ -383,3 +383,37 @@ func TestKeyPoolRejectsShellSyntax(t *testing.T) {
 		}
 	}
 }
+
+// The agent a scan session builds must carry the machine-token mark on its
+// source, or a token's source_repo is cloned with the operator's git setup and
+// without the scan's dial guard. The session's instance is not registered, so
+// admission refuses it after the agent is built and before Run.
+func TestScanSessionAgentMarksMachineTokenSourceUntrusted(t *testing.T) {
+	s := newTestServer(t, nil)
+	for _, tc := range []struct {
+		name    string
+		machine bool
+	}{{"operator", false}, {"machine-token", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &scanSession{
+				id:            "source-mark-" + tc.name,
+				instanceID:    "550e8400-e29b-41d4-a716-4466554409f0",
+				target:        "https://target.example",
+				scanDir:       t.TempDir(),
+				cfg:           s.cfg,
+				server:        s,
+				parentCtx:     context.Background(),
+				resetState:    true,
+				sourceRepo:    "https://git.example/org/app.git",
+				machineOrigin: tc.machine,
+			}
+			s.executeScanSession(sess)
+			if sess.agent == nil {
+				t.Fatal("the session built no agent")
+			}
+			if got := sess.agent.SourceUntrusted(); got != tc.machine {
+				t.Fatalf("agent SourceUntrusted() = %v for a session with machineOrigin %v", got, tc.machine)
+			}
+		})
+	}
+}

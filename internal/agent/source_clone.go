@@ -15,6 +15,10 @@ import (
 // guard (see resolveScanSource). Call before Run().
 func (a *Agent) SetSourceUntrusted(v bool) { a.sourceUntrusted = v }
 
+// SourceUntrusted reports whether the scan's source repository is marked as
+// chosen by a machine API token (see SetSourceUntrusted).
+func (a *Agent) SourceUntrusted() bool { return a.sourceUntrusted }
+
 // inheritScanInputs gives a delegated agent the root's per-scan inputs: target
 // credentials, whitebox source (and whether a machine API token chose it),
 // context artifact and code-scan mode. A delegated agent resolves the source

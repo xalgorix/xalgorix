@@ -602,11 +602,13 @@ func isHTTPGitURL(repo string) bool {
 // isolatedGitEnv returns base without the variables that carry the host's git,
 // ssh, Kerberos and proxy setup or the operator's secrets, plus a private empty
 // HOME and settings that make git ignore system and global configuration,
-// never prompt, find no Kerberos ticket, and speak only HTTP(S).
+// never prompt, find no Kerberos ticket or client keytab, and speak only
+// HTTP(S). A URL with a user name makes curl try Negotiate with the host's
+// default Kerberos/GSS credentials, so those stay out too.
 // The TLS trust settings (GIT_SSL_CAINFO, GIT_SSL_CAPATH, SSL_CERT_*) are kept
 // so a host with a private CA still verifies servers.
 func isolatedGitEnv(base []string, home string) []string {
-	env := make([]string, 0, len(base)+8)
+	env := make([]string, 0, len(base)+9)
 	for _, kv := range base {
 		name, _, _ := strings.Cut(kv, "=")
 		if dropFromIsolatedGitEnv(name) {
@@ -623,6 +625,7 @@ func isolatedGitEnv(base []string, home string) []string {
 		"GIT_ALLOW_PROTOCOL=http:https",
 		"GCM_INTERACTIVE=never",
 		"KRB5CCNAME=FILE:"+filepath.Join(home, "krb5cc-none"),
+		"KRB5_CLIENT_KTNAME=FILE:"+filepath.Join(home, "krb5-keytab-none"),
 	)
 }
 
@@ -631,11 +634,12 @@ func dropFromIsolatedGitEnv(name string) bool {
 	switch upper {
 	case "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
 		return false
-	case "HOME", "XDG_CONFIG_HOME", "NETRC", "CURL_HOME", "KRB5CCNAME":
+	case "HOME", "XDG_CONFIG_HOME", "NETRC", "CURL_HOME", "NTLM_USER_FILE":
 		return true
 	}
 	return strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "GCM_") ||
 		strings.HasPrefix(upper, "SSH_") || strings.HasSuffix(upper, "_PROXY") ||
+		strings.HasPrefix(upper, "KRB5") || strings.HasPrefix(upper, "GSS_") ||
 		strings.HasPrefix(upper, "XALGORIX_") || tools.SecretEnvKey(name)
 }
 

@@ -204,6 +204,11 @@ func TestIsolatedGitEnv(t *testing.T) {
 		"NETRC=/root/.netrc",
 		"GCM_CREDENTIAL_STORE=secretservice",
 		"KRB5CCNAME=FILE:/tmp/krb5cc_0",
+		"KRB5_CLIENT_KTNAME=FILE:/etc/krb5.client.keytab",
+		"KRB5_KTNAME=FILE:/etc/krb5.keytab",
+		"KRB5_CONFIG=/etc/krb5-corp.conf",
+		"GSS_USE_PROXY=yes",
+		"NTLM_USER_FILE=/root/.ntlm",
 		"XALGORIX_API_TOKEN=operator-token",
 		"XALGORIX_LLM=some/model",
 		"SSL_CERT_FILE=/etc/ssl/certs/ca.pem",
@@ -228,6 +233,7 @@ func TestIsolatedGitEnv(t *testing.T) {
 		"GIT_SSL_CAINFO":      "/etc/ssl/corp.pem",
 		"SSL_CERT_FILE":       "/etc/ssl/certs/ca.pem",
 		"KRB5CCNAME":          "FILE:" + filepath.Join("/tmp/isolated-home", "krb5cc-none"),
+		"KRB5_CLIENT_KTNAME":  "FILE:" + filepath.Join("/tmp/isolated-home", "krb5-keytab-none"),
 	}
 	for k, v := range want {
 		if env[k] != v {
@@ -236,6 +242,7 @@ func TestIsolatedGitEnv(t *testing.T) {
 	}
 	for _, k := range []string{"GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_SSL_NO_VERIFY",
 		"SSH_AUTH_SOCK", "https_proxy", "HTTP_PROXY", "ALL_PROXY", "no_proxy", "NETRC", "GCM_CREDENTIAL_STORE",
+		"KRB5_KTNAME", "KRB5_CONFIG", "GSS_USE_PROXY", "NTLM_USER_FILE",
 		"XALGORIX_API_TOKEN", "XALGORIX_LLM"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("%s must not reach an untrusted clone", k)
