@@ -107,6 +107,9 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 		"ssh://-oProxyCommand=id/repo",
 		"ssh://git@-oProxyCommand=id/repo",
 		"git@-oProxyCommand=id:repo",
+		// ssh remotes authenticate with the operator's SSH keys.
+		"ssh://git@github.com/org/app.git",
+		"git@github.com:org/app.git",
 		filepath.Join(s.dataDir, "sources"),
 		filepath.Join(s.dataDir, "context"),
 	}
@@ -119,8 +122,7 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 	accepted := []string{
 		"https://github.com/org/app.git",
 		"http://git.example.com/app.git",
-		"ssh://git@github.com/org/app.git",
-		"git@github.com:org/app.git",
+		"https://x-access-token:tok@github.com/org/app.git",
 	}
 	for _, repo := range accepted {
 		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo, MachineOrigin: true}
@@ -128,9 +130,11 @@ func TestMachineSourceRepoMustBeRemote(t *testing.T) {
 			t.Errorf("machine source_repo %q must be accepted, got %v", repo, err)
 		}
 	}
-	req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: "/srv/app"}
-	if err := s.checkScanRequestDestinations(t.Context(), req); err != nil {
-		t.Fatalf("operator source_repo must stay unrestricted, got %v", err)
+	for _, repo := range []string{"/srv/app", "git@github.com:org/app.git"} {
+		req := ScanRequest{Targets: []string{"https://example.com"}, SourceRepo: repo}
+		if err := s.checkScanRequestDestinations(t.Context(), req); err != nil {
+			t.Fatalf("operator source_repo %q must stay unrestricted, got %v", repo, err)
+		}
 	}
 }
 
@@ -377,5 +381,39 @@ func TestKeyPoolRejectsShellSyntax(t *testing.T) {
 		if _, err := cleanKeyPoolInput([]string{k}); err != nil {
 			t.Errorf("provider-style key %q must be accepted, got %v", k, err)
 		}
+	}
+}
+
+// The agent a scan session builds must carry the machine-token mark on its
+// source, or a token's source_repo is cloned with the operator's git setup and
+// without the scan's dial guard. The session's instance is not registered, so
+// admission refuses it after the agent is built and before Run.
+func TestScanSessionAgentMarksMachineTokenSourceUntrusted(t *testing.T) {
+	s := newTestServer(t, nil)
+	for _, tc := range []struct {
+		name    string
+		machine bool
+	}{{"operator", false}, {"machine-token", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &scanSession{
+				id:            "source-mark-" + tc.name,
+				instanceID:    "550e8400-e29b-41d4-a716-4466554409f0",
+				target:        "https://target.example",
+				scanDir:       t.TempDir(),
+				cfg:           s.cfg,
+				server:        s,
+				parentCtx:     context.Background(),
+				resetState:    true,
+				sourceRepo:    "https://git.example/org/app.git",
+				machineOrigin: tc.machine,
+			}
+			s.executeScanSession(sess)
+			if sess.agent == nil {
+				t.Fatal("the session built no agent")
+			}
+			if got := sess.agent.SourceUntrusted(); got != tc.machine {
+				t.Fatalf("agent SourceUntrusted() = %v for a session with machineOrigin %v", got, tc.machine)
+			}
+		})
 	}
 }

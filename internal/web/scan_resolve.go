@@ -69,14 +69,18 @@ func (s *Server) checkScanRequestDestinations(ctx context.Context, req ScanReque
 
 var (
 	errMachineScanContextPath = errors.New("scan_context from an API token must be a context upload (under the data directory's context folder)")
-	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be a remote git URL (https://, http://, ssh:// or git@); local paths are operator-only")
+	errMachineSourceRepoPath  = errors.New("source_repo from an API token must be an http:// or https:// git URL; local paths and ssh remotes are operator-only")
 )
 
 // checkMachineScanSources limits what a machine API token may name as scan
 // inputs. scan_context and source_repo are read from the scanner host and fed
 // to the agent (and so to whatever LLM endpoint the scan uses), so a machine
 // client may only point scan_context at a context upload and source_repo at a
-// remote repository. Operator sessions keep full path access.
+// remote http(s) repository. An ssh remote would be fetched with the
+// operator's SSH keys, so it stays operator-only, like local paths; the
+// http(s) clone itself runs without the operator's git setup and through the
+// scan's dial guard (agent.resolveScanSource). Operator sessions keep full
+// access.
 //
 // Source uploads (<dataDir>/sources) stay operator-only for now: their
 // directory names are predictable and appear in code-scan event logs, and
@@ -86,7 +90,7 @@ func (s *Server) checkMachineScanSources(req ScanRequest) error {
 	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isUploadPath("context", p) {
 		return errMachineScanContextPath
 	}
-	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isRemoteGitURL(repo) {
+	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isMachineSourceRepoURL(repo) {
 		return errMachineSourceRepoPath
 	}
 	return nil
@@ -114,25 +118,19 @@ func (s *Server) isUploadPath(folder, p string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// isRemoteGitURL reports whether repo names a remote repository rather than
-// a path on the scanner host: codesearch.ResolveSource opens an existing local
-// directory in place and clones local "*.git" paths, which a machine client
-// must not be able to reach. Schemes are matched case-sensitively, as the
-// clone path matches them, and a host starting with "-" is refused so it can
-// never be read as an option by git or ssh.
-func isRemoteGitURL(repo string) bool {
-	for _, prefix := range []string{"https://", "http://", "ssh://"} {
-		if strings.HasPrefix(repo, prefix) {
-			u, err := url.Parse(repo)
-			return err == nil && u.Hostname() != "" && !strings.HasPrefix(u.Hostname(), "-")
-		}
+// isMachineSourceRepoURL reports whether repo is a source_repo a machine API
+// token may name: an http:// or https:// URL with a host. codesearch opens an
+// existing local directory in place and clones local "*.git" paths, which a
+// machine client must not be able to reach, and an ssh:// or scp-like remote
+// would authenticate with the operator's SSH keys. Schemes are matched
+// case-sensitively, as the clone path matches them, and a host starting with
+// "-" is refused so it can never be read as an option.
+func isMachineSourceRepoURL(repo string) bool {
+	if !strings.HasPrefix(repo, "https://") && !strings.HasPrefix(repo, "http://") {
+		return false
 	}
-	// scp-like syntax: git@host:path
-	if strings.HasPrefix(repo, "git@") {
-		host, _, ok := strings.Cut(repo[len("git@"):], ":")
-		return ok && host != "" && !strings.HasPrefix(host, "-") && !strings.ContainsAny(host, "/\\")
-	}
-	return false
+	u, err := url.Parse(repo)
+	return err == nil && u.Hostname() != "" && !strings.HasPrefix(u.Hostname(), "-")
 }
 
 // scanConfigForRun is the config a registered scan run uses: cfg itself for

@@ -285,26 +285,7 @@ func (s *Server) executeScanSession(sess *scanSession) {
 	// A single-target scan is that host only; wildcard scans discover and
 	// cover subdomains themselves.
 	agnt.SetSingleHostScope(sess.scanMode == "single")
-	// Per-scan authenticated scanning and whitebox source. Empty values are
-	// no-ops; non-empty values override the agent's cfg-derived defaults so
-	// each scan can carry its own credentials/source without leaking across
-	// sessions. SetSourceRepo only records intent — the clone/open happens
-	// lazily inside Run via prepareScanEnvironment.
-	if sess.targetAuth != "" {
-		agnt.SetTargetAuth(sess.targetAuth)
-	}
-	if sess.targetAuthB != "" {
-		agnt.SetTargetAuthSecondary(sess.targetAuthB)
-	}
-	if sess.sourceRepo != "" {
-		agnt.SetSourceRepo(sess.sourceRepo)
-	}
-	if sess.scanContext != "" {
-		agnt.SetScanContext(sess.scanContext)
-	}
-	if sess.codeScanMode != agent.CodeScanNone {
-		agnt.SetCodeScanMode(sess.codeScanMode)
-	}
+	applySessionScanInputs(agnt, sess)
 	sess.agent = agnt
 	if !s.registerSessionAgent(sess, sctx, agnt) {
 		// Exact stop, deletion, or parent cancellation won before admission.
@@ -1297,4 +1278,32 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 	// to guarantee panic-safe persistence.
 	s.saveScanRecordTo(sess.record, sess.scanDir)
 	return true
+}
+
+// applySessionScanInputs gives the session's agent its per-scan inputs:
+// authenticated scanning, whitebox source and context, and code-scan mode.
+// Empty values are no-ops; non-empty values override the agent's cfg-derived
+// defaults so each scan can carry its own credentials/source without leaking
+// across sessions. SetSourceRepo only records intent — the clone/open happens
+// lazily inside Run via prepareScanEnvironment.
+func applySessionScanInputs(agnt *agent.Agent, sess *scanSession) {
+	if sess.targetAuth != "" {
+		agnt.SetTargetAuth(sess.targetAuth)
+	}
+	if sess.targetAuthB != "" {
+		agnt.SetTargetAuthSecondary(sess.targetAuthB)
+	}
+	if sess.sourceRepo != "" {
+		agnt.SetSourceRepo(sess.sourceRepo)
+	}
+	// A machine API token's source_repo is cloned in isolation, through the
+	// scan's dial guard: it must not reach the scanner host or the operator's
+	// git credentials.
+	agnt.SetSourceUntrusted(sess.machineOrigin)
+	if sess.scanContext != "" {
+		agnt.SetScanContext(sess.scanContext)
+	}
+	if sess.codeScanMode != agent.CodeScanNone {
+		agnt.SetCodeScanMode(sess.codeScanMode)
+	}
 }
