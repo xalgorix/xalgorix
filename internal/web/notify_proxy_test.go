@@ -446,6 +446,81 @@ func TestNotificationRemoteProxyIsSentTheNameOnceChecked(t *testing.T) {
 	)
 }
 
+// A non-ASCII name only resolves in its IDNA ASCII form, which is also what
+// net/http hands the proxy. The send-time check must look up that form, not
+// skip the name as unresolvable.
+func TestNotificationRemoteProxyChecksTheASCIIFormOfAnIDNName(t *testing.T) {
+	s := newWebhookTestServer(t, nil)
+	proxyURL, log := recordingProxy(t, "", nil)
+	useEgressProxy(t, proxyURL, nil)
+	treatProxyAsRemote(t)
+	stubLookup(t, map[string][]string{
+		"xn--bcher-kva.example":  {"127.0.0.1"},
+		"xn--mnchen-3ya.example": {"93.184.215.14"},
+	})
+
+	if _, err := postWebhook(s, "http://bücher.example/hook"); !errors.Is(err, errWebhookDestination) {
+		t.Fatalf("IDN name resolving to loopback: err %v, want a refused destination", err)
+	}
+	if _, err := postWebhook(s, "http://BÜCHER.example/hook"); !errors.Is(err, errWebhookDestination) {
+		t.Fatalf("upper-case IDN name resolving to loopback: err %v, want a refused destination", err)
+	}
+	// Upper case maps to the same name for the lookup; the request line must
+	// carry that checked form too, not a different encoding of the capitals.
+	for _, webhook := range []string{"http://münchen.example:8080/hook", "http://MÜNCHEN.example:8080/hook"} {
+		if status, err := postWebhook(s, webhook); err != nil || status != http.StatusNoContent {
+			t.Fatalf("%s: status %d, err %v", webhook, status, err)
+		}
+	}
+	// The proxy is sent the ASCII name that was checked.
+	sent := proxyRequest{
+		method: http.MethodPost,
+		dest:   "xn--mnchen-3ya.example:8080",
+		uri:    "http://xn--mnchen-3ya.example:8080/hook",
+		host:   "xn--mnchen-3ya.example:8080",
+	}
+	expectProxyRequests(t, log, sent, sent)
+}
+
+func TestNotificationProxyOnThisMachinePinsAnIDNName(t *testing.T) {
+	s := newWebhookTestServer(t, nil)
+	proxyURL, log := recordingProxy(t, "", nil)
+	useEgressProxy(t, proxyURL, nil)
+	stubLookup(t, map[string][]string{"xn--mnchen-3ya.example": {"93.184.215.14"}})
+
+	if status, err := postWebhook(s, "http://münchen.example:8080/hook"); err != nil || status != http.StatusNoContent {
+		t.Fatalf("IDN delivery through the local proxy: status %d, err %v", status, err)
+	}
+	expectProxyRequests(t, log, proxyRequest{
+		method: http.MethodPost,
+		dest:   "93.184.215.14:8080",
+		uri:    "http://93.184.215.14:8080/hook",
+		host:   "xn--mnchen-3ya.example:8080",
+	})
+}
+
+// An answer that can't be checked must not let the name through to a proxy
+// that resolves it itself.
+func TestNotificationRemoteProxyRefusesAnswersItCannotCheck(t *testing.T) {
+	s := newWebhookTestServer(t, nil)
+	proxyURL, log := recordingProxy(t, "", nil)
+	useEgressProxy(t, proxyURL, nil)
+	treatProxyAsRemote(t)
+	stubLookup(t, map[string][]string{
+		"zoned.example": {"fe80::1%eth0"},
+		"junk.example":  {"not-an-address"},
+		"mixed.example": {"93.184.215.14", "bogus"},
+		"empty.example": {},
+	})
+
+	for _, name := range []string{"zoned.example", "junk.example", "mixed.example", "empty.example"} {
+		if _, err := postWebhook(s, "http://"+name+"/hook"); !errors.Is(err, errWebhookDestination) {
+			t.Fatalf("%s: err %v, want a refused destination", name, err)
+		}
+	}
+	expectProxyRequests(t, log)
+}
+
 func TestNotificationProxyOnThisMachineKeepsTheNameForTLS(t *testing.T) {
 	s := newWebhookTestServer(t, nil)
 	sink, roots, hits := tlsSink(t)

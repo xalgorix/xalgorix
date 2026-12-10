@@ -21,6 +21,7 @@ import (
 	egressproxy "github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/safe"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
+	"golang.org/x/net/idna"
 )
 
 // notifyHTTPTimeout bounds every outbound notification request so a slow or
@@ -93,7 +94,8 @@ func (s *Server) isOperatorWebhook(webhook string) bool {
 // never reachable. notificationClient enforces the same rules again when the
 // notification is sent: against the address actually connected to, or, through
 // an egress proxy, against the addresses the name resolves to then (see
-// webhookProxyTransport). That covers DNS answers that change after this check.
+// webhookProxyTransport). That covers DNS answers that change after this check,
+// except where a proxy on another machine looks the name up again itself.
 func (s *Server) validateScanWebhook(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || s.isOperatorWebhook(raw) {
@@ -219,7 +221,11 @@ func (s *Server) notificationClient(webhook string) *http.Client {
 //   - Any other proxy is sent the name once every address the name resolves
 //     to here passes the check. Where that proxy resolves the name, it
 //     reaches its own network, not this machine, and a name only it can
-//     resolve still works, as it did when the webhook was accepted.
+//     resolve still works, as it did when the webhook was accepted. This
+//     check is best effort: the proxy looks the name up again itself, so an
+//     answer that changes between the two lookups is not seen here.
+//
+// A non-ASCII name is checked, and sent, in its IDNA ASCII form.
 //
 // Where the proxy runs is decided per request, on the goroutine that sends
 // the notification, since it may take a lookup of the proxy's own name.
@@ -229,8 +235,49 @@ type webhookProxyTransport struct {
 	proxy *url.URL
 }
 
+// isASCIIHost reports whether host has only ASCII characters.
+func isASCIIHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *webhookProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// A RoundTripper closes the request body even when it sends nothing.
+	body := req.Body
+	refuse := func(err error) (*http.Response, error) {
+		if body != nil {
+			_ = body.Close()
+		}
+		return nil, err
+	}
 	host := strings.TrimSuffix(req.URL.Hostname(), ".")
+	if !isASCIIHost(host) {
+		// A resolver only answers for a non-ASCII name in its IDNA ASCII
+		// form. Check that form, and send exactly the name that was checked:
+		// net/http converts the URL's host for a CONNECT with the lookup
+		// mapping, but the Host field, which also becomes a plain-HTTP
+		// request line through a proxy, without it, so "MÜNCHEN" and
+		// "münchen" would reach different names.
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil || ascii == "" || !isASCIIHost(ascii) {
+			return refuse(errWebhookDestination)
+		}
+		host = ascii
+		urlHost := ascii
+		if strings.HasSuffix(req.URL.Hostname(), ".") {
+			urlHost += "."
+		}
+		if p := req.URL.Port(); p != "" {
+			urlHost = net.JoinHostPort(urlHost, p)
+		}
+		req = req.Clone(req.Context())
+		req.URL.Host = urlHost
+		req.Host = urlHost
+	}
 	port := req.URL.Port()
 	if port == "" {
 		port = "80"
@@ -242,18 +289,20 @@ func (t *webhookProxyTransport) RoundTrip(req *http.Request) (*http.Response, er
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}
 	} else if addrs, err := scopeguard.LookupHost(host); err == nil {
+		if len(addrs) == 0 {
+			return refuse(errWebhookDestination)
+		}
 		for _, a := range addrs {
-			if ip := net.ParseIP(a); ip != nil {
-				ips = append(ips, ip)
+			// An answer with an IPv6 zone is still that address. One that
+			// doesn't parse can't be checked, so the name is refused rather
+			// than handed to the proxy unchecked.
+			a, _, _ = strings.Cut(a, "%")
+			ip := net.ParseIP(a)
+			if ip == nil {
+				return refuse(errWebhookDestination)
 			}
+			ips = append(ips, ip)
 		}
-	}
-	// A RoundTripper closes the request body even when it sends nothing.
-	refuse := func(err error) (*http.Response, error) {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, err
 	}
 	onThisMachine := webhookProxyOnThisMachine(t.proxy)
 	if len(ips) == 0 && onThisMachine {
