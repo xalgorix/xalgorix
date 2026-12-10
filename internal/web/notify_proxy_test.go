@@ -499,6 +499,33 @@ func TestNotificationProxyOnThisMachinePinsAnIDNName(t *testing.T) {
 	})
 }
 
+// Full-width digits and the ideographic full stop convert to the numeric and
+// trailing-dot forms that some resolvers read as IPv4 addresses, here the
+// metadata address. A proxy on another machine would resolve them itself, so
+// they are refused before anything is sent, and when the webhook is set.
+func TestNotificationRemoteProxyRefusesNumericFormsAfterIDNAConversion(t *testing.T) {
+	s := newWebhookTestServer(t, nil)
+	proxyURL, log := recordingProxy(t, "", nil)
+	useEgressProxy(t, proxyURL, nil)
+	treatProxyAsRemote(t)
+	stubLookup(t, nil)
+
+	for _, webhook := range []string{
+		"http://０xa9fea9fe/latest/meta-data/",
+		"http://２８５２０３９１６６/latest/meta-data/",
+		"http://169.254.169.254。/latest/meta-data/",
+		"https://０x7f.1/hook",
+	} {
+		if err := s.validateScanWebhook(webhook); !errors.Is(err, errWebhookDestination) {
+			t.Errorf("validateScanWebhook(%q) = %v, want a refused destination", webhook, err)
+		}
+		if _, err := postWebhook(s, webhook); !errors.Is(err, errWebhookDestination) {
+			t.Errorf("%s: err %v, want a refused destination", webhook, err)
+		}
+	}
+	expectProxyRequests(t, log)
+}
+
 // An answer that can't be checked must not let the name through to a proxy
 // that resolves it itself.
 func TestNotificationRemoteProxyRefusesAnswersItCannotCheck(t *testing.T) {
@@ -519,6 +546,26 @@ func TestNotificationRemoteProxyRefusesAnswersItCannotCheck(t *testing.T) {
 		}
 	}
 	expectProxyRequests(t, log)
+}
+
+// A zone on an answer doesn't change the address it names: a public address
+// with a zone is checked as that address and delivered.
+func TestNotificationRemoteProxyChecksAZonedAnswerWithoutTheZone(t *testing.T) {
+	s := newWebhookTestServer(t, nil)
+	proxyURL, log := recordingProxy(t, "", nil)
+	useEgressProxy(t, proxyURL, nil)
+	treatProxyAsRemote(t)
+	stubLookup(t, map[string][]string{"zoned-public.example": {"2606:4700::1%eth0"}})
+
+	if status, err := postWebhook(s, "http://zoned-public.example/hook"); err != nil || status != http.StatusNoContent {
+		t.Fatalf("zoned public answer: status %d, err %v", status, err)
+	}
+	expectProxyRequests(t, log, proxyRequest{
+		method: http.MethodPost,
+		dest:   "zoned-public.example",
+		uri:    "http://zoned-public.example/hook",
+		host:   "zoned-public.example",
+	})
 }
 
 func TestNotificationProxyOnThisMachineKeepsTheNameForTLS(t *testing.T) {

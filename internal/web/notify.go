@@ -105,14 +105,9 @@ func (s *Server) validateScanWebhook(raw string) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return errWebhookURL
 	}
-	// A trailing dot ("169.254.169.254.") still names the same host, and a
-	// zone ("fe80::1%eth0") or a non-canonical numeric form can reach a
-	// blocked address without parsing as an IP here. When an egress proxy
-	// applies, no connection-time check sees them, so refuse those forms
-	// outright.
-	host := strings.TrimSuffix(u.Hostname(), ".")
-	if strings.Contains(host, "%") || (net.ParseIP(host) == nil && numericHostRe.MatchString(host)) {
-		return errWebhookDestination
+	host, _, err := webhookHost(u.Hostname())
+	if err != nil {
+		return err
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if webhookIPBlocked(ip) {
@@ -235,6 +230,34 @@ type webhookProxyTransport struct {
 	proxy *url.URL
 }
 
+// webhookHost returns the host of a webhook URL (hostname as url.URL.Hostname
+// gives it) in the form it is checked and connected to, and ascii, the
+// hostname converted to its IDNA ASCII form when it was not ASCII ("" when it
+// already was). A non-ASCII name is converted with the lookup mapping net/http
+// applies, since a resolver only answers for that form; one trailing dot is
+// then removed. Conversion can produce any of the forms refused here: full-width
+// digits and the ideographic full stop map to ASCII ones.
+//
+// A trailing dot ("169.254.169.254.") still names the same host, and a zone
+// ("fe80::1%eth0") or a non-canonical numeric form ("0x7f.1", "2130706433")
+// can reach a blocked address without parsing as an IP. When an egress proxy
+// on another machine resolves the name, no check here sees the address it
+// connects to, so those forms are refused outright.
+func webhookHost(hostname string) (host, ascii string, err error) {
+	host = hostname
+	if !isASCIIHost(host) {
+		if ascii, err = idna.Lookup.ToASCII(host); err != nil || ascii == "" {
+			return "", "", errWebhookURL
+		}
+		host = ascii
+	}
+	host = strings.TrimSuffix(host, ".")
+	if strings.Contains(host, "%") || (net.ParseIP(host) == nil && numericHostRe.MatchString(host)) {
+		return "", "", errWebhookDestination
+	}
+	return host, ascii, nil
+}
+
 // isASCIIHost reports whether host has only ASCII characters.
 func isASCIIHost(host string) bool {
 	for i := 0; i < len(host); i++ {
@@ -254,25 +277,18 @@ func (t *webhookProxyTransport) RoundTrip(req *http.Request) (*http.Response, er
 		}
 		return nil, err
 	}
-	host := strings.TrimSuffix(req.URL.Hostname(), ".")
-	if !isASCIIHost(host) {
-		// A resolver only answers for a non-ASCII name in its IDNA ASCII
-		// form. Check that form, and send exactly the name that was checked:
-		// net/http converts the URL's host for a CONNECT with the lookup
-		// mapping, but the Host field, which also becomes a plain-HTTP
-		// request line through a proxy, without it, so "MÜNCHEN" and
-		// "münchen" would reach different names.
-		ascii, err := idna.Lookup.ToASCII(host)
-		if err != nil || ascii == "" || !isASCIIHost(ascii) {
-			return refuse(errWebhookDestination)
-		}
-		host = ascii
+	host, ascii, err := webhookHost(req.URL.Hostname())
+	if err != nil {
+		return refuse(err)
+	}
+	if ascii != "" {
+		// Send exactly the name that was checked: net/http converts the URL's
+		// host for a CONNECT with the lookup mapping, but the Host field,
+		// which also becomes a plain-HTTP request line through a proxy,
+		// without it, so "MÜNCHEN" and "münchen" would reach different names.
 		urlHost := ascii
-		if strings.HasSuffix(req.URL.Hostname(), ".") {
-			urlHost += "."
-		}
 		if p := req.URL.Port(); p != "" {
-			urlHost = net.JoinHostPort(urlHost, p)
+			urlHost = net.JoinHostPort(ascii, p)
 		}
 		req = req.Clone(req.Context())
 		req.URL.Host = urlHost
