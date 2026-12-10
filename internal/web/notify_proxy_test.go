@@ -523,6 +523,22 @@ func TestNotificationRemoteProxyRefusesNumericFormsAfterIDNAConversion(t *testin
 			t.Errorf("%s: err %v, want a refused destination", webhook, err)
 		}
 	}
+	// More than one trailing dot (an empty label) is no real host; a proxy
+	// that strips the extra dots would read the address form.
+	for _, webhook := range []string{
+		"http://169.254.169.254../latest/meta-data/",
+		"http://0xa9fea9fe../latest/",
+		"http://169.254.169.254。。/latest/meta-data/",
+		"https://169.254.169.254..:80/latest/",
+		"http://example..com/hook",
+	} {
+		if err := s.validateScanWebhook(webhook); !errors.Is(err, errWebhookURL) {
+			t.Errorf("validateScanWebhook(%q) = %v, want an invalid webhook URL", webhook, err)
+		}
+		if _, err := postWebhook(s, webhook); !errors.Is(err, errWebhookURL) {
+			t.Errorf("%s: err %v, want an invalid webhook URL", webhook, err)
+		}
+	}
 	expectProxyRequests(t, log)
 }
 

@@ -246,12 +246,18 @@ type webhookProxyTransport struct {
 func webhookHost(hostname string) (host, ascii string, err error) {
 	host = hostname
 	if !isASCIIHost(host) {
-		if ascii, err = idna.Lookup.ToASCII(host); err != nil || ascii == "" {
+		if ascii, err = idna.Lookup.ToASCII(host); err != nil {
 			return "", "", errWebhookURL
 		}
 		host = ascii
 	}
 	host = strings.TrimSuffix(host, ".")
+	// Only one trailing dot names the same host. An empty label anywhere
+	// ("169.254.169.254..") is no real host, and a proxy that strips extra
+	// dots before reading an address would see a form no check here saw.
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return "", "", errWebhookURL
+	}
 	if strings.Contains(host, "%") || (net.ParseIP(host) == nil && numericHostRe.MatchString(host)) {
 		return "", "", errWebhookDestination
 	}
