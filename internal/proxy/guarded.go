@@ -282,6 +282,21 @@ func proxyFromURL(u *url.URL) (*Proxy, error) {
 	return p, nil
 }
 
+// ProxyURLOnThisMachine reports whether the proxy at u, a URL as
+// http.ProxyFromEnvironment returns it, listens on this machine, by the same
+// rules as an upstream of the guarded proxy (see upstreamOnThisMachine). A URL
+// that doesn't name a usable proxy counts as this machine, the strict answer.
+func ProxyURLOnThisMachine(u *url.URL) bool {
+	if u == nil {
+		return true
+	}
+	p, err := proxyFromURL(u)
+	if err != nil {
+		return true
+	}
+	return upstreamOnThisMachine(p)
+}
+
 // routeFor returns the upstream a guarded connection to target goes through,
 // or nil to connect directly. scheme is the request's scheme, or "https" for
 // a CONNECT tunnel.
