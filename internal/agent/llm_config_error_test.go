@@ -59,8 +59,9 @@ func TestAgentStopsAtOnceOnLLMConfigError(t *testing.T) {
 	close(events)
 	<-collected
 
-	if calls.Load() == 0 {
-		t.Fatal("resolver was never consulted: the test did not reach the LLM call")
+	// One resolution: neither the client nor the agent retries the error.
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("resolver called %d times, want exactly 1", n)
 	}
 	var finished *Event
 	for i := range got {
@@ -80,5 +81,8 @@ func TestAgentStopsAtOnceOnLLMConfigError(t *testing.T) {
 	}
 	if !strings.Contains(finished.Content, "test: no provider configured") {
 		t.Fatalf("finished event should carry the configuration error, got %q", finished.Content)
+	}
+	if strings.Contains(finished.Content, "LLM request failed") {
+		t.Fatalf("finished event should carry the resolver's message without the client wrapper, got %q", finished.Content)
 	}
 }

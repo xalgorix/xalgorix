@@ -2114,7 +2114,9 @@ func (a *Agent) Run(targets []string, instruction string) {
 			// backoff (~37 minutes) on an error that cannot clear.
 			var cfgErr *llm.ConfigError
 			if errors.As(err, &cfgErr) {
-				errStr := err.Error()
+				// The resolver's own message, without the client's
+				// "LLM request failed:" wrapper.
+				errStr := cfgErr.Error()
 				a.emit(Event{Type: "error", Content: fmt.Sprintf("⛔ Agent stopped: LLM configuration error: %s", errStr), TotalTokens: tokenCount()})
 				a.emit(Event{Type: "finished", Content: fmt.Sprintf("Agent stopped: LLM configuration error: %s", errStr), TotalTokens: tokenCount(), Aborted: true, AbortReason: "llm_config_error"})
 				return
