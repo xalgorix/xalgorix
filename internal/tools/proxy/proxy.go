@@ -3,16 +3,20 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/proxy"
@@ -60,10 +64,10 @@ func Register(r *tools.Registry) {
 
 	r.Register(&tools.Tool{
 		Name:        "list_requests",
-		Description: "List HTTP requests captured by a running Caido proxy (for example, a browser first launched with proxy=caido). Requires CAIDO_API_TOKEN. send_request traffic appears here only when the outbound proxy is the Caido listener.",
+		Description: "List HTTP requests captured by a running Caido proxy (for example, a browser first launched with proxy=caido), newest first. Requires CAIDO_API_TOKEN. send_request traffic appears here only when the outbound proxy is the Caido listener.",
 		Parameters: []tools.Parameter{
-			{Name: "count", Description: "Number of requests to list (default: 20)", Required: false},
-			{Name: "filter", Description: "Filter by URL substring", Required: false},
+			{Name: "count", Description: "Number of requests to list (default: 20, max: 100)", Required: false},
+			{Name: "filter", Description: fmt.Sprintf("Case-insensitive URL substring; searches the newest %d captured requests", caidoFilterScanLimit), Required: false},
 		},
 		Execute: listRequests,
 	})
@@ -257,6 +261,77 @@ func sendRequestGuarded(guard tools.RequestGuard, dialGuard tools.DialGuard, arg
 	}, nil
 }
 
+// caidoRequestsQuery lists captured requests, newest first. Caido's Request
+// type has no url field: the URL is rebuilt from isTls, host, port, path and
+// query (see caidoRequest.url). The query was checked against Caido's
+// published GraphQL schema, versions 0.1.0 to 0.60.0.
+const caidoRequestsQuery = `query ListRequests($first: Int!, $after: String) {
+  requests(first: $first, after: $after, order: {by: CREATED_AT, ordering: DESC}) {
+    edges { node { id method host port path query isTls response { statusCode } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`
+
+const (
+	// caidoPageSize is the page size used while filtering.
+	caidoPageSize = 100
+	// caidoFilterScanLimit bounds how many of the newest captured requests a
+	// filtered listing reads.
+	caidoFilterScanLimit = 1000
+	// caidoListTimeout bounds one list_requests call across all its pages.
+	caidoListTimeout = 30 * time.Second
+)
+
+type caidoRequest struct {
+	ID       string          `json:"id"`
+	Method   string          `json:"method"`
+	Host     string          `json:"host"`
+	Port     json.RawMessage `json:"port"`
+	Path     string          `json:"path"`
+	Query    string          `json:"query"`
+	IsTLS    bool            `json:"isTls"`
+	Response *struct {
+		StatusCode int `json:"statusCode"`
+	} `json:"response"`
+}
+
+// url rebuilds the request URL, leaving out the scheme's default port.
+func (r caidoRequest) url() string {
+	scheme, defaultPort := "http", "80"
+	if r.IsTLS {
+		scheme, defaultPort = "https", "443"
+	}
+	host := r.Host
+	if ip, _, _ := strings.Cut(host, "%"); strings.Contains(host, ":") && net.ParseIP(ip) != nil {
+		host = "[" + host + "]"
+	}
+	if port := strings.Trim(string(r.Port), `"`); port != "" && port != "null" && port != defaultPort {
+		host += ":" + port
+	}
+	u := scheme + "://" + host + r.Path
+	if q := strings.TrimPrefix(r.Query, "?"); q != "" {
+		u += "?" + q
+	}
+	return u
+}
+
+type caidoRequestsPage struct {
+	Data *struct {
+		Requests struct {
+			Edges []struct {
+				Node caidoRequest `json:"node"`
+			} `json:"edges"`
+			PageInfo struct {
+				HasNextPage bool   `json:"hasNextPage"`
+				EndCursor   string `json:"endCursor"`
+			} `json:"pageInfo"`
+		} `json:"requests"`
+	} `json:"data"`
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
 func listRequests(args map[string]string) (tools.Result, error) {
 	cfg := config.Get()
 	if cfg.CaidoAPIToken == "" {
@@ -264,35 +339,152 @@ func listRequests(args map[string]string) (tools.Result, error) {
 	}
 
 	count := clampRequestCount(args["count"])
-
-	query := `query { requests(first: ` + strconv.Itoa(count) + `) { edges { node { id method url response { statusCode } } } } }`
-
-	gqlReq := map[string]any{"query": query}
-	body, err := json.Marshal(gqlReq)
-	if err != nil {
-		return tools.Result{Error: fmt.Sprintf("Failed to marshal GraphQL query: %v", err)}, nil
+	shownFilter := strings.TrimSpace(args["filter"])
+	filter := strings.ToLower(shownFilter)
+	pageSize, maxPages := count, 1
+	if filter != "" {
+		pageSize, maxPages = caidoPageSize, caidoFilterScanLimit/caidoPageSize
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), caidoListTimeout)
+	defer cancel()
 	gqlURL := fmt.Sprintf("http://127.0.0.1:%d/graphql", caidoPort())
-	req, err := http.NewRequest(http.MethodPost, gqlURL, bytes.NewReader(body))
+	client := &http.Client{Timeout: 10 * time.Second}
+	var matches []caidoRequest
+	var notes []string
+	scanned := 0
+	after := ""
+	for page := 0; page < maxPages && len(matches) < count; page++ {
+		res, warning, failure := fetchCaidoRequests(ctx, client, gqlURL, cfg.CaidoAPIToken, pageSize, after)
+		if failure != nil {
+			if page == 0 {
+				return *failure, nil
+			}
+			notes = append(notes, "Stopped early: "+failure.Error+failure.Output)
+			break
+		}
+		if warning != "" && !slices.Contains(notes, warning) {
+			notes = append(notes, warning)
+		}
+		reqs := res.Data.Requests
+		for _, edge := range reqs.Edges {
+			scanned++
+			if filter == "" || strings.Contains(strings.ToLower(edge.Node.url()), filter) {
+				matches = append(matches, edge.Node)
+				if len(matches) == count {
+					break
+				}
+			}
+		}
+		next := reqs.PageInfo.EndCursor
+		if len(reqs.Edges) == 0 || !reqs.PageInfo.HasNextPage || next == "" || next == after {
+			break
+		}
+		after = next
+	}
+
+	var b strings.Builder
+	switch {
+	case filter == "":
+		fmt.Fprintf(&b, "%d captured request(s), newest first:\n", len(matches))
+	case len(matches) == 0:
+		fmt.Fprintf(&b, "No captured request URL contains %q (searched the newest %d).\n", shownFilter, scanned)
+	default:
+		fmt.Fprintf(&b, "%d captured request(s) whose URL contains %q, newest first (searched the newest %d):\n", len(matches), shownFilter, scanned)
+	}
+	for _, r := range matches {
+		status := "no response"
+		if r.Response != nil {
+			status = strconv.Itoa(r.Response.StatusCode)
+		}
+		fmt.Fprintf(&b, "[%s] %s %s -> %s\n", printable(r.ID), printable(r.Method), printable(r.url()), status)
+	}
+	for _, n := range notes {
+		b.WriteString(n + "\n")
+	}
+	return tools.Result{
+		Output:   b.String(),
+		Metadata: map[string]any{"count": len(matches), "scanned": scanned},
+	}, nil
+}
+
+// fetchCaidoRequests reads one page of captured requests. It returns either
+// the page, with any GraphQL errors that came with it as warning, or the
+// result to hand the agent instead.
+func fetchCaidoRequests(ctx context.Context, client *http.Client, gqlURL, token string, first int, after string) (*caidoRequestsPage, string, *tools.Result) {
+	vars := map[string]any{"first": first}
+	if after != "" {
+		vars["after"] = after
+	}
+	body, err := json.Marshal(map[string]any{"query": caidoRequestsQuery, "variables": vars})
 	if err != nil {
-		return tools.Result{Error: fmt.Sprintf("Failed to create GraphQL request: %v", err)}, nil
+		return nil, "", &tools.Result{Error: fmt.Sprintf("Failed to marshal GraphQL query: %v", err)}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gqlURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, "", &tools.Result{Error: fmt.Sprintf("Failed to create GraphQL request: %v", err)}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.CaidoAPIToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 
-	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return tools.Result{Output: fmt.Sprintf("Failed to query Caido GraphQL API at %s: %v\nMake sure Caido is running and accessible.", gqlURL, err)}, nil
+		return nil, "", &tools.Result{Output: fmt.Sprintf("Failed to query Caido GraphQL API at %s: %v\nMake sure Caido is running and accessible.", gqlURL, err)}
 	}
 	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return tools.Result{Error: fmt.Sprintf("Failed to read Caido response: %v", err)}, nil
+		return nil, "", &tools.Result{Error: fmt.Sprintf("Failed to read Caido response: %v", err)}
 	}
-	return tools.Result{Output: string(respBody)}, nil
+
+	var page caidoRequestsPage
+	if err := json.Unmarshal(respBody, &page); err != nil {
+		return nil, "", &tools.Result{Output: fmt.Sprintf("Caido GraphQL API at %s returned HTTP %d with an unexpected body: %s", gqlURL, resp.StatusCode, truncateForAgent(respBody))}
+	}
+	var gqlErrors string
+	if len(page.Errors) > 0 {
+		msgs := make([]string, 0, len(page.Errors))
+		for _, e := range page.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		gqlErrors = fmt.Sprintf("Caido GraphQL API error (HTTP %d): %s", resp.StatusCode, printable(strings.Join(msgs, "; ")))
+	}
+	if page.Data == nil {
+		if gqlErrors == "" {
+			gqlErrors = fmt.Sprintf("Caido GraphQL API at %s returned HTTP %d without data: %s", gqlURL, resp.StatusCode, truncateForAgent(respBody))
+		}
+		return nil, "", &tools.Result{Output: gqlErrors}
+	}
+	return &page, gqlErrors, nil
+}
+
+func truncateForAgent(b []byte) string {
+	const limit = 500
+	if len(b) > limit {
+		return printable(strings.ToValidUTF8(string(b[:limit]), "")) + "..."
+	}
+	return printable(string(b))
+}
+
+// printable escapes control and line-separator characters in text taken
+// from captured traffic, so a crafted path cannot add lines to the listing.
+func printable(s string) string {
+	special := func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) }
+	if strings.IndexFunc(s, special) < 0 {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case special(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // caidoPort returns the configured or auto-detected Caido port.
