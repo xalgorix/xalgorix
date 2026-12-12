@@ -365,22 +365,24 @@ func rerunRequestFromInstance(inst *ScanInstance, machineCaller bool) ScanReques
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
 	return ScanRequest{
-		Targets:             strings.Split(inst.Targets, ", "),
-		Instruction:         inst.Instruction,
-		ScanMode:            inst.ScanMode,
-		SeverityFilter:      inst.SeverityFilter,
-		DiscordWebhook:      inst.DiscordWebhook,
-		Name:                inst.Name,
-		Phases:              inst.Phases,
-		ReconMode:           inst.ReconMode,
-		ScanIntensity:       inst.ScanIntensity,
-		CompanyName:         inst.CompanyName,
-		LogoPath:            inst.LogoPath,
-		TargetAuth:          inst.TargetAuth,
-		TargetAuthSecondary: inst.TargetAuthSecondary,
-		SourceRepo:          inst.SourceRepo,
-		ScanContext:         inst.ScanContext,
-		MachineOrigin:       inst.machineOrigin || machineCaller,
+		Targets:              strings.Split(inst.Targets, ", "),
+		Instruction:          inst.Instruction,
+		ScanMode:             inst.ScanMode,
+		SeverityFilter:       inst.SeverityFilter,
+		DiscordWebhook:       inst.DiscordWebhook,
+		Name:                 inst.Name,
+		Phases:               inst.Phases,
+		ReconMode:            inst.ReconMode,
+		ScanIntensity:        inst.ScanIntensity,
+		CompanyName:          inst.CompanyName,
+		LogoPath:             inst.LogoPath,
+		TargetAuth:           inst.TargetAuth,
+		TargetAuthSecondary:  inst.TargetAuthSecondary,
+		TargetLogin:          inst.TargetLogin,
+		TargetLoginSecondary: inst.TargetLoginSecondary,
+		SourceRepo:           inst.SourceRepo,
+		ScanContext:          inst.ScanContext,
+		MachineOrigin:        inst.machineOrigin || machineCaller,
 	}
 }
 
@@ -432,6 +434,15 @@ type ScanRequest struct {
 	// surfaced to the agent to prove horizontal access-control flaws (IDOR/BOLA).
 	// Not auto-applied. Empty = single-account testing.
 	TargetAuthSecondary string `json:"target_auth_b"`
+	// TargetLogin, when set, makes the engine LOG IN to the target with these
+	// credentials at scan start (driving the embedded browser), capture the
+	// resulting session cookie, and fold it into the role-A session auth — so
+	// an operator who has a username/password but no copied cookie or HAR can
+	// still exercise the post-login surface. nil = no credential login.
+	TargetLogin *LoginConfig `json:"target_login,omitempty"`
+	// TargetLoginSecondary is the same for the SECOND account (role B), for
+	// IDOR/BOLA testing with two credentialed identities. nil = none.
+	TargetLoginSecondary *LoginConfig `json:"target_login_b,omitempty"`
 	// SourceRepo enables whitebox/source-assisted scanning. It is either a
 	// git clone URL or a local path; the agent clones/opens it at scan
 	// start and exposes it via the code_search tool. Empty = blackbox.
@@ -497,6 +508,45 @@ type ScanRequest struct {
 	// per-scan loopback allowlist the scope guard honors for provision scans.
 	codeScanMode       agent.CodeScanMode `json:"-"`
 	allowLoopbackPorts []int              `json:"-"`
+}
+
+// LoginConfig is an operator-supplied credential login for the target. The
+// engine drives the embedded browser to LoginURL, fills Username/Password, and
+// captures the session cookie as the role's auth. The optional selectors
+// override the conventional username/password/submit heuristics for pages they
+// miss. Like TargetAuth, it is held in memory only and never written to the
+// scan directory (the ScanInstance copy is json:"-"), so the password is not
+// persisted at rest.
+type LoginConfig struct {
+	LoginURL         string `json:"login_url"`
+	Username         string `json:"username"`
+	Password         string `json:"password"`
+	UsernameSelector string `json:"username_selector,omitempty"`
+	PasswordSelector string `json:"password_selector,omitempty"`
+	SubmitSelector   string `json:"submit_selector,omitempty"`
+}
+
+// usable reports whether the config has the minimum to attempt a login.
+func (c *LoginConfig) usable() bool {
+	return c != nil &&
+		strings.TrimSpace(c.LoginURL) != "" &&
+		c.Username != "" && c.Password != ""
+}
+
+// toAgentLogin converts the wire config to the agent's LoginSpec, or nil when
+// not usable.
+func (c *LoginConfig) toAgentLogin() *agent.LoginSpec {
+	if !c.usable() {
+		return nil
+	}
+	return &agent.LoginSpec{
+		LoginURL:         strings.TrimSpace(c.LoginURL),
+		Username:         c.Username,
+		Password:         c.Password,
+		UsernameSelector: strings.TrimSpace(c.UsernameSelector),
+		PasswordSelector: strings.TrimSpace(c.PasswordSelector),
+		SubmitSelector:   strings.TrimSpace(c.SubmitSelector),
+	}
 }
 
 // WSEvent is a WebSocket message sent to clients.
@@ -741,8 +791,13 @@ type ScanInstance struct {
 	// re-enters auth), which is the safe default for secrets.
 	TargetAuth          string `json:"-"`
 	TargetAuthSecondary string `json:"-"`
-	SourceRepo          string `json:"-"`
-	ScanContext         string `json:"-"`
+	// Credential logins (held in memory only, like TargetAuth — never persisted
+	// to the scan directory, so the password is not written at rest). Carried
+	// for in-process rerun; a rerun after a process restart re-supplies them.
+	TargetLogin          *LoginConfig `json:"-"`
+	TargetLoginSecondary *LoginConfig `json:"-"`
+	SourceRepo           string       `json:"-"`
+	ScanContext          string       `json:"-"`
 	// machineOrigin carries ScanRequest.MachineOrigin to saved-scan starts and
 	// paused resumes that rebuild the request from the instance.
 	machineOrigin bool
@@ -1914,11 +1969,13 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			DiscordWebhook: req.DiscordWebhook,
 			// Retained in-memory so "Save for later" → start keeps the
 			// operator's authenticated-scanning + whitebox + context config.
-			TargetAuth:          req.TargetAuth,
-			TargetAuthSecondary: req.TargetAuthSecondary,
-			SourceRepo:          req.SourceRepo,
-			ScanContext:         req.ScanContext,
-			machineOrigin:       req.MachineOrigin,
+			TargetAuth:           req.TargetAuth,
+			TargetAuthSecondary:  req.TargetAuthSecondary,
+			TargetLogin:          req.TargetLogin,
+			TargetLoginSecondary: req.TargetLoginSecondary,
+			SourceRepo:           req.SourceRepo,
+			ScanContext:          req.ScanContext,
+			machineOrigin:        req.MachineOrigin,
 		}
 		chatCfg := scanCfg
 		inst.chatCfg = &chatCfg
@@ -3156,6 +3213,8 @@ type scanSession struct {
 	scanIntensity       string               // active or passive testing/scanning
 	targetAuth          string               // per-scan authenticated-scanning material (see ScanRequest.TargetAuth)
 	targetAuthB         string               // per-scan second account for IDOR/BOLA (see ScanRequest.TargetAuthSecondary)
+	targetLogin         *LoginConfig         // per-scan credential login for role A (see ScanRequest.TargetLogin)
+	targetLoginB        *LoginConfig         // per-scan credential login for role B (see ScanRequest.TargetLoginSecondary)
 	sourceRepo          string               // per-scan whitebox source repo/path (see ScanRequest.SourceRepo)
 	scanContext         string               // per-scan attack-surface context path (see ScanRequest.ScanContext)
 	machineOrigin       bool                 // started by a machine API token (see ScanRequest.MachineOrigin); persisted on the record

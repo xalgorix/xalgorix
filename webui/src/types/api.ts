@@ -253,6 +253,19 @@ export interface AuthStatus {
   authenticated: boolean;
 }
 
+// LoginConfig is an operator-supplied credential login for the target. The
+// engine drives its embedded browser to login_url, fills username/password, and
+// captures the resulting session cookie as the role's auth. The optional
+// selectors override the conventional field heuristics for pages they miss.
+export interface LoginConfig {
+  login_url: string;
+  username: string;
+  password: string;
+  username_selector?: string;
+  password_selector?: string;
+  submit_selector?: string;
+}
+
 export interface ScanRequest {
   targets: string[];
   instruction?: string;
@@ -279,6 +292,13 @@ export interface ScanRequest {
   // A SECOND account's auth (same format), surfaced to the agent to prove
   // horizontal access-control flaws (IDOR/BOLA). Not auto-applied.
   target_auth_b?: string;
+  // Credential login for the PRIMARY identity (role A): the engine logs in to
+  // the target with these credentials at scan start, captures the session
+  // cookie, and uses it as target_auth. For operators who have a
+  // username/password but no copied cookie or HAR.
+  target_login?: LoginConfig;
+  // Credential login for the SECOND account (role B), for IDOR/BOLA.
+  target_login_b?: LoginConfig;
   // Optional "<provider>:<profileId>" key naming the AuthProfile to
   // use for this scan. When unset the legacy / catalog-default path
   // applies. Mirrors the Go ScanRequest.ProviderProfile field on

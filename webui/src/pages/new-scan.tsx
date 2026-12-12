@@ -31,6 +31,18 @@ import { PHASES } from "@/components/phase-progress";
 import { api } from "@/api/client";
 import { useAuthProfiles, useLLMSettings, useProviders, useStartScan } from "@/api/queries";
 import { cn } from "@/lib/utils";
+import type { LoginConfig } from "@/types/api";
+
+// loginConfig builds a credential-login payload from the form fields, or
+// undefined when the login URL / username / password are not all supplied.
+function loginConfig(
+  url: string,
+  user: string,
+  pass: string,
+): LoginConfig | undefined {
+  if (!url.trim() || !user || !pass) return undefined;
+  return { login_url: url.trim(), username: user, password: pass };
+}
 
 const SCAN_MODES = [
   {
@@ -99,6 +111,13 @@ export default function NewScanPage() {
   const [contextUploading, setContextUploading] = useState(false);
   const [targetAuth, setTargetAuth] = useState("");
   const [targetAuthB, setTargetAuthB] = useState("");
+  // Credential login (optional) — the engine logs in and harvests the cookie.
+  const [loginUrlA, setLoginUrlA] = useState("");
+  const [loginUserA, setLoginUserA] = useState("");
+  const [loginPassA, setLoginPassA] = useState("");
+  const [loginUrlB, setLoginUrlB] = useState("");
+  const [loginUserB, setLoginUserB] = useState("");
+  const [loginPassB, setLoginPassB] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const targets = useMemo(
@@ -222,6 +241,8 @@ export default function NewScanPage() {
         scan_context: contextPath || undefined,
         target_auth: targetAuth.trim() || undefined,
         target_auth_b: targetAuthB.trim() || undefined,
+        target_login: loginConfig(loginUrlA, loginUserA, loginPassA),
+        target_login_b: loginConfig(loginUrlB, loginUserB, loginPassB),
         save_only: saveOnly || undefined,
       });
       const id =
@@ -412,6 +433,109 @@ export default function NewScanPage() {
                 reaching account A&apos;s objects with account B&apos;s session confirms BOLA/IDOR
                 with concrete evidence.
               </p>
+            </div>
+
+            <Separator />
+
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label className="text-sm font-medium">
+                  {t("newScan.subsection.credentialLogin")}
+                </Label>
+                <p className="text-[11px] text-muted-foreground text-pretty">
+                  {t("newScan.hint.credentialLogin")}
+                </p>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2 rounded-md border border-border p-3">
+                  <p className="text-[11px] font-medium text-foreground">
+                    {t("newScan.label.credsAccountA")}
+                  </p>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginUrlA" className="text-[11px]">
+                      {t("newScan.label.loginUrl")}
+                    </Label>
+                    <Input
+                      id="loginUrlA"
+                      type="url"
+                      placeholder="https://app.example.com/login"
+                      value={loginUrlA}
+                      onChange={(e) => setLoginUrlA(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginUserA" className="text-[11px]">
+                      {t("newScan.label.loginUsername")}
+                    </Label>
+                    <Input
+                      id="loginUserA"
+                      autoComplete="off"
+                      value={loginUserA}
+                      onChange={(e) => setLoginUserA(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginPassA" className="text-[11px]">
+                      {t("newScan.label.loginPassword")}
+                    </Label>
+                    <Input
+                      id="loginPassA"
+                      type="password"
+                      autoComplete="new-password"
+                      value={loginPassA}
+                      onChange={(e) => setLoginPassA(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-md border border-border p-3">
+                  <p className="text-[11px] font-medium text-foreground">
+                    {t("newScan.label.credsAccountB")}
+                  </p>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginUrlB" className="text-[11px]">
+                      {t("newScan.label.loginUrl")}
+                    </Label>
+                    <Input
+                      id="loginUrlB"
+                      type="url"
+                      placeholder="https://app.example.com/login"
+                      value={loginUrlB}
+                      onChange={(e) => setLoginUrlB(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginUserB" className="text-[11px]">
+                      {t("newScan.label.loginUsername")}
+                    </Label>
+                    <Input
+                      id="loginUserB"
+                      autoComplete="off"
+                      value={loginUserB}
+                      onChange={(e) => setLoginUserB(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="loginPassB" className="text-[11px]">
+                      {t("newScan.label.loginPassword")}
+                    </Label>
+                    <Input
+                      id="loginPassB"
+                      type="password"
+                      autoComplete="new-password"
+                      value={loginPassB}
+                      onChange={(e) => setLoginPassB(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </CardContent>
         </Card>

@@ -256,8 +256,14 @@ type Agent struct {
 	// be overridden PER SCAN via SetTargetAuth/SetSourceRepo before Run() so a
 	// multi-tenant host never shares one target's credentials/source with
 	// another target's scan.
-	targetAuth   string
-	targetAuthB  string // optional SECOND account, for horizontal IDOR/BOLA proof
+	targetAuth  string
+	targetAuthB string // optional SECOND account, for horizontal IDOR/BOLA proof
+	// Optional credential logins. When set, the agent logs in with the browser
+	// at scan start and folds the harvested session cookie into targetAuth /
+	// targetAuthB, so the operator can supply a username/password instead of a
+	// pre-captured cookie. See performCredentialLogins / prepareScanEnvironment.
+	loginA       *LoginSpec
+	loginB       *LoginSpec
 	sourceRepo   string
 	scanContext  string       // path to OpenAPI/HAR/Postman artifact(s) seeding the attack surface
 	codeScanMode CodeScanMode // code-first scan mode (source review / provision), see SetCodeScanMode
@@ -3007,6 +3013,118 @@ func (a *Agent) SetTargetAuth(s string) { a.targetAuth = strings.TrimSpace(s) }
 // horizontal IDOR/BOLA proof). Call before Run(). Empty string clears it.
 func (a *Agent) SetTargetAuthSecondary(s string) { a.targetAuthB = strings.TrimSpace(s) }
 
+// LoginSpec is an operator-supplied credential login for the target: at scan
+// start the agent drives the browser to LoginURL, fills Username/Password, and
+// captures the resulting session cookie as the role's auth. The optional
+// selectors override the conventional field heuristics for pages they miss.
+type LoginSpec struct {
+	LoginURL         string
+	Username         string
+	Password         string
+	UsernameSelector string
+	PasswordSelector string
+	SubmitSelector   string
+}
+
+// usable reports whether the spec has the minimum needed to attempt a login.
+func (l *LoginSpec) usable() bool {
+	return l != nil &&
+		strings.TrimSpace(l.LoginURL) != "" &&
+		l.Username != "" && l.Password != ""
+}
+
+// SetTargetLogin sets a per-scan credential login for the PRIMARY identity
+// (role A). Call before Run(). nil / unusable clears it.
+func (a *Agent) SetTargetLogin(l *LoginSpec) {
+	if !l.usable() {
+		a.loginA = nil
+		return
+	}
+	a.loginA = l
+}
+
+// SetTargetLoginSecondary sets a per-scan credential login for the SECOND
+// account (role B), used for IDOR/BOLA. Call before Run(). nil / unusable
+// clears it.
+func (a *Agent) SetTargetLoginSecondary(l *LoginSpec) {
+	if !l.usable() {
+		a.loginB = nil
+		return
+	}
+	a.loginB = l
+}
+
+// performCredentialLogins runs any operator-supplied credential logins at scan
+// start, folding each harvested session cookie into the role's auth spec. Role
+// B logs in first (cleared cookie jar), then role A, so the shared browser
+// profile is left holding role A's session — the default identity the agent's
+// own browser checks should carry. A login that fails (page unreachable, fields
+// not found, no cookie set) is reported and the scan continues unauthenticated
+// for that role rather than aborting.
+func (a *Agent) performCredentialLogins() {
+	if a.scanCtx == nil {
+		return
+	}
+	if a.loginB.usable() {
+		a.credentialLogin("second account (role B)", a.loginB, true, &a.targetAuthB)
+	}
+	if a.loginA.usable() {
+		// Clear role B's session from the shared profile first if it logged in.
+		a.credentialLogin("primary session (role A)", a.loginA, a.loginB.usable(), &a.targetAuth)
+	}
+}
+
+// credentialLogin performs one login and merges the captured cookie into *dst.
+func (a *Agent) credentialLogin(label string, spec *LoginSpec, clearFirst bool, dst *string) {
+	// Register the password for redaction BEFORE any emit/log, mirroring the
+	// whitebox-source token handling in prepareScanEnvironment.
+	a.secretValues = append(a.secretValues, spec.Password)
+	cookie, err := browser.LoginAndCaptureCookies(a.scanCtx.ID, a.checkDialAddr, browser.LoginInput{
+		LoginURL:          spec.LoginURL,
+		Username:          spec.Username,
+		Password:          spec.Password,
+		UsernameSelector:  spec.UsernameSelector,
+		PasswordSelector:  spec.PasswordSelector,
+		SubmitSelector:    spec.SubmitSelector,
+		ClearCookiesFirst: clearFirst,
+	})
+	if err != nil || cookie == "" {
+		reason := "no session cookie was set"
+		if err != nil {
+			reason = a.redactSecrets(err.Error())
+		}
+		a.emit(Event{Type: "error", Content: fmt.Sprintf("🔑 Credential login for %s failed (%s) — continuing without it.", label, reason)})
+		log.Printf("[agent] credential login %s failed: %s", label, reason)
+		return
+	}
+	// Redact the captured cookie values from telemetry, then merge so the fresh
+	// login wins over any same-named pasted cookie.
+	for _, v := range httpclient.ParseAuthHeaders(cookie) {
+		if len(strings.TrimSpace(v)) >= 4 {
+			a.secretValues = append(a.secretValues, v)
+		}
+	}
+	*dst = mergeAuthSpecs(cookie, *dst)
+	a.emit(Event{Type: "message", Content: fmt.Sprintf("🔑 Logged in for %s as %s — captured session cookie.", label, spec.Username)})
+	log.Printf("[agent] credential login %s succeeded (user=%s)", label, spec.Username)
+}
+
+// mergeAuthSpecs joins two "Header: value" auth specs with a newline. The FIRST
+// wins on a duplicate header name (ParseAuthHeaders keeps the first
+// occurrence), so callers pass the authoritative spec first.
+func mergeAuthSpecs(primary, secondary string) string {
+	primary = strings.TrimSpace(primary)
+	secondary = strings.TrimSpace(secondary)
+	switch {
+	case primary == "":
+		return secondary
+	case secondary == "":
+		return primary
+	default:
+		return primary + "\n" + secondary
+	}
+}
+
 // CodeScanMode selects a code-first scanning strategy where the primary
 // subject is the target's source (a repo/path), not a live URL.
 type CodeScanMode int
@@ -3123,6 +3241,10 @@ func (a *Agent) prepareScanEnvironment() {
 	if a.scanCtx == nil {
 		return
 	}
+	// Credential logins (optional) run FIRST: they drive the browser to log in
+	// and fold the harvested session cookie into targetAuth / targetAuthB, so
+	// the blocks below treat a credential login exactly like a pasted cookie.
+	a.performCredentialLogins()
 	// Authenticated session → applied to http_request for this scan context.
 	if headers := httpclient.ParseAuthHeaders(a.targetAuth); len(headers) > 0 {
 		httpclient.SetSessionAuth(a.scanCtx.ID, headers)

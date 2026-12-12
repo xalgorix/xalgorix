@@ -1293,6 +1293,12 @@ func applySessionScanInputs(agnt *agent.Agent, sess *scanSession) {
 	if sess.targetAuthB != "" {
 		agnt.SetTargetAuthSecondary(sess.targetAuthB)
 	}
+	if sess.targetLogin.usable() {
+		agnt.SetTargetLogin(sess.targetLogin.toAgentLogin())
+	}
+	if sess.targetLoginB.usable() {
+		agnt.SetTargetLoginSecondary(sess.targetLoginB.toAgentLogin())
+	}
 	if sess.sourceRepo != "" {
 		agnt.SetSourceRepo(sess.sourceRepo)
 	}
