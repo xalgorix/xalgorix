@@ -38,16 +38,21 @@ var requestFields = map[string]bool{
 	"raw": true, "response": true, "sni": true, "source": true, "stream": true,
 }
 
-var gqlName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+var (
+	gqlName       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+	nodeSelection = regexp.MustCompile(`\bnodes?\s*\{`)
+)
 
 // unknownNodeField returns the first field selected directly on the request
-// node that Caido's Request type does not have.
+// node (node or nodes) that Caido's Request type does not have, or
+// "(no node selection)" when the query selects no request node at all.
+// Fields of nested selections such as response { ... } are not checked.
 func unknownNodeField(query string) string {
-	i := strings.Index(query, "node {")
-	if i < 0 {
-		return ""
+	loc := nodeSelection.FindStringIndex(query)
+	if loc == nil {
+		return "(no node selection)"
 	}
-	s := query[i+len("node {"):]
+	s := query[loc[1]:]
 	depth := 0
 	for j := 0; j < len(s); {
 		switch s[j] {
@@ -278,8 +283,13 @@ func TestListRequestsReportsGraphQLErrors(t *testing.T) {
 // sure it does: main's old query selected url, which Caido does not have.
 func TestFakeCaidoChecksRequestFields(t *testing.T) {
 	old := `query { requests(first: 20) { edges { node { id method url response { statusCode } } } } }`
-	if got := unknownNodeField(old); got != "url" {
-		t.Fatalf("unknownNodeField(old query) = %q, want url", got)
+	for _, q := range []string{old, strings.ReplaceAll(old, "node {", "node{"), strings.ReplaceAll(old, "edges { node {", "nodes {")} {
+		if got := unknownNodeField(q); got != "url" {
+			t.Fatalf("unknownNodeField(%q) = %q, want url", q, got)
+		}
+	}
+	if got := unknownNodeField(`query { requests(first: 1) { pageInfo { hasNextPage } } }`); got != "(no node selection)" {
+		t.Fatalf("a query without a node selection passed the field check: %q", got)
 	}
 	if got := unknownNodeField(caidoRequestsQuery); got != "" {
 		t.Fatalf("caidoRequestsQuery selects %q, which Caido's Request type does not have", got)
