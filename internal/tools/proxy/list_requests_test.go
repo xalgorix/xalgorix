@@ -10,15 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
 )
 
 // fakeCaido serves the part of Caido's GraphQL API that list_requests uses.
-// Like Caido, it rejects fields that are not on the Request type (there is
-// no url field), returns requests oldest first unless the query orders them
-// descending, and pages with opaque cursors.
+// Like Caido, it rejects node fields that are not on the Request type (there
+// is no url field), returns requests oldest first unless the query orders
+// them descending, and pages with opaque cursors.
 type fakeCaido struct {
 	total int
 	node  func(id int) map[string]any
@@ -28,7 +29,51 @@ type fakeCaido struct {
 	afters []string
 }
 
-var unknownRequestField = regexp.MustCompile(`\burl\b`)
+// requestFields are the fields of Caido's Request type, the same in its
+// published GraphQL schema from 0.1.0 to 0.60.0. There is no url field.
+var requestFields = map[string]bool{
+	"alteration": true, "browser": true, "createdAt": true, "edited": true, "edits": true,
+	"fileExtension": true, "host": true, "id": true, "isTls": true, "length": true,
+	"metadata": true, "method": true, "path": true, "port": true, "query": true,
+	"raw": true, "response": true, "sni": true, "source": true, "stream": true,
+}
+
+var gqlName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+
+// unknownNodeField returns the first field selected directly on the request
+// node that Caido's Request type does not have.
+func unknownNodeField(query string) string {
+	i := strings.Index(query, "node {")
+	if i < 0 {
+		return ""
+	}
+	s := query[i+len("node {"):]
+	depth := 0
+	for j := 0; j < len(s); {
+		switch s[j] {
+		case '{':
+			depth++
+			j++
+		case '}':
+			if depth == 0 {
+				return ""
+			}
+			depth--
+			j++
+		default:
+			name := gqlName.FindString(s[j:])
+			if name == "" {
+				j++
+				continue
+			}
+			if depth == 0 && !requestFields[name] {
+				return name
+			}
+			j += len(name)
+		}
+	}
+	return ""
+}
 
 func (f *fakeCaido) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -45,8 +90,10 @@ func (f *fakeCaido) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if unknownRequestField.MatchString(in.Query) {
-		_, _ = w.Write([]byte(`{"errors":[{"message":"Unknown field \"url\" on type \"Request\""}]}`))
+	if field := unknownNodeField(in.Query); field != "" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]any{
+			{"message": fmt.Sprintf("Cannot query field %q on type \"Request\".", field)},
+		}})
 		return
 	}
 	first, ok := in.Variables["first"].(float64)
@@ -227,6 +274,93 @@ func TestListRequestsReportsGraphQLErrors(t *testing.T) {
 	}
 }
 
+// The fake's field check is what catches a query Caido would reject, so make
+// sure it does: main's old query selected url, which Caido does not have.
+func TestFakeCaidoChecksRequestFields(t *testing.T) {
+	old := `query { requests(first: 20) { edges { node { id method url response { statusCode } } } } }`
+	if got := unknownNodeField(old); got != "url" {
+		t.Fatalf("unknownNodeField(old query) = %q, want url", got)
+	}
+	if got := unknownNodeField(caidoRequestsQuery); got != "" {
+		t.Fatalf("caidoRequestsQuery selects %q, which Caido's Request type does not have", got)
+	}
+}
+
+func TestListRequestsStopsOnPagesThatDoNotAdvance(t *testing.T) {
+	const node = `{"node":{"id":"{n}","method":"GET","host":"example.test","port":443,"path":"/x","query":"","isTls":true,"response":null}}`
+	cases := []struct {
+		name, page string
+		calls      int32
+	}{
+		{"empty page", `{"data":{"requests":{"edges":[],"pageInfo":{"hasNextPage":true,"endCursor":"c{n}"}}}}`, 1},
+		{"repeated cursor", `{"data":{"requests":{"edges":[` + node + `],"pageInfo":{"hasNextPage":true,"endCursor":"same"}}}}`, 2},
+		{"fresh cursor every page", `{"data":{"requests":{"edges":[` + node + `],"pageInfo":{"hasNextPage":true,"endCursor":"c{n}"}}}}`, caidoFilterScanLimit / caidoPageSize},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls atomic.Int32
+			useFakeCaido(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := calls.Add(1)
+				_, _ = w.Write([]byte(strings.ReplaceAll(c.page, "{n}", strconv.Itoa(int(n)))))
+			}))
+			res, err := listRequests(map[string]string{"filter": "admin"})
+			if err != nil {
+				t.Fatalf("listRequests: %v", err)
+			}
+			if got := calls.Load(); got != c.calls {
+				t.Fatalf("made %d GraphQL calls, want %d", got, c.calls)
+			}
+			if !strings.Contains(res.Output, `No captured request URL contains "admin"`) {
+				t.Fatalf("unexpected output:\n%s", res.Output)
+			}
+		})
+	}
+}
+
+func TestListRequestsKeepsPartialDataWithErrors(t *testing.T) {
+	useFakeCaido(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"requests":{"edges":[{"node":{"id":"7","method":"GET","host":"example.test","port":443,` +
+			`"path":"/ok","query":"","isTls":true,"response":null}}],"pageInfo":{"hasNextPage":false,"endCursor":"c7"}}},` +
+			`"errors":[{"message":"response resolver failed"}]}`))
+	}))
+	res, err := listRequests(nil)
+	if err != nil {
+		t.Fatalf("listRequests: %v", err)
+	}
+	if !strings.Contains(res.Output, "[7] GET https://example.test/ok -> no response") ||
+		!strings.Contains(res.Output, "response resolver failed") {
+		t.Fatalf("want the listed request and the GraphQL error:\n%s", res.Output)
+	}
+}
+
+func TestListRequestsReportsNonJSONReply(t *testing.T) {
+	useFakeCaido(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	}))
+	res, err := listRequests(nil)
+	if err != nil {
+		t.Fatalf("listRequests: %v", err)
+	}
+	if !strings.Contains(res.Output, "HTTP 401") || !strings.Contains(res.Output, "Unauthorized") {
+		t.Fatalf("non-JSON reply not reported:\n%s", res.Output)
+	}
+}
+
+func TestListRequestsEscapesControlCharacters(t *testing.T) {
+	f := &fakeCaido{total: 1, node: func(id int) map[string]any {
+		return plainNode(id, "/a\n[2] GET https://admin.test/secret -> 200")
+	}}
+	useFakeCaido(t, f)
+	res, err := listRequests(nil)
+	if err != nil {
+		t.Fatalf("listRequests: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(res.Output, "\n"), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], `/a\x0a[2] GET https://admin.test/secret -> 200 -> 200`) {
+		t.Fatalf("a captured path added a line to the listing:\n%s", res.Output)
+	}
+}
+
 func TestCaidoRequestURL(t *testing.T) {
 	cases := []struct {
 		req  caidoRequest
@@ -236,6 +370,8 @@ func TestCaidoRequestURL(t *testing.T) {
 		{caidoRequest{Host: "example.test", Port: json.RawMessage(`"8443"`), Path: "/a", Query: "?b=1", IsTLS: true}, "https://example.test:8443/a?b=1"},
 		{caidoRequest{Host: "::1", Port: json.RawMessage(`8080`), Path: "/x"}, "http://[::1]:8080/x"},
 		{caidoRequest{Host: "example.test", Path: "/x", Query: "y=2"}, "http://example.test/x?y=2"},
+		{caidoRequest{Host: "[::1]", Port: json.RawMessage(`80`), Path: "/"}, "http://[::1]/"},
+		{caidoRequest{Host: "a.test:8080", Port: json.RawMessage(`80`), Path: "/x"}, "http://a.test:8080/x"},
 	}
 	for _, c := range cases {
 		if got := c.req.url(); got != c.want {
