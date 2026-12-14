@@ -386,33 +386,73 @@ func (p *Pool) All() []*Proxy {
 func (p *Pool) PickHealthy() *Proxy {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := len(p.proxies)
-	if n == 0 {
+	if len(p.proxies) == 0 {
 		return nil
 	}
-	now := time.Now()
-	if p.sticky < 0 || p.sticky >= n {
-		p.sticky = 0
+	p.sticky = p.healthyIndexLocked(time.Now())
+	return p.proxies[p.sticky]
+}
+
+// healthyIndexLocked returns the index PickHealthy would choose at now without
+// changing any state: the sticky proxy while it is not cooling down, otherwise
+// the next one (scanning from sticky) that is not, otherwise the one whose
+// cooldown ends soonest. The caller holds p.mu and guarantees the pool is not
+// empty.
+func (p *Pool) healthyIndexLocked(now time.Time) int {
+	n := len(p.proxies)
+	sticky := p.sticky
+	if sticky < 0 || sticky >= n {
+		sticky = 0
 	}
 	// Prefer the sticky proxy while it is healthy.
-	if !now.Before(p.downUntil[p.sticky]) {
-		return p.proxies[p.sticky]
+	if !now.Before(p.downUntil[sticky]) {
+		return sticky
 	}
 	// Otherwise find the next healthy proxy, scanning from the sticky one.
-	soonest := p.sticky
+	soonest := sticky
 	for i := 1; i <= n; i++ {
-		idx := (p.sticky + i) % n
+		idx := (sticky + i) % n
 		if !now.Before(p.downUntil[idx]) {
-			p.sticky = idx
-			return p.proxies[idx]
+			return idx
 		}
 		if p.downUntil[idx].Before(p.downUntil[soonest]) {
 			soonest = idx
 		}
 	}
 	// All cooling down: stick with the soonest to recover and keep trying.
-	p.sticky = soonest
-	return p.proxies[soonest]
+	return soonest
+}
+
+// poolEntryStatus is a point-in-time view of one pool entry, for reporting.
+type poolEntryStatus struct {
+	proxy       *Proxy
+	active      bool
+	coolingDown bool
+}
+
+// statusSnapshot reports each proxy in pool order without changing selection
+// state. With sticky selection (proxy-required failover) only the proxy the
+// next PickHealthy would return is active; with rotation every proxy carries
+// traffic, so every one is active.
+func (p *Pool) statusSnapshot(now time.Time, sticky bool) []poolEntryStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.proxies) == 0 {
+		return nil
+	}
+	activeIdx := -1
+	if sticky {
+		activeIdx = p.healthyIndexLocked(now)
+	}
+	out := make([]poolEntryStatus, len(p.proxies))
+	for i, prx := range p.proxies {
+		out[i] = poolEntryStatus{
+			proxy:       prx,
+			active:      !sticky || i == activeIdx,
+			coolingDown: now.Before(p.downUntil[i]),
+		}
+	}
+	return out
 }
 
 // Report records the outcome of using prx. A failure puts prx into a cooldown so

@@ -857,6 +857,7 @@ var dashboardRoutes = []string{
 	"/api/stop-notify",
 	"/api/instances",
 	"/api/instances/",
+	"/api/egress",
 	"/api/chat",
 
 	// Dashboard auth (login/logout/status). Distinct from the new
@@ -1364,6 +1365,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/stop-notify", s.handleStopNotify)
 	mux.HandleFunc("/api/instances", s.handleInstances)
 	mux.HandleFunc("/api/instances/", s.handleInstanceAction)
+	mux.HandleFunc("/api/egress", s.handleEgress)
 
 	mux.HandleFunc("/api/chat", s.handleChat)
 

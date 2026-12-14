@@ -799,6 +799,7 @@ Model names are not hard-coded to this list. The Settings page accepts typed mod
 | `POST`   | `/api/instances/:id/restart` | Restart with the same configuration.          |
 | `POST`   | `/api/instances/:id/pause`   | Pause a running scan.                         |
 | `POST`   | `/api/instances/:id/resume`  | Resume a paused scan.                         |
+| `GET`    | `/api/egress`                | Public IPs scan traffic leaves from (active one marked). |
 | `POST`   | `/api/upload-logo`           | Upload a report logo.                         |
 | `POST`   | `/api/upload-targets`        | Upload a target list.                         |
 | `GET`    | `/api/settings/environment`  | List editable environment settings.           |
