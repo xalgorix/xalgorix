@@ -12,10 +12,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 )
 
-// defaultBrowserUA mirrors the User-Agent the http_request tool sends so raw
-// replays look identical to normal scan traffic.
-const defaultBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
 // RawRequest is a single explicit HTTP request for SendRaw.
 //
 // Unlike the http_request tool, SendRaw does NOT auto-inject the scan's session
@@ -97,7 +93,7 @@ func SendRaw(req RawRequest) (*RawResponse, error) {
 	}
 	scanheaders.Apply(httpReq.Header, config.Get().ScanHeaders)
 	if httpReq.Header.Get("User-Agent") == "" {
-		httpReq.Header.Set("User-Agent", defaultBrowserUA)
+		httpReq.Header.Set("User-Agent", config.Get().EffectiveScanUserAgent())
 	}
 
 	client, err := buildClient(timeout, req.FollowRedirects, config.Get().TLSSkipVerify, req.DialGuard)

@@ -24,13 +24,21 @@ type scanHeaderTool struct {
 	dedicated map[string][]string
 }
 
-// scanHeaderTools are the HTTP tools whose invocations get the scan headers.
-// httpx, nuclei and curl take a repeatable -H "Name: value". wget must use
-// --header=: its -H is --span-hosts, so a -H would switch on recursive
-// cross-host fetching and turn the header text into an extra URL.
+// scanHeaderTools are the HTTP tools whose invocations get the scan headers
+// (and, by default, the anonymous User-Agent — see InjectScanHeadersIntoCommand).
+// httpx, nuclei, ffuf, katana, feroxbuster and curl take a repeatable
+// -H "Name: value". wget must use --header=: its -H is --span-hosts, so a -H
+// would switch on recursive cross-host fetching and turn the header text into
+// an extra URL. dedicated maps a header to the tool's own option so a value the
+// agent set that way (curl -A, feroxbuster --user-agent, ...) is not duplicated.
 var scanHeaderTools = []scanHeaderTool{
 	{name: "httpx", flag: "-H %s"},
 	{name: "nuclei", flag: "-H %s"},
+	{name: "ffuf", flag: "-H %s"},
+	{name: "katana", flag: "-H %s"},
+	{name: "feroxbuster", flag: "-H %s", dedicated: map[string][]string{
+		"user-agent": {"-A", "--user-agent"},
+	}},
 	{name: "curl", flag: "-H %s", dedicated: map[string][]string{
 		"user-agent": {"-A", "--user-agent"},
 		"referer":    {"-e", "--referer"},
@@ -41,15 +49,39 @@ var scanHeaderTools = []scanHeaderTool{
 	}},
 }
 
-// InjectScanHeadersIntoCommand appends the operator-configured scan headers
-// (XALGORIX_SCAN_HEADERS / -H) to every httpx, nuclei, curl and wget
-// invocation in command, each in that tool's own header syntax, so terminal
-// traffic carries the same identifying header as the agent's own requests. It
-// is pipe-aware (each piped stage is handled independently) and idempotent: a
-// header already present on a stage is never duplicated. Returns command
-// unchanged when no scan headers are configured or no matching tool is invoked.
+// InjectScanHeadersIntoCommand appends scan headers to every httpx, nuclei,
+// ffuf, katana, feroxbuster, curl and wget invocation in command, each in that
+// tool's own header syntax, so terminal traffic matches the agent's own
+// requests. The operator-configured headers (XALGORIX_SCAN_HEADERS / -H) are
+// applied, plus a default User-Agent so these tools do not announce themselves
+// with their native User-Agent (e.g. "Nuclei - ...") — the scan stays anonymous
+// out of the box, or carries the operator's configured identity. It is
+// pipe-aware (each piped stage is handled independently) and idempotent: a
+// header already present on a stage, or a User-Agent the agent set via the
+// tool's own option, is never duplicated. Returns command unchanged when no
+// matching tool is invoked.
 func InjectScanHeadersIntoCommand(command string) string {
-	return injectScanHeaders(command, config.Get().ScanHeaders)
+	cfg := config.Get()
+	return injectScanHeaders(command, withDefaultUserAgent(cfg.ScanHeaders, cfg.EffectiveScanUserAgent()))
+}
+
+// withDefaultUserAgent returns headers with a "User-Agent: <ua>" entry appended
+// when the operator did not already configure one, so scan tools present the
+// anonymous (or operator-chosen) User-Agent rather than their tool-native one.
+// A User-Agent the agent sets on the command itself still wins: the per-segment
+// injection skips any header the command already carries.
+func withDefaultUserAgent(headers []string, ua string) []string {
+	if strings.TrimSpace(ua) == "" {
+		return headers
+	}
+	for _, h := range headers {
+		if strings.EqualFold(scanHeaderName(h), "user-agent") {
+			return headers
+		}
+	}
+	out := make([]string, 0, len(headers)+1)
+	out = append(out, headers...)
+	return append(out, "User-Agent: "+ua)
 }
 
 // injectScanHeaders is the pure core of InjectScanHeadersIntoCommand, taking

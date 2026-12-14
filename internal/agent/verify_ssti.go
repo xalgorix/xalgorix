@@ -110,7 +110,9 @@ func (a *Agent) verifySSTITool(args map[string]string) (tools.Result, error) {
 	method := ip.defaultMethod(args["method"])
 	baseVal := strings.TrimSpace(args["base_value"])
 	if baseVal == "" {
-		baseVal = "xalg"
+		// A neutral random marker, not a fixed "xalg", so the reflected probe
+		// value in the target's logs does not fingerprint the scanner.
+		baseVal = randMarker()
 	}
 
 	headers := a.probeAuthHeaders()
@@ -224,6 +226,24 @@ func sstiEvalVerdict(baseline, probe, product string) (confirmed bool, note stri
 		return false, "the product also appears in the benign baseline, so its presence is not caused by template evaluation (coincidental match)."
 	}
 	return true, "the product appears only in the injected response — the template engine evaluated the expression, proving SSTI."
+}
+
+// randMarker returns a short, neutral, cryptographically-random lowercase
+// alphanumeric token for use as a probe value or a guaranteed-404 path segment.
+// It is deliberately brand-free: a fixed marker like "xalg" would let a target's
+// logs or WAF fingerprint the scanner. Falls back to a fixed-but-neutral token
+// only if the system RNG fails (never in practice).
+func randMarker() string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 10)
+	for i := range b {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "q7v2r9t4m0"
+		}
+		b[i] = alphabet[n.Int64()]
+	}
+	return string(b)
 }
 
 // randRange returns a cryptographically-random int in [min, max). It falls back

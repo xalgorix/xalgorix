@@ -67,7 +67,11 @@ func ProbeTarget(ctx context.Context, contextID, targetURL string, dialGuard too
 		req.Header.Set(name, val)
 	}
 	scanheaders.Apply(req.Header, config.Get().ScanHeaders)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	// Default only when a scan header did not already set one, so an operator
+	// User-Agent in XALGORIX_SCAN_HEADERS is not clobbered.
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", config.Get().EffectiveScanUserAgent())
+	}
 	client, err := buildClient(5, false, config.Get().TLSSkipVerify, dialGuard)
 	if err != nil {
 		return 0, err
@@ -202,7 +206,7 @@ func executeWithContext(contextID string, guard tools.RequestGuard, dialGuard to
 
 	// Set default User-Agent if caller didn't provide one.
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+		req.Header.Set("User-Agent", config.Get().EffectiveScanUserAgent())
 	}
 
 	client, err := buildClient(timeout, followRedirects, config.Get().TLSSkipVerify, dialGuard)

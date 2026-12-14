@@ -13,7 +13,7 @@ import (
 // guards the POST accept-list.
 func TestScanHeaderEnvSettingsExposed(t *testing.T) {
 	defs := envDefinitionByKey()
-	for _, key := range []string{"XALGORIX_SCAN_HEADERS", "XALGORIX_SCAN_HEADERS_FILE"} {
+	for _, key := range []string{"XALGORIX_SCAN_HEADERS", "XALGORIX_SCAN_HEADERS_FILE", "XALGORIX_SCAN_USER_AGENT"} {
 		def, ok := defs[key]
 		if !ok {
 			t.Fatalf("%s missing from env setting definitions; the WebUI would 400 when saving it", key)
