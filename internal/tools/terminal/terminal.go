@@ -1064,6 +1064,13 @@ func GetWorkDirForContext(contextID string) string {
 	return s.workDir
 }
 
+// CommandWorkDirForContext returns the directory a scan's terminal commands
+// run in; their TMPDIR is its tmp/ subdirectory. Tools that leave files for
+// those commands to read resolve it here so the paths agree.
+func CommandWorkDirForContext(contextID string) string {
+	return effectiveWorkDirForContext(normalizeContextID(contextID), config.Get())
+}
+
 // CleanupContext removes the terminal store for a deactivated context and ends
 // the scan's process namespace, which kills anything the scan left running in
 // the background.
