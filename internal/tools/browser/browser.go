@@ -859,9 +859,11 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 	setupDialogHandler(ctxID, p)
 	setupConsoleHandler(ctxID, p)
 
-	// Set a realistic user agent for login flows
+	// Set a realistic user agent for login flows, shared with the agent's HTTP
+	// client so headless and direct traffic present the same identity and the
+	// scan stays anonymous (or carries the operator's configured UA) everywhere.
 	s.page.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{
-		UserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+		UserAgent: config.Get().EffectiveScanUserAgent(),
 	})
 
 	if rawURL != "" {

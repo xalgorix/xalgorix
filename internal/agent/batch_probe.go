@@ -351,7 +351,9 @@ func (a *Agent) batchProbeSSTIOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 	}
 	baseVal := strings.TrimSpace(t.BaseValue)
 	if baseVal == "" {
-		baseVal = "xalg"
+		// A neutral random marker, not a fixed "xalg", so the probe value in
+		// the target's logs does not fingerprint the scanner.
+		baseVal = randMarker()
 	}
 	headers := a.probeAuthHeaders()
 	authed := len(headers) > 0
@@ -447,7 +449,9 @@ func (a *Agent) batchProbePathTraversalOne(l *scanctx.LedgerStore, t batchProbeT
 	if stop := a.injectionRateGate(); stop != "" {
 		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: stop}
 	}
-	baselineURL := baseURL + "xalgorix-missing-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// A random, brand-free path segment that is certain to 404, so the baseline
+	// request in the target's logs does not announce the scanner.
+	baselineURL := baseURL + randMarker() + strconv.FormatInt(time.Now().UnixNano(), 36)
 	baseline, err := a.sendRaw(httpclient.RawRequest{Method: "GET", URL: baselineURL, Headers: headers, FollowRedirects: false, TimeoutSec: 30})
 	if err != nil {
 		return batchProbeOutcome{state: batchProbeError, endpoint: endpoint, note: fmt.Sprintf("baseline request failed: %v", err)}

@@ -74,7 +74,9 @@ func (a *Agent) verifyPathTraversalTool(args map[string]string) (tools.Result, e
 	if stop := a.injectionRateGate(); stop != "" {
 		return tools.Result{Error: stop}, nil
 	}
-	baselineURL := baseURL + "xalgorix-missing-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// A random, brand-free path segment that is certain to 404, so the baseline
+	// request in the target's logs does not announce the scanner.
+	baselineURL := baseURL + randMarker() + strconv.FormatInt(time.Now().UnixNano(), 36)
 	baseline, err := a.sendRaw(httpclient.RawRequest{
 		Method: "GET", URL: baselineURL, Headers: headers,
 		FollowRedirects: false, TimeoutSec: 30,
