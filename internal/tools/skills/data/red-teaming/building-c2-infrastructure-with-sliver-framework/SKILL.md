@@ -88,7 +88,7 @@ Sliver is an open-source, cross-platform adversary emulation framework developed
    sudo bash sliver-install.sh
    ```
    To pin a version instead (v1.6.0 or later), download `sliver-server_linux-amd64` (or `-arm64`) and its `.minisig` from a tagged release at https://github.com/BishopFox/sliver/releases and verify it with `minisign -Vm sliver-server_linux-amd64 -P <key>`. Take the key from `SLIVER_MINISIGN_PUB_KEY` in the install script in the project's GitHub repository (`docs/sliver-docs/public/install`). Then `chmod +x` the binary and run it directly; only the install script sets up the systemd unit and operator configs.
-4. Start the Sliver server daemon:
+4. Start the Sliver server daemon if it is not already running (the install script starts it; with a pinned binary, run `sliver-server` interactively):
    ```bash
    systemctl start sliver
    # Or run interactively
