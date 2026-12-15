@@ -62,8 +62,10 @@ Install TruffleHog v3 and verify it can detect the AWS credential patterns.
 # Install TruffleHog v3
 sudo apt-get install trufflehog   # Kali
 
-# Or install from binary release
-curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
+# Or install from binary release: download the install script, review it, then run it
+curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh -o trufflehog-install.sh
+cat trufflehog-install.sh   # review before running
+sh trufflehog-install.sh -b /usr/local/bin
 
 # Verify installation
 trufflehog --version

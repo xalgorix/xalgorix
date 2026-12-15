@@ -52,9 +52,9 @@ nist_csf:
 ## Prerequisites
 
 - Trivy installed (`brew install trivy` or `apt install trivy`)
-- Grype installed (`curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh`)
+- Grype installed (`curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh -o grype-install.sh`, review the script, then `sh grype-install.sh`)
 - Cosign installed for image signing (`go install github.com/sigstore/cosign/v2/cmd/cosign@latest`)
-- Syft installed for SBOM generation (`curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh`)
+- Syft installed for SBOM generation (`curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh -o syft-install.sh`, review the script, then `sh syft-install.sh`)
 - Container registry access (ECR, ACR, GCR, or private registry)
 
 ## Workflow
