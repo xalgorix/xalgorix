@@ -30,14 +30,18 @@ type scanHeaderTool struct {
 // -H "Name: value". wget must use --header=: its -H is --span-hosts, so a -H
 // would switch on recursive cross-host fetching and turn the header text into
 // an extra URL. dedicated maps a header to the tool's own option so a value the
-// agent set that way (curl -A, feroxbuster --user-agent, ...) is not duplicated.
+// agent set that way (curl -A, feroxbuster -a, ...) is not duplicated.
 var scanHeaderTools = []scanHeaderTool{
 	{name: "httpx", flag: "-H %s"},
 	{name: "nuclei", flag: "-H %s"},
 	{name: "ffuf", flag: "-H %s"},
 	{name: "katana", flag: "-H %s"},
+	// feroxbuster: -a/--user-agent sets the User-Agent (an appended -H would
+	// replace it); -A/--random-agent picks a random one per request, which
+	// wins over any -H anyway. Either way the agent chose the User-Agent, so
+	// no default is appended.
 	{name: "feroxbuster", flag: "-H %s", dedicated: map[string][]string{
-		"user-agent": {"-A", "--user-agent"},
+		"user-agent": {"-a", "--user-agent", "-A", "--random-agent"},
 	}},
 	{name: "curl", flag: "-H %s", dedicated: map[string][]string{
 		"user-agent": {"-A", "--user-agent"},
@@ -119,25 +123,26 @@ func injectScanHeadersIntoSegment(segment string, headers []string) string {
 }
 
 // segmentHasHeader reports whether segment already passes a -H / -header /
-// --header flag for the same header name (case-insensitive), so an
-// operator-configured header the agent happened to add itself is not
-// duplicated.
+// --header flag (or katana's -headers) for the same header name
+// (case-insensitive), so an operator-configured header the agent happened to
+// add itself is not duplicated.
 func segmentHasHeader(segment, header string) bool {
 	name := scanHeaderName(header)
 	if name == "" {
 		return false
 	}
-	re := regexp.MustCompile(`(?i)(?:^|\s)-{1,2}(?:h|header)[=\s]+['"]?` + regexp.QuoteMeta(name) + `\s*:`)
+	re := regexp.MustCompile(`(?i)(?:^|\s)-{1,2}(?:h|headers?)[=\s]+['"]?` + regexp.QuoteMeta(name) + `\s*:`)
 	return re.MatchString(segment)
 }
 
 // argsAfterTool returns the part of segment after the first word naming tool
 // (bare or as a path), so options of a wrapper in front of it, like the -e of
-// "stdbuf -eL curl ...", are not read as the tool's own. It returns segment
+// "stdbuf -eL curl ...", are not read as the tool's own. The tool word is
+// looked up outside quotes (X='a curl b' curl -A x ...). It returns segment
 // unchanged when the tool word is not found.
 func argsAfterTool(segment, tool string) string {
 	re := regexp.MustCompile(`(?i)(?:^|[\s/(])` + regexp.QuoteMeta(tool) + `(?:\s|$)`)
-	if loc := re.FindStringIndex(segment); loc != nil {
+	if loc := re.FindStringIndex(blankQuotedText(segment)); loc != nil {
 		return segment[loc[1]:]
 	}
 	return segment
@@ -146,9 +151,14 @@ func argsAfterTool(segment, tool string) string {
 // segmentSetsHeaderViaOption reports whether args set header through one of
 // the tool's dedicated options (curl -A "x", wget --user-agent=x, ...). Short
 // options may carry their value attached (-Ax), long ones take it after a
-// space or "=".
+// space or "=". Quoted text is ignored, so an option-like word inside a value
+// (--data 'cmd=ls -al') does not count.
 func segmentSetsHeaderViaOption(args, header string, dedicated map[string][]string) bool {
 	opts := dedicated[strings.ToLower(scanHeaderName(header))]
+	if len(opts) == 0 {
+		return false
+	}
+	args = blankQuotedText(args)
 	for _, opt := range opts {
 		pattern := `(?:^|\s)` + regexp.QuoteMeta(opt)
 		if strings.HasPrefix(opt, "--") {
@@ -159,6 +169,33 @@ func segmentSetsHeaderViaOption(args, header string, dedicated map[string][]stri
 		}
 	}
 	return false
+}
+
+// blankQuotedText returns s with every character inside single or double
+// quotes replaced by '_' (the quotes stay), following shell rules: no escapes
+// inside single quotes, backslash escapes inside double quotes and outside
+// quotes. The length is unchanged and no whitespace is added, so options
+// outside the quotes keep their word boundaries.
+func blankQuotedText(s string) string {
+	b := []byte(s)
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case quote == 0 && c == '\\':
+			i++ // the escaped character is literal text outside quotes
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == '"' && c == '\\' && i+1 < len(b):
+			b[i], b[i+1] = '_', '_'
+			i++
+		case quote != 0:
+			b[i] = '_'
+		}
+	}
+	return string(b)
 }
 
 // scanHeaderName returns the trimmed name part of a "Name: value" header, or

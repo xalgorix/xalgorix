@@ -179,6 +179,27 @@ func TestWithDefaultUserAgent(t *testing.T) {
 	})
 }
 
+func TestBlankQuotedText(t *testing.T) {
+	bs := string(rune(92)) // a literal backslash
+	cases := []struct{ in, want string }{
+		{"-A x --data 'cmd=ls -al'", "-A x --data '__________'"},
+		{`-d "q=1 -A x" -a y`, `-d "________" -a y`},
+		{`-d "a` + bs + `"b -A" -A`, `-d "_______" -A`},
+		{`'it''s' -A`, `'__''_' -A`},
+		{"x " + bs + "'-A y'", "x " + bs + "'-A y'"}, // escaped quote: -A is outside quotes; the last ' opens an empty quote
+		{"--user-agent='Custom/1'", "--user-agent='________'"},
+		{"no quotes -a", "no quotes -a"},
+	}
+	for _, tc := range cases {
+		if got := blankQuotedText(tc.in); got != tc.want {
+			t.Errorf("blankQuotedText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if len(blankQuotedText(tc.in)) != len(tc.in) {
+			t.Errorf("blankQuotedText(%q) changed the length", tc.in)
+		}
+	}
+}
+
 // TestInjectDefaultUserAgentAnonymizesTools mirrors how InjectScanHeadersIntoCommand
 // composes withDefaultUserAgent + injectScanHeaders: with no operator headers,
 // each HTTP tool still gets the anonymous default User-Agent, and a User-Agent
@@ -198,6 +219,17 @@ func TestInjectDefaultUserAgentAnonymizesTools(t *testing.T) {
 		// A User-Agent the agent set itself wins; no duplicate is added.
 		{"curl -A respected", "curl -A Mozilla/5.0 https://t.com", "curl -A Mozilla/5.0 https://t.com"},
 		{"feroxbuster --user-agent respected", "feroxbuster --user-agent Custom/1 -u https://t.com", "feroxbuster --user-agent Custom/1 -u https://t.com"},
+		{"feroxbuster -a respected", "feroxbuster -a Custom/1 -u https://t.com", "feroxbuster -a Custom/1 -u https://t.com"},
+		{"feroxbuster -A (random agent) respected", "feroxbuster -A -u https://t.com", "feroxbuster -A -u https://t.com"},
+		{"feroxbuster --random-agent respected", "feroxbuster --random-agent -u https://t.com", "feroxbuster --random-agent -u https://t.com"},
+		{"feroxbuster -aX respected", "feroxbuster -aCustom/1 -u https://t.com", "feroxbuster -aCustom/1 -u https://t.com"},
+		{"tool name inside an earlier quoted value", "X='a feroxbuster b' feroxbuster -a Custom/1 -u https://t.com", "X='a feroxbuster b' feroxbuster -a Custom/1 -u https://t.com"},
+		{"feroxbuster --headers User-Agent respected", "feroxbuster -u https://t.com --headers 'User-Agent: H/1'", "feroxbuster -u https://t.com --headers 'User-Agent: H/1'"},
+		{"katana -headers User-Agent respected", `katana -u https://t.com -headers "User-Agent: Custom/1"`, `katana -u https://t.com -headers "User-Agent: Custom/1"`},
+		// An option-like word that is not the User-Agent option still gets the default.
+		{"feroxbuster --auto-tune is not -a", "feroxbuster --auto-tune -u https://t.com", "feroxbuster --auto-tune -u https://t.com -H 'User-Agent: " + testUA + "'"},
+		{"feroxbuster -a inside a quoted value does not count", "feroxbuster -u https://t.com --data 'cmd=ls -al'", "feroxbuster -u https://t.com --data 'cmd=ls -al' -H 'User-Agent: " + testUA + "'"},
+		{"curl -A inside a quoted body does not count", `curl -d "q=1 -A x" https://t.com`, `curl -d "q=1 -A x" https://t.com -H 'User-Agent: ` + testUA + `'`},
 		{"wget -U respected", "wget -U Custom/1 https://t.com", "wget -U Custom/1 https://t.com"},
 		{"nuclei -H User-Agent respected", `nuclei -u https://t.com -H "User-Agent: Custom/1"`, `nuclei -u https://t.com -H "User-Agent: Custom/1"`},
 		// Non-HTTP tools are left alone.
