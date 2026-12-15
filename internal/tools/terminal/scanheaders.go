@@ -36,8 +36,10 @@ var scanHeaderTools = []scanHeaderTool{
 	{name: "nuclei", flag: "-H %s"},
 	{name: "ffuf", flag: "-H %s"},
 	{name: "katana", flag: "-H %s"},
-	// feroxbuster: -a/--user-agent sets the User-Agent, -A/--random-agent picks
-	// a random one; either way the agent chose it, and a -H would override it.
+	// feroxbuster: -a/--user-agent sets the User-Agent (an appended -H would
+	// replace it); -A/--random-agent picks a random one per request, which
+	// wins over any -H anyway. Either way the agent chose the User-Agent, so
+	// no default is appended.
 	{name: "feroxbuster", flag: "-H %s", dedicated: map[string][]string{
 		"user-agent": {"-a", "--user-agent", "-A", "--random-agent"},
 	}},
@@ -148,9 +150,14 @@ func argsAfterTool(segment, tool string) string {
 // segmentSetsHeaderViaOption reports whether args set header through one of
 // the tool's dedicated options (curl -A "x", wget --user-agent=x, ...). Short
 // options may carry their value attached (-Ax), long ones take it after a
-// space or "=".
+// space or "=". Quoted text is ignored, so an option-like word inside a value
+// (--data 'cmd=ls -al') does not count.
 func segmentSetsHeaderViaOption(args, header string, dedicated map[string][]string) bool {
 	opts := dedicated[strings.ToLower(scanHeaderName(header))]
+	if len(opts) == 0 {
+		return false
+	}
+	args = blankQuotedText(args)
 	for _, opt := range opts {
 		pattern := `(?:^|\s)` + regexp.QuoteMeta(opt)
 		if strings.HasPrefix(opt, "--") {
@@ -161,6 +168,33 @@ func segmentSetsHeaderViaOption(args, header string, dedicated map[string][]stri
 		}
 	}
 	return false
+}
+
+// blankQuotedText returns s with every character inside single or double
+// quotes replaced by '_' (the quotes stay), following shell rules: no escapes
+// inside single quotes, backslash escapes inside double quotes and outside
+// quotes. The length is unchanged and no whitespace is added, so options
+// outside the quotes keep their word boundaries.
+func blankQuotedText(s string) string {
+	b := []byte(s)
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case quote == 0 && c == '\\':
+			i++ // the escaped character is literal text outside quotes
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == '"' && c == '\\' && i+1 < len(b):
+			b[i], b[i+1] = '_', '_'
+			i++
+		case quote != 0:
+			b[i] = '_'
+		}
+	}
+	return string(b)
 }
 
 // scanHeaderName returns the trimmed name part of a "Name: value" header, or
