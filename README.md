@@ -38,6 +38,9 @@
 
 <p align="center">🤖 Only need PR reviews? The <a href="https://github.com/apps/xalgorix">free Xalgorix GitHub App</a> comments a security review on every pull request — no account, no API key.</p>
 
+<p align="center">⭐ <strong><a href="https://github.com/xalgorix/xalgorix/stargazers">Star the repo</a></strong> if Xalgorix saves you a triage cycle — stars are how other pentesters find it.<br />
+🔁 <strong>Coming from ARTEX?</strong> See <a href="https://www.xalgorix.com/compare/artex?utm_source=github&utm_medium=readme&utm_campaign=compare_artex&utm_content=hero_note">how Xalgorix compares</a>: license, safe defaults, and when an ARTEX fork may still suit you better.</p>
+
 <div align="center"><img src="assets/divider.svg?v=1" alt="" width="720" /></div>
 
 ## 📸 Screenshots
@@ -706,6 +709,8 @@ Some settings require a restart because they affect process startup or server bi
 | `XALGORIX_USERNAME`      | none              | Dashboard username.                |
 | `XALGORIX_PASSWORD`      | none              | Dashboard password.                |
 | `XALGORIX_PASSWORD_HASH` | none              | Preferred bcrypt password hash.    |
+| `XALGORIX_SCAN_USER_AGENT` | browser UA      | User-Agent for target-facing scan traffic. Set it to identify your scans (for example your bug bounty handle). |
+| `XALGORIX_SCAN_HEADERS`  | none              | Extra headers on target-facing traffic, `;` or newline separated (for example `X-Bug-Bounty: yourhandle`). `XALGORIX_SCAN_HEADERS_FILE` reads one per line. |
 | `XALGORIX_WORKSPACE`     | current directory | Workspace root for scan execution. |
 
 ### 🤝 Integrations
@@ -842,12 +847,19 @@ In the Docker image and the Helm chart, this directory is the `/data` volume (`X
 
 ## 🚨 Safety Notes
 
-- Use Xalgorix only against authorized targets.
-- Do not run active testing against third-party systems without permission.
-- Review scan instructions before launching.
-- Configure rate limits and proxy settings to match engagement rules.
-- Exposing the dashboard externally requires authentication.
-- Auto-install is disabled by default for non-root users and should be enabled only when you trust the environment.
+Xalgorix runs real attacks. Use it only against systems you own or have explicit written permission to test, within the scope and rules of engagement you agreed. Do not run active testing against third-party systems without permission.
+
+**Defaults that keep it an authorized-testing tool:**
+
+- 🔒 **Dashboard on loopback.** It listens on `127.0.0.1:9137`. Binding to a network address needs `XALGORIX_USERNAME` plus `XALGORIX_PASSWORD` (or `XALGORIX_PASSWORD_HASH`), or the server refuses to start. The Docker image generates a random admin password on first run if you set none.
+- 🎯 **The agent can't target its operator.** Loopback, the host's own interface addresses and the dashboard's listener are refused as targets. Scanning a locally hosted app is an explicit opt-in (`XALGORIX_ALLOW_LOCAL_TARGETS`), and the dashboard port stays protected even then.
+- 🚦 **Rate-limited out of the box.** 10 outbound requests per second with a burst of 20 (`XALGORIX_RATE_RPS`, `XALGORIX_RATE_BURST`). Adjust them, and any proxy settings, to match your engagement rules.
+- 🧱 **Process isolation.** On Linux as root, each scan's commands run in their own PID namespace (`XALGORIX_PROCESS_ISOLATION=true`). Treat the agent like any tool that reads attacker-controlled content: run it in a disposable environment without credentials beyond the engagement's.
+- 🧰 **No silent installs for non-root users.** Auto-install is off by default for non-root users; enable it only when you trust the environment.
+- 🪪 **Identify your traffic when the program asks.** Scan traffic uses a common browser User-Agent unless you set one. For bug bounty programs and client work, set `XALGORIX_SCAN_USER_AGENT`, or add headers with `XALGORIX_SCAN_HEADERS` (for example `X-Bug-Bounty: yourhandle`; separate several with `;`).
+- 📝 Review scan instructions before launching.
+
+**Report abuse:** if you believe Xalgorix was used against your systems without authorization, email [security@xalgorix.com](mailto:security@xalgorix.com).
 
 ## ❓ FAQ
 
