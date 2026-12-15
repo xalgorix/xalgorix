@@ -81,11 +81,14 @@ Sliver is an open-source, cross-platform adversary emulation framework developed
 ### Phase 1: Team Server Deployment
 1. Provision a VPS (e.g., DigitalOcean, Linode, AWS EC2) for the team server
 2. Harden the OS: disable SSH password auth, configure UFW/iptables, install fail2ban
-3. Install Sliver using the official install script:
+3. Install Sliver with the official install script. Download it and read it before it runs as root: it installs packages, downloads the latest release and checks it with minisign, copies the client to `/usr/local/bin`, writes and starts a systemd unit, and creates operator configs with `--permissions all` for root and for every user under `/home`.
    ```bash
-   curl https://sliver.sh/install | sudo bash
+   curl -fsSL https://sliver.sh/install -o sliver-install.sh
+   cat sliver-install.sh   # review what will run as root
+   sudo bash sliver-install.sh
    ```
-4. Start the Sliver server daemon:
+   To pin a version instead (v1.6.0 or later), download `sliver-server_linux-amd64` (or `-arm64`) and its `.minisig` from a tagged release at https://github.com/BishopFox/sliver/releases and verify it with `minisign -Vm sliver-server_linux-amd64 -P <key>`. Take the key from `SLIVER_MINISIGN_PUB_KEY` in the install script in the project's GitHub repository (`docs/sliver-docs/public/install`). Then `chmod +x` the binary and run it directly; only the install script sets up the systemd unit and operator configs.
+4. Start the Sliver server daemon if it is not already running (the install script starts it; with a pinned binary, run `sliver-server` interactively):
    ```bash
    systemctl start sliver
    # Or run interactively
