@@ -223,6 +223,7 @@ func TestInjectDefaultUserAgentAnonymizesTools(t *testing.T) {
 		{"feroxbuster -A (random agent) respected", "feroxbuster -A -u https://t.com", "feroxbuster -A -u https://t.com"},
 		{"feroxbuster --random-agent respected", "feroxbuster --random-agent -u https://t.com", "feroxbuster --random-agent -u https://t.com"},
 		{"feroxbuster -aX respected", "feroxbuster -aCustom/1 -u https://t.com", "feroxbuster -aCustom/1 -u https://t.com"},
+		{"tool name inside an earlier quoted value", "X='a feroxbuster b' feroxbuster -a Custom/1 -u https://t.com", "X='a feroxbuster b' feroxbuster -a Custom/1 -u https://t.com"},
 		{"feroxbuster --headers User-Agent respected", "feroxbuster -u https://t.com --headers 'User-Agent: H/1'", "feroxbuster -u https://t.com --headers 'User-Agent: H/1'"},
 		{"katana -headers User-Agent respected", `katana -u https://t.com -headers "User-Agent: Custom/1"`, `katana -u https://t.com -headers "User-Agent: Custom/1"`},
 		// An option-like word that is not the User-Agent option still gets the default.

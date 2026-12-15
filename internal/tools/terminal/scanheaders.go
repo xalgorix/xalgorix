@@ -137,11 +137,12 @@ func segmentHasHeader(segment, header string) bool {
 
 // argsAfterTool returns the part of segment after the first word naming tool
 // (bare or as a path), so options of a wrapper in front of it, like the -e of
-// "stdbuf -eL curl ...", are not read as the tool's own. It returns segment
+// "stdbuf -eL curl ...", are not read as the tool's own. The tool word is
+// looked up outside quotes (X='a curl b' curl -A x ...). It returns segment
 // unchanged when the tool word is not found.
 func argsAfterTool(segment, tool string) string {
 	re := regexp.MustCompile(`(?i)(?:^|[\s/(])` + regexp.QuoteMeta(tool) + `(?:\s|$)`)
-	if loc := re.FindStringIndex(segment); loc != nil {
+	if loc := re.FindStringIndex(blankQuotedText(segment)); loc != nil {
 		return segment[loc[1]:]
 	}
 	return segment
