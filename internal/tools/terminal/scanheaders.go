@@ -30,14 +30,16 @@ type scanHeaderTool struct {
 // -H "Name: value". wget must use --header=: its -H is --span-hosts, so a -H
 // would switch on recursive cross-host fetching and turn the header text into
 // an extra URL. dedicated maps a header to the tool's own option so a value the
-// agent set that way (curl -A, feroxbuster --user-agent, ...) is not duplicated.
+// agent set that way (curl -A, feroxbuster -a, ...) is not duplicated.
 var scanHeaderTools = []scanHeaderTool{
 	{name: "httpx", flag: "-H %s"},
 	{name: "nuclei", flag: "-H %s"},
 	{name: "ffuf", flag: "-H %s"},
 	{name: "katana", flag: "-H %s"},
+	// feroxbuster: -a/--user-agent sets the User-Agent, -A/--random-agent picks
+	// a random one; either way the agent chose it, and a -H would override it.
 	{name: "feroxbuster", flag: "-H %s", dedicated: map[string][]string{
-		"user-agent": {"-A", "--user-agent"},
+		"user-agent": {"-a", "--user-agent", "-A", "--random-agent"},
 	}},
 	{name: "curl", flag: "-H %s", dedicated: map[string][]string{
 		"user-agent": {"-A", "--user-agent"},
@@ -119,15 +121,15 @@ func injectScanHeadersIntoSegment(segment string, headers []string) string {
 }
 
 // segmentHasHeader reports whether segment already passes a -H / -header /
-// --header flag for the same header name (case-insensitive), so an
-// operator-configured header the agent happened to add itself is not
-// duplicated.
+// --header flag (or katana's -headers) for the same header name
+// (case-insensitive), so an operator-configured header the agent happened to
+// add itself is not duplicated.
 func segmentHasHeader(segment, header string) bool {
 	name := scanHeaderName(header)
 	if name == "" {
 		return false
 	}
-	re := regexp.MustCompile(`(?i)(?:^|\s)-{1,2}(?:h|header)[=\s]+['"]?` + regexp.QuoteMeta(name) + `\s*:`)
+	re := regexp.MustCompile(`(?i)(?:^|\s)-{1,2}(?:h|headers?)[=\s]+['"]?` + regexp.QuoteMeta(name) + `\s*:`)
 	return re.MatchString(segment)
 }
 

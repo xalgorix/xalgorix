@@ -784,10 +784,21 @@ func (c *Config) ResolveModel() string {
 const DefaultScanUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 // EffectiveScanUserAgent returns the User-Agent for target-facing scan traffic:
-// the operator-configured XALGORIX_SCAN_USER_AGENT when set, otherwise
-// DefaultScanUserAgent. It never returns empty.
+// a "User-Agent" entry in ScanHeaders when the operator configured one (the
+// HTTP client and the command rewriter already let it win), then
+// XALGORIX_SCAN_USER_AGENT, otherwise DefaultScanUserAgent. Paths that do not
+// apply ScanHeaders themselves, such as the headless browser, rely on this
+// order to present the same identity. It never returns empty.
 func (c *Config) EffectiveScanUserAgent() string {
 	if c != nil {
+		for _, h := range c.ScanHeaders {
+			name, value, ok := strings.Cut(h, ":")
+			if ok && strings.EqualFold(strings.TrimSpace(name), "User-Agent") {
+				if ua := strings.TrimSpace(value); ua != "" {
+					return ua
+				}
+			}
+		}
 		if ua := strings.TrimSpace(c.ScanUserAgent); ua != "" {
 			return ua
 		}

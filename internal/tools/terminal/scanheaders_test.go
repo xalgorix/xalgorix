@@ -198,6 +198,10 @@ func TestInjectDefaultUserAgentAnonymizesTools(t *testing.T) {
 		// A User-Agent the agent set itself wins; no duplicate is added.
 		{"curl -A respected", "curl -A Mozilla/5.0 https://t.com", "curl -A Mozilla/5.0 https://t.com"},
 		{"feroxbuster --user-agent respected", "feroxbuster --user-agent Custom/1 -u https://t.com", "feroxbuster --user-agent Custom/1 -u https://t.com"},
+		{"feroxbuster -a respected", "feroxbuster -a Custom/1 -u https://t.com", "feroxbuster -a Custom/1 -u https://t.com"},
+		{"feroxbuster -A (random agent) respected", "feroxbuster -A -u https://t.com", "feroxbuster -A -u https://t.com"},
+		{"feroxbuster --random-agent respected", "feroxbuster --random-agent -u https://t.com", "feroxbuster --random-agent -u https://t.com"},
+		{"katana -headers User-Agent respected", `katana -u https://t.com -headers "User-Agent: Custom/1"`, `katana -u https://t.com -headers "User-Agent: Custom/1"`},
 		{"wget -U respected", "wget -U Custom/1 https://t.com", "wget -U Custom/1 https://t.com"},
 		{"nuclei -H User-Agent respected", `nuclei -u https://t.com -H "User-Agent: Custom/1"`, `nuclei -u https://t.com -H "User-Agent: Custom/1"`},
 		// Non-HTTP tools are left alone.

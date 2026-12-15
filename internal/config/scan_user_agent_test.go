@@ -22,6 +22,23 @@ func TestEffectiveScanUserAgent(t *testing.T) {
 			t.Fatalf("got %q, want the operator value", got)
 		}
 	})
+	t.Run("a User-Agent scan header wins over the operator value", func(t *testing.T) {
+		// The HTTP client and the command rewriter already let it win; the
+		// browser, which applies no scan headers, takes it from here.
+		c := &Config{
+			ScanHeaders:   []string{"X-Bug-Bounty: me", "user-agent:  Handle/1 (bugbounty) "},
+			ScanUserAgent: "MyCorp-Scan/1",
+		}
+		if got := c.EffectiveScanUserAgent(); got != "Handle/1 (bugbounty)" {
+			t.Fatalf("got %q, want the scan-header User-Agent", got)
+		}
+	})
+	t.Run("scan headers without a User-Agent leave the operator value", func(t *testing.T) {
+		c := &Config{ScanHeaders: []string{"X-Bug-Bounty: me", "X-User-Agent-Note: x"}, ScanUserAgent: "MyCorp-Scan/1"}
+		if got := c.EffectiveScanUserAgent(); got != "MyCorp-Scan/1" {
+			t.Fatalf("got %q, want the operator value", got)
+		}
+	})
 	t.Run("blank operator value falls back to the default", func(t *testing.T) {
 		c := &Config{ScanUserAgent: "   "}
 		if got := c.EffectiveScanUserAgent(); got != DefaultScanUserAgent {
