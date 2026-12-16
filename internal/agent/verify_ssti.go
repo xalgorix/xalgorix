@@ -228,30 +228,6 @@ func sstiEvalVerdict(baseline, probe, product string) (confirmed bool, note stri
 	return true, "the product appears only in the injected response — the template engine evaluated the expression, proving SSTI."
 }
 
-// randMarker returns a short, neutral, cryptographically-random lowercase
-// alphanumeric token for use as a probe value or a guaranteed-404 path segment.
-// It is deliberately brand-free: a fixed marker like "xalg" would let a target's
-// logs or WAF fingerprint the scanner. The first character is always a letter,
-// so the token also works as an HTML tag or XML element name. Falls back to a
-// fixed-but-neutral token only if the system RNG fails (never in practice).
-func randMarker() string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	const letters = 26 // alphabet[:26] are the letters
-	b := make([]byte, 10)
-	for i := range b {
-		limit := int64(len(alphabet))
-		if i == 0 {
-			limit = letters
-		}
-		n, err := rand.Int(rand.Reader, big.NewInt(limit))
-		if err != nil {
-			return "q7v2r9t4m0"
-		}
-		b[i] = alphabet[n.Int64()]
-	}
-	return string(b)
-}
-
 // randRange returns a cryptographically-random int in [min, max). It falls back
 // to min on any error or when the range is empty.
 func randRange(min, max int) int {

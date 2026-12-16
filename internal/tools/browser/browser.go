@@ -3,7 +3,6 @@ package browser
 
 import (
 	"context"
-	"crypto/rand"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -892,28 +891,6 @@ func navigateTo(ctxID, rawURL string) (tools.Result, error) {
 		_ = s.page.Timeout(10 * time.Second).WaitStable(1 * time.Second)
 	}
 	return pageState(ctxID, "Navigated", s.currentTab)
-}
-
-// snapshotRefAttr is the DOM attribute takeSnapshot sets on elements so that
-// @eN refs resolve. The page's own scripts can read it, and session-replay or
-// analytics tools on the target may record it, so it is a random brand-free
-// name chosen once per process instead of a fixed scanner-identifying one. The
-// random part also keeps it from colliding with an attribute the page uses.
-var snapshotRefAttr = newSnapshotRefAttr()
-
-// snapshotRefAttrPlaceholder marks where the snapshot script uses the attribute.
-const snapshotRefAttrPlaceholder = "__SNAPSHOT_REF_ATTR__"
-
-func newSnapshotRefAttr() string {
-	const letters = "abcdefghijklmnopqrstuvwxyz"
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "data-qmvrtkzp" // system RNG failure only; still brand-free
-	}
-	for i := range b {
-		b[i] = letters[int(b[i])%len(letters)]
-	}
-	return "data-" + string(b)
 }
 
 func parseSelector(selector string) string {

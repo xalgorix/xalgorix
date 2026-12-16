@@ -21,7 +21,9 @@ func TestTargetFacingProbeSourcesHaveNoBrandLiterals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, "batch_probe.go", "probe_body_contract.go")
+	// The other agent files that build requests to the target.
+	files = append(files, "batch_probe.go", "probe_body_contract.go", "probe_hypothesis.go",
+		"authz_matrix.go", "oob_verify.go", "injection_point.go", "har_ingest.go")
 	checked := 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
@@ -54,7 +56,7 @@ func TestTargetFacingProbeSourcesHaveNoBrandLiterals(t *testing.T) {
 			return true
 		})
 	}
-	if checked < 5 {
+	if checked < 12 {
 		t.Fatalf("expected to scan the probe sources, scanned only %d files", checked)
 	}
 }
@@ -94,16 +96,32 @@ func TestProbeMarkersAreBrandFreeAndFresh(t *testing.T) {
 		t.Fatalf("XSS screen markers barely vary: %d distinct of 50", len(rawSeen))
 	}
 
+	// Same 21-character length as before: agents size identifiers around it.
+	timingShape := regexp.MustCompile(`^[a-z][a-z0-9]{4}[0-9a-f]{16}$`)
 	nonces := map[string]bool{}
 	for i := 0; i < 50; i++ {
 		n := newTimingNonce()
-		if strings.Contains(strings.ToLower(n), "xalg") || n == "" || n[0] < 'a' || n[0] > 'z' {
-			t.Fatalf("timing nonce %q must be letter-led and brand-free", n)
+		if !timingShape.MatchString(n) || strings.Contains(n, "xalg") {
+			t.Fatalf("timing nonce %q must be 21 brand-free characters, letter first", n)
 		}
 		nonces[n] = true
 	}
 	if len(nonces) != 50 {
 		t.Fatalf("timing nonces repeat: %d distinct of 50", len(nonces))
+	}
+
+	// Same shape as the fixed value it replaced, so validators react the same.
+	sentinelShape := regexp.MustCompile(`^[a-z]{8}_[a-z]{5}$`)
+	sentinels := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		s := newBodyContractSentinel()
+		if !sentinelShape.MatchString(s) || strings.Contains(s, "xalg") {
+			t.Fatalf("body-contract sentinel %q must be 8 letters, '_', 5 letters, brand-free", s)
+		}
+		sentinels[s] = true
+	}
+	if len(sentinels) < 45 {
+		t.Fatalf("body-contract sentinels barely vary: %d distinct of 50", len(sentinels))
 	}
 
 	soft := authBypassSoftURL("https://app.example", "/admin/users", "?page=2")

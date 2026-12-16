@@ -160,7 +160,7 @@ func (a *Agent) probeBodyContractTool(args map[string]string) (tools.Result, err
 	// fixed scanner-identifying literal, so the bodies in the target's logs do
 	// not fingerprint the scanner. It stays the same across fields so their
 	// responses remain comparable.
-	sentinel := randMarker()
+	sentinel := newBodyContractSentinel()
 
 	// Accepted-field discovery: add each candidate and classify by how the app's
 	// validation signature moves.
@@ -324,6 +324,14 @@ func cloneWith(m map[string]any, key string, val any) map[string]any {
 	}
 	out[key] = val
 	return out
+}
+
+// newBodyContractSentinel returns the call's benign string value: eight random
+// letters, an underscore and five more letters. That is the shape of the fixed
+// value it replaces, so length and character-class validators classify fields
+// the same way, and a letters-only pattern check never accepts it.
+func newBodyContractSentinel() string {
+	return randLetters(8) + "_" + randLetters(5)
 }
 
 // typeSwap returns a value of a different JSON type than v, so a type-validating
