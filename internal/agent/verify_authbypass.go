@@ -110,7 +110,7 @@ func (a *Agent) verifyAuthBypassTool(args map[string]string) (tools.Result, erro
 	// if it is also served, remember its body so a variant that merely returns
 	// that same shell is not mistaken for a reached protected handler.
 	catchAllNorm := ""
-	softURL := origin + canonicalPath + "-xalgorix-nonexistent-" + strconv.FormatInt(time.Now().UnixNano(), 36) + query
+	softURL := authBypassSoftURL(origin, canonicalPath, query)
 	if soft, softErr := a.sendRaw(httpclient.RawRequest{
 		Method: "GET", URL: softURL, FollowRedirects: false, TimeoutSec: 30,
 	}); softErr == nil && soft.StatusCode >= 200 && soft.StatusCode < 300 {
@@ -239,6 +239,14 @@ func authBypassVerdict(baseline, variant *httpclient.RawResponse, catchAllNorm s
 		return false
 	}
 	return true
+}
+
+// authBypassSoftURL returns the guaranteed-nonexistent sibling of the canonical
+// path used as the catch-all control. The suffix is a random brand-free token
+// plus a timestamp, so the path in the target's logs does not fingerprint the
+// scanner (the same shape verify_path_traversal uses for its 404 baseline).
+func authBypassSoftURL(origin, canonicalPath, query string) string {
+	return origin + canonicalPath + "-" + randMarker() + strconv.FormatInt(time.Now().UnixNano(), 36) + query
 }
 
 // authBypassVariants returns a bounded, deterministic set of equivalent-path

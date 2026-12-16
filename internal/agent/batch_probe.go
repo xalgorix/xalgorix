@@ -510,9 +510,7 @@ func (a *Agent) batchProbeXSSScreenOne(l *scanctx.LedgerStore, t batchProbeTarge
 	}
 	headers := a.probeAuthHeaders()
 
-	nonce := strconv.FormatInt(time.Now().UnixNano(), 36) + strconv.Itoa(randRange(1000, 9999))
-	rawMarker := "<xalg" + nonce + ">"
-	encodedMarker := "&lt;xalg" + nonce + "&gt;"
+	rawMarker, encodedMarker := xssScreenMarkers()
 
 	if stop := a.injectionRateGate(); stop != "" {
 		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
@@ -538,6 +536,15 @@ func (a *Agent) batchProbeXSSScreenOne(l *scanctx.LedgerStore, t batchProbeTarge
 		note = "marker reflected but HTML-ENCODED — output encoding present, not a candidate."
 	}
 	return batchProbeOutcome{state: batchProbeClean, endpoint: endpoint, parameter: parameter, note: note}
+}
+
+// xssScreenMarkers returns a fresh tag-shaped reflection marker and its
+// HTML-encoded form. The tag name is a random brand-free token (letter first,
+// so it parses as a tag), so the probe value in the target's logs does not
+// fingerprint the scanner.
+func xssScreenMarkers() (raw, encoded string) {
+	name := randMarker()
+	return "<" + name + ">", "&lt;" + name + "&gt;"
 }
 
 // writeBatchSection appends a titled block of lines when the block is non-empty.

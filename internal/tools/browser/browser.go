@@ -3,6 +3,7 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -893,9 +894,31 @@ func navigateTo(ctxID, rawURL string) (tools.Result, error) {
 	return pageState(ctxID, "Navigated", s.currentTab)
 }
 
+// snapshotRefAttr is the DOM attribute takeSnapshot sets on elements so that
+// @eN refs resolve. The page's own scripts can read it, and session-replay or
+// analytics tools on the target may record it, so it is a random brand-free
+// name chosen once per process instead of a fixed scanner-identifying one. The
+// random part also keeps it from colliding with an attribute the page uses.
+var snapshotRefAttr = newSnapshotRefAttr()
+
+// snapshotRefAttrPlaceholder marks where the snapshot script uses the attribute.
+const snapshotRefAttrPlaceholder = "__SNAPSHOT_REF_ATTR__"
+
+func newSnapshotRefAttr() string {
+	const letters = "abcdefghijklmnopqrstuvwxyz"
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "data-qmvrtkzp" // system RNG failure only; still brand-free
+	}
+	for i := range b {
+		b[i] = letters[int(b[i])%len(letters)]
+	}
+	return "data-" + string(b)
+}
+
 func parseSelector(selector string) string {
 	if strings.HasPrefix(selector, "@e") {
-		return fmt.Sprintf(`[data-xalgo-id="%s"]`, strings.TrimPrefix(selector, "@"))
+		return fmt.Sprintf(`[%s="%s"]`, snapshotRefAttr, strings.TrimPrefix(selector, "@"))
 	}
 	return selector
 }
@@ -1612,7 +1635,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 			if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
 			
 			let id = 'e' + counter++;
-			el.setAttribute('data-xalgo-id', id);
+			el.setAttribute('__SNAPSHOT_REF_ATTR__', id);
 			
 			let tag = el.tagName.toLowerCase();
 			let type = el.type ? '(' + el.type + ')' : '';
@@ -1631,7 +1654,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 				// Link label to its input
 				const forEl = el.htmlFor ? document.getElementById(el.htmlFor) : el.querySelector('input,select,textarea');
 				if (forEl) {
-					const forId = forEl.getAttribute('data-xalgo-id');
+					const forId = forEl.getAttribute('__SNAPSHOT_REF_ATTR__');
 					if (forId) text += ' → @' + forId;
 				}
 			} else {
@@ -1660,6 +1683,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 		
 		return output.join('\n');
 	}`
+	script = strings.ReplaceAll(script, snapshotRefAttrPlaceholder, snapshotRefAttr)
 
 	result, err := s.page.Eval(script)
 	if err != nil {

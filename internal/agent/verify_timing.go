@@ -294,12 +294,15 @@ func headerValue(headers map[string]string, name string) (string, bool) {
 	return "", false
 }
 
+// newTimingNonce returns a fresh per-request value for {{TIMING_NONCE}}. It is
+// brand-free (letter first, then random alphanumerics and hex), so the request
+// body in the target's logs does not fingerprint the scanner.
 func newTimingNonce() string {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err == nil {
-		return "xalg_" + hex.EncodeToString(raw)
+		return randMarker() + hex.EncodeToString(raw)
 	}
-	return "xalg_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return randMarker() + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 func shortSHA256(body string) string {

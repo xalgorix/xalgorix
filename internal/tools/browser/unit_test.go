@@ -10,8 +10,8 @@ import (
 
 func TestParseSelector_SemanticID(t *testing.T) {
 	tests := []struct{ in, want string }{
-		{"@e1", `[data-xalgo-id="e1"]`},
-		{"@e999", `[data-xalgo-id="e999"]`},
+		{"@e1", `[` + snapshotRefAttr + `="e1"]`},
+		{"@e999", `[` + snapshotRefAttr + `="e999"]`},
 	}
 	for _, tc := range tests {
 		if got := parseSelector(tc.in); got != tc.want {

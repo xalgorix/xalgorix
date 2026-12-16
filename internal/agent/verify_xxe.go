@@ -134,7 +134,7 @@ func (a *Agent) verifyXXETool(args map[string]string) (tools.Result, error) {
 	if err != nil {
 		return tools.Result{Error: "verify_xxe: " + err.Error()}, nil
 	}
-	missingURI := "file:///xalgorix-xxe-missing-" + markers.Nonce
+	missingURI := xxeMissingFileURI(markers)
 	baselineBody := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?><data>%s%s%s</data>", markers.Start, markers.Control, markers.End)
 	missingBody := xxeProbeDocument(missingURI, markers)
 	probeBody := xxeProbeDocument(fileURI, markers)
@@ -274,18 +274,28 @@ const (
 	xxeAnchorInvalid
 )
 
+// newXXEProbeMarkers returns four independent random 128-bit hex tokens: the
+// nonce that names the nonexistent control file and the start, end and control
+// anchors. They carry no fixed prefix, so the probe bodies in the target's logs
+// do not fingerprint the scanner, and because they are independent, an echoed
+// control-file URI never contains an anchor.
 func newXXEProbeMarkers() (xxeProbeMarkers, error) {
-	raw := make([]byte, 16)
+	raw := make([]byte, 64)
 	if _, err := rand.Read(raw); err != nil {
 		return xxeProbeMarkers{}, err
 	}
-	nonce := hex.EncodeToString(raw)
+	token := func(i int) string { return hex.EncodeToString(raw[i*16 : (i+1)*16]) }
 	return xxeProbeMarkers{
-		Nonce:   nonce,
-		Start:   "xalgorix-xxe-start-" + nonce,
-		End:     "xalgorix-xxe-end-" + nonce,
-		Control: "xalgorix-xxe-control-" + nonce,
+		Nonce:   token(0),
+		Start:   token(1),
+		End:     token(2),
+		Control: token(3),
 	}, nil
+}
+
+// xxeMissingFileURI is the external-entity URI of the nonexistent-file control.
+func xxeMissingFileURI(markers xxeProbeMarkers) string {
+	return "file:///" + markers.Nonce
 }
 
 func containsXXEFileControl(value string) bool {

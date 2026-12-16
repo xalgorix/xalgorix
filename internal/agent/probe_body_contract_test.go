@@ -76,11 +76,11 @@ func TestCandidateFields(t *testing.T) {
 }
 
 func TestTypeSwap(t *testing.T) {
-	if _, ok := typeSwap("hello").(int); !ok {
+	if _, ok := typeSwap("hello", "k3v9q2m7xz").(int); !ok {
 		t.Fatal("a string value should swap to a number")
 	}
-	if _, ok := typeSwap(42.0).(string); !ok {
-		t.Fatal("a non-string value should swap to a string")
+	if got, ok := typeSwap(42.0, "k3v9q2m7xz").(string); !ok || got != "k3v9q2m7xz" {
+		t.Fatalf("a non-string value should swap to the call's sentinel string, got %#v", typeSwap(42.0, "k3v9q2m7xz"))
 	}
 }
 

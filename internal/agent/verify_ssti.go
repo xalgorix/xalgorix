@@ -49,7 +49,7 @@ func (a *Agent) registerVerifySSTITool(reg *tools.Registry) {
 			{Name: "hypothesis_id", Description: "Optional ledger hypothesis id carrying an HTTP path (e.g. H-7). Its endpoint is used as the URL when 'url' is not given.", Required: false},
 			{Name: "url", Description: "Optional absolute URL (scheme://host/path) or path to test. Overrides the hypothesis endpoint. One of url or hypothesis_id is required.", Required: false},
 			{Name: "method", Description: "HTTP method. Default GET for inject_in=query, POST for inject_in=body.", Required: false},
-			{Name: "base_value", Description: "Benign base value for the baseline request (default 'xalg'). The template payloads are independent of it.", Required: false},
+			{Name: "base_value", Description: "Benign base value for the baseline request (default: a fresh random token). The template payloads are independent of it.", Required: false},
 			{Name: "inject_in", Description: "Where to place the payload: 'query' (default) or 'body'. Use 'body' for POST/PUT/PATCH JSON or form parameters (e.g. fields discovered by probe_body_contract).", Required: false},
 			{Name: "body_type", Description: "For inject_in=body: 'json' (default) or 'form'. Sets the Content-Type and how the parameter is encoded.", Required: false},
 			{Name: "base_body", Description: "For inject_in=body: an optional JSON object (or form-encoded string) of sibling fields to send alongside the injected parameter, e.g. the REQUIRED fields from probe_body_contract so the request validates.", Required: false},
@@ -231,13 +231,19 @@ func sstiEvalVerdict(baseline, probe, product string) (confirmed bool, note stri
 // randMarker returns a short, neutral, cryptographically-random lowercase
 // alphanumeric token for use as a probe value or a guaranteed-404 path segment.
 // It is deliberately brand-free: a fixed marker like "xalg" would let a target's
-// logs or WAF fingerprint the scanner. Falls back to a fixed-but-neutral token
-// only if the system RNG fails (never in practice).
+// logs or WAF fingerprint the scanner. The first character is always a letter,
+// so the token also works as an HTML tag or XML element name. Falls back to a
+// fixed-but-neutral token only if the system RNG fails (never in practice).
 func randMarker() string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	const letters = 26 // alphabet[:26] are the letters
 	b := make([]byte, 10)
 	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		limit := int64(len(alphabet))
+		if i == 0 {
+			limit = letters
+		}
+		n, err := rand.Int(rand.Reader, big.NewInt(limit))
 		if err != nil {
 			return "q7v2r9t4m0"
 		}
