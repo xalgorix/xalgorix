@@ -1295,7 +1295,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 			strings.Contains(cmd, "sleep(") || strings.Contains(cmd, "alert(") ||
 			strings.Contains(cmd, "<script>") || strings.Contains(cmd, "' or ") ||
 			strings.Contains(cmd, "' and ") || strings.Contains(cmd, "{{7*7}}") ||
-			strings.Contains(cmd, "etc/passwd") || strings.Contains(cmd, "xalg0r1x") ||
+			strings.Contains(cmd, "etc/passwd") ||
 			strings.Contains(cmd, "$ne") || strings.Contains(cmd, "$gt") ||
 			strings.Contains(cmd, "__proto__") || strings.Contains(cmd, "%0d%0a") ||
 			(strings.Contains(cmd, "content-length") && strings.Contains(cmd, "transfer-encoding"))

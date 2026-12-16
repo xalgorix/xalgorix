@@ -22,8 +22,6 @@ var bodyContractCandidates = []string{
 	"query", "q", "search", "page", "limit", "data", "value", "enabled",
 }
 
-const bodyContractSentinel = "xalgorix_probe"
-
 // registerProbeBodyContractTool installs probe_body_contract: a deterministic
 // JSON body-contract discovery tool. arjun and the surface machinery only see
 // query/form parameters, so a JSON API that answers a bare request with its own
@@ -158,10 +156,16 @@ func (a *Agent) probeBodyContractTool(args map[string]string) (tools.Result, err
 		}
 	}
 
+	// One benign string value for the whole call: a fresh random token, not a
+	// fixed scanner-identifying literal, so the bodies in the target's logs do
+	// not fingerprint the scanner. It stays the same across fields so their
+	// responses remain comparable.
+	sentinel := newBodyContractSentinel()
+
 	// Accepted-field discovery: add each candidate and classify by how the app's
 	// validation signature moves.
 	for _, f := range candidateFields(args["fields"], base) {
-		added := cloneWith(base, f, bodyContractSentinel)
+		added := cloneWith(base, f, sentinel)
 		r, stop := send(added)
 		if stop != "" {
 			break
@@ -179,7 +183,7 @@ func (a *Agent) probeBodyContractTool(args map[string]string) (tools.Result, err
 
 	// Type probing: swap each seed field's JSON type and see if validation reacts.
 	for _, f := range seedFields {
-		swapped := cloneWith(base, f, typeSwap(base[f]))
+		swapped := cloneWith(base, f, typeSwap(base[f], sentinel))
 		r, stop := send(swapped)
 		if stop != "" {
 			break
@@ -322,14 +326,23 @@ func cloneWith(m map[string]any, key string, val any) map[string]any {
 	return out
 }
 
+// newBodyContractSentinel returns the call's benign string value: eight random
+// letters, an underscore and five more letters. That is the shape of the fixed
+// value it replaces, so length and character-class validators classify fields
+// the same way, and a letters-only pattern check never accepts it.
+func newBodyContractSentinel() string {
+	return randLetters(8) + "_" + randLetters(5)
+}
+
 // typeSwap returns a value of a different JSON type than v, so a type-validating
-// endpoint reacts: strings become a number, everything else becomes a string.
-func typeSwap(v any) any {
+// endpoint reacts: strings become a number, everything else becomes the
+// call's sentinel string.
+func typeSwap(v any, sentinel string) any {
 	switch v.(type) {
 	case string:
 		return 12345
 	default:
-		return bodyContractSentinel
+		return sentinel
 	}
 }
 

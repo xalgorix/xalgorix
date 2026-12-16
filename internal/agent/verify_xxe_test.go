@@ -71,10 +71,11 @@ func TestLooksLikeFileLeak(t *testing.T) {
 
 func TestXXEDifferentialLeakVerdict(t *testing.T) {
 	markers := xxeProbeMarkers{
-		Nonce:   "0123456789abcdef",
-		Start:   "xalgorix-xxe-start-0123456789abcdef",
-		End:     "xalgorix-xxe-end-0123456789abcdef",
-		Control: "xalgorix-xxe-control-0123456789abcdef",
+		// Same shape as newXXEProbeMarkers: independent 32-hex tokens, no prefix.
+		Nonce:   "0123456789abcdef0123456789abcdef",
+		Start:   "5f1c9e7a3b2d4c6e8a0b1d3f5e7c9a2b",
+		End:     "a4e6c8b0d2f4e6a8c0b2d4f6e8a0c2b4",
+		Control: "7d9b1f3e5c7a9d1b3f5e7c9a1d3b5f7e",
 	}
 	anchored := func(value string) string {
 		return "response:" + markers.Start + value + markers.End + ":done"

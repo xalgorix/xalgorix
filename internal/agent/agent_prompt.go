@@ -1368,17 +1368,17 @@ If API credentials provided (e.g., "API: am_us_xxx, username: agentmail"):
 STEP-BY-STEP WORKFLOW:
 
 Step 1 - Create email inbox:
-  agentmail action=create_inbox username=xalgotest123
-  → Saves: inbox_id=XXX, email=xalgotest123@agentmail.to
+  agentmail action=create_inbox   (omit username: the inbox gets a random address)
+  → Saves: inbox_id=XXX, email=EMAIL_A (the address create_inbox returned; use it below)
 
 Step 2 - Navigate to signup page:
   browser_action command=launch url=https://TARGET/signup
   browser_action command=snapshot → identify all form fields
 
 Step 3 - Fill the registration form:
-  browser_action command=fill_form fields=email=xalgotest123@agentmail.to|password=SecureP@ss123!|name=Test User
+  browser_action command=fill_form fields=email=EMAIL_A|password=SecureP@ss123!|name=Test User
   OR fill fields individually:
-  browser_action command=type selector=@e3 text=xalgotest123@agentmail.to
+  browser_action command=type selector=@e3 text=EMAIL_A
   browser_action command=type selector=@e5 text=SecureP@ss123!
   browser_action command=type selector=@e7 text=Test User
 
@@ -1398,17 +1398,17 @@ Step 6 - Complete verification:
 
 Step 7 - Login with account A and save as named session:
   browser_action command=goto url=https://TARGET/login
-  browser_action command=fill_form fields=email=xalgotest123@agentmail.to|password=SecureP@ss123!
+  browser_action command=fill_form fields=email=EMAIL_A|password=SecureP@ss123!
   browser_action command=submit
   browser_action command=wait text=navigation
   browser_action command=get_cookies → capture session
   browser_action command=save_session session_name=user_a
 
 Step 8 - Create second account and save as separate session:
-  → Create a SECOND account using agentmail (different email, e.g. xalgotest456@agentmail.to)
+  → Create a SECOND account using agentmail (a second create_inbox call → EMAIL_B)
   → Complete signup + verification flow for account B
   browser_action command=goto url=https://TARGET/login
-  browser_action command=fill_form fields=email=xalgotest456@agentmail.to|password=SecureP@ss456!
+  browser_action command=fill_form fields=email=EMAIL_B|password=SecureP@ss456!
   browser_action command=submit
   browser_action command=wait text=navigation
   browser_action command=save_session session_name=user_b

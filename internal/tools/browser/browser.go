@@ -895,7 +895,7 @@ func navigateTo(ctxID, rawURL string) (tools.Result, error) {
 
 func parseSelector(selector string) string {
 	if strings.HasPrefix(selector, "@e") {
-		return fmt.Sprintf(`[data-xalgo-id="%s"]`, strings.TrimPrefix(selector, "@"))
+		return fmt.Sprintf(`[%s="%s"]`, snapshotRefAttr, strings.TrimPrefix(selector, "@"))
 	}
 	return selector
 }
@@ -1612,7 +1612,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 			if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
 			
 			let id = 'e' + counter++;
-			el.setAttribute('data-xalgo-id', id);
+			el.setAttribute('__SNAPSHOT_REF_ATTR__', id);
 			
 			let tag = el.tagName.toLowerCase();
 			let type = el.type ? '(' + el.type + ')' : '';
@@ -1631,7 +1631,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 				// Link label to its input
 				const forEl = el.htmlFor ? document.getElementById(el.htmlFor) : el.querySelector('input,select,textarea');
 				if (forEl) {
-					const forId = forEl.getAttribute('data-xalgo-id');
+					const forId = forEl.getAttribute('__SNAPSHOT_REF_ATTR__');
 					if (forId) text += ' → @' + forId;
 				}
 			} else {
@@ -1660,6 +1660,7 @@ func takeSnapshot(ctxID string) (tools.Result, error) {
 		
 		return output.join('\n');
 	}`
+	script = strings.ReplaceAll(script, snapshotRefAttrPlaceholder, snapshotRefAttr)
 
 	result, err := s.page.Eval(script)
 	if err != nil {

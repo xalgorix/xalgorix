@@ -294,12 +294,17 @@ func headerValue(headers map[string]string, name string) (string, bool) {
 	return "", false
 }
 
+// newTimingNonce returns a fresh per-request value for {{TIMING_NONCE}}. It is
+// brand-free (five random alphanumerics, letter first, then 16 hex), so the
+// request body in the target's logs does not fingerprint the scanner. It keeps
+// the old 21-character length because agents use it inside identifiers that
+// some databases cap tightly (Oracle 12.1 and earlier: 30 bytes).
 func newTimingNonce() string {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err == nil {
-		return "xalg_" + hex.EncodeToString(raw)
+		return randMarker()[:5] + hex.EncodeToString(raw)
 	}
-	return "xalg_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return randMarker()[:5] + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 func shortSHA256(body string) string {

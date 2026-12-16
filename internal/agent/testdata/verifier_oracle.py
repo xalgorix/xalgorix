@@ -99,7 +99,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             value = match.group(1)
             if "&xxe;" in value:
-                if self.path == "/xxe/unstable" and "xalgorix-xxe-missing-" not in raw:
+                # Only the requested-file probes vary; the nonexistent-file
+                # control (file:///<random nonce>) gets the stable placeholder.
+                if self.path == "/xxe/unstable" and "file:///oracle/" in raw:
                     unstable_counter += 1
                     replacement = "volatile-substitution-" + str(unstable_counter)
                 else:
