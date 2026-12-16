@@ -13,7 +13,8 @@ const (
 
 // randToken returns n cryptographically-random characters, the first drawn
 // from first and the rest from rest. It never returns a token that happens to
-// contain the scanner's brand prefix. ok is false only if the system RNG fails.
+// contain the scanner's brand prefix. ok is false if the system RNG fails or,
+// never in practice, if eight draws in a row all contain the prefix.
 func randToken(n int, first, rest string) (token string, ok bool) {
 	for attempt := 0; attempt < 8; attempt++ {
 		b := make([]byte, n)
