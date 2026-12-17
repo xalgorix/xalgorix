@@ -1405,6 +1405,38 @@ func TestCheckFalsePositive_OpenAPISpecExposure(t *testing.T) {
 			"200 OK",
 			false,
 		},
+		// Regression: a proven RCE whose description merely MENTIONS the OpenAPI
+		// spec must not be dropped. The spec keyword lives only in the body, and
+		// the title is an exploitation class — the gate must not fire.
+		{
+			"rce with incidental openapi mention in description",
+			"Unauthenticated Python eval() RCE via /eval?s= parameter",
+			"Remote code execution through unsanitised eval(); the parameter is advertised by the OpenAPI spec but that is incidental — the payload returns uid=0(root).",
+			"critical",
+			"curl '/eval?s=__import__(\"os\").popen(\"id\").read()' returned uid=0(root) gid=0(root)",
+			false,
+		},
+		// Regression: header-based SQLi whose write-up references the API spec.
+		// Title is an injection class → exploitation guard keeps it.
+		{
+			"sqli referencing api spec in description",
+			"SQL Injection in X-Auth-Token header on /user/{user}",
+			"Boolean/UNION SQLi via the X-Auth-Token header, which the API specification documents as a string — full users table dumped.",
+			"critical",
+			"UNION SELECT dumped users table: admin:5f4dcc3b..., current_user() confirmed",
+			false,
+		},
+		// Guard belt-and-suspenders: even if the TITLE names the spec, an
+		// exploitation class (injection reachable through the Swagger endpoint)
+		// is not a by-design exposure.
+		{
+			"exploitation whose title also names the spec",
+			"SQL Injection reachable via the Swagger try-it-out console",
+			"The Swagger UI proxies parameters straight into a query.",
+			"high",
+			"' UNION SELECT version() -- dumped database version via swagger console",
+			false,
+		},
 	}
 
 	for _, tt := range tests {
