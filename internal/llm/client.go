@@ -1130,21 +1130,46 @@ func hasOllamaPort(rawURL string) bool {
 	return err == nil && parsed.Port() == "11434"
 }
 
-// ollamaReasoningEffort maps the global setting to Ollama's supported
-// OpenAI-compatible values. Ollama has no xhigh level, so xhigh degrades to
-// high instead of sending a value the runtime may reject.
-func (c *Client) ollamaReasoningEffort(endpoint string) string {
-	if !c.usesOllamaAPI(endpoint) {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(c.cfg.ReasoningEffort)) {
+// normalizeReasoningEffort maps the configured reasoning effort to the values
+// accepted on the OpenAI-compatible chat path. There is no xhigh level there,
+// so xhigh degrades to high instead of sending a value the runtime may reject;
+// unknown or empty values yield "" so the field is omitted from the request.
+func normalizeReasoningEffort(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "none", "low", "medium", "high":
-		return strings.ToLower(strings.TrimSpace(c.cfg.ReasoningEffort))
+		return strings.ToLower(strings.TrimSpace(v))
 	case "xhigh":
 		return "high"
 	default:
 		return ""
 	}
+}
+
+// ollamaReasoningEffort returns the mapped reasoning effort for Ollama
+// endpoints, which always accept the field, and "" for every other endpoint.
+func (c *Client) ollamaReasoningEffort(endpoint string) string {
+	if !c.usesOllamaAPI(endpoint) {
+		return ""
+	}
+	return normalizeReasoningEffort(c.cfg.ReasoningEffort)
+}
+
+// chatReasoningEffort returns the reasoning_effort to send on the
+// OpenAI-compatible chat/completions path. Ollama endpoints always receive the
+// mapped value. Other OpenAI-compatible endpoints receive it only when the
+// operator opts in via XALGORIX_SEND_REASONING_EFFORT, because some providers
+// reject an unrecognized reasoning_effort field.
+func (c *Client) chatReasoningEffort(endpoint string) string {
+	if c.cfg == nil {
+		return ""
+	}
+	if effort := c.ollamaReasoningEffort(endpoint); effort != "" {
+		return effort
+	}
+	if c.cfg.SendChatReasoningEffort {
+		return normalizeReasoningEffort(c.cfg.ReasoningEffort)
+	}
+	return ""
 }
 
 func apiErrorHasStatus(errStr string, status int) bool {
@@ -1502,7 +1527,7 @@ func (c *Client) buildChatRequest(model string, messages []Message, endpoint str
 		Model:           model,
 		Messages:        messages,
 		Stream:          stream,
-		ReasoningEffort: c.ollamaReasoningEffort(endpoint),
+		ReasoningEffort: c.chatReasoningEffort(endpoint),
 	}
 	if stream {
 		req.StreamOptions = &streamOptions{IncludeUsage: true}

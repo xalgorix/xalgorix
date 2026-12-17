@@ -256,6 +256,113 @@ func TestOllamaReasoningEffortNormalization(t *testing.T) {
 	}
 }
 
+func TestChatReasoningEffort(t *testing.T) {
+	const openaiEP = "https://api.openai.com/v1/chat/completions"
+	const ollamaEP = "http://localhost:11434/v1/chat/completions"
+	tests := []struct {
+		name     string
+		cfg      config.Config
+		endpoint string
+		want     string
+	}{
+		{
+			name:     "ollama always sends regardless of flag",
+			cfg:      config.Config{ReasoningEffort: "medium"},
+			endpoint: ollamaEP,
+			want:     "medium",
+		},
+		{
+			name:     "non-ollama omitted when flag off",
+			cfg:      config.Config{LLMProvider: "openai", ReasoningEffort: "high"},
+			endpoint: openaiEP,
+			want:     "",
+		},
+		{
+			name:     "non-ollama sent when flag on",
+			cfg:      config.Config{LLMProvider: "openai", ReasoningEffort: "high", SendChatReasoningEffort: true},
+			endpoint: openaiEP,
+			want:     "high",
+		},
+		{
+			name:     "non-ollama flag on maps xhigh to high",
+			cfg:      config.Config{LLMProvider: "openai", ReasoningEffort: "xhigh", SendChatReasoningEffort: true},
+			endpoint: openaiEP,
+			want:     "high",
+		},
+		{
+			name:     "non-ollama flag on but empty effort omitted",
+			cfg:      config.Config{LLMProvider: "openai", ReasoningEffort: "", SendChatReasoningEffort: true},
+			endpoint: openaiEP,
+			want:     "",
+		},
+		{
+			name:     "non-ollama flag on but unknown effort omitted",
+			cfg:      config.Config{LLMProvider: "openai", ReasoningEffort: "bogus", SendChatReasoningEffort: true},
+			endpoint: openaiEP,
+			want:     "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewClient(&tc.cfg)
+			if got := client.chatReasoningEffort(tc.endpoint); got != tc.want {
+				t.Fatalf("chatReasoningEffort() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDoChat_SendsReasoningEffortOnChatPathWhenOptIn(t *testing.T) {
+	tests := []struct {
+		name          string
+		effort        string
+		sendChat      bool
+		wantEffort    string
+		wantFieldSent bool
+	}{
+		{name: "opt-in high", effort: "high", sendChat: true, wantEffort: "high", wantFieldSent: true},
+		{name: "opt-in xhigh normalizes", effort: "xhigh", sendChat: true, wantEffort: "high", wantFieldSent: true},
+		{name: "opt-in empty omitted", effort: "", sendChat: true, wantFieldSent: false},
+		{name: "default off omitted", effort: "high", sendChat: false, wantFieldSent: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				LLM:                     "reasoning-model:latest",
+				LLMProvider:             "openai",
+				APIBase:                 "http://llm.example/v1",
+				ReasoningEffort:         tc.effort,
+				SendChatReasoningEffort: tc.sendChat,
+				MaxOutputTokens:         2048,
+			}
+			client := NewClient(cfg)
+			var captured map[string]any
+			client.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if err := json.NewDecoder(req.Body).Decode(&captured); err != nil {
+					t.Fatalf("decode request body: %v", err)
+				}
+				return jsonResponse(http.StatusOK, `{"choices":[{"message":{"content":"ok"}}]}`), nil
+			})
+
+			got, err := client.doChat([]Message{{Role: "user", Content: "test"}})
+			if err != nil {
+				t.Fatalf("doChat: %v", err)
+			}
+			if got != "ok" {
+				t.Fatalf("response = %q, want ok", got)
+			}
+			effort, fieldSent := captured["reasoning_effort"]
+			if fieldSent != tc.wantFieldSent {
+				t.Fatalf("reasoning_effort present = %v, want %v; body=%v", fieldSent, tc.wantFieldSent, captured)
+			}
+			if fieldSent && effort != tc.wantEffort {
+				t.Fatalf("reasoning_effort = %v, want %q", effort, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func TestDoChat_SendsReasoningEffortOnlyToOllama(t *testing.T) {
 	tests := []struct {
 		name          string
