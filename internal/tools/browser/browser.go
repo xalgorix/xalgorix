@@ -511,9 +511,10 @@ func ensureBrowser(ctxID, proxy string) error {
 	// Pages Chromium opens on its own (window.open, target=_blank links,
 	// service workers) get no per-tab override, so give the process the
 	// scan's User-Agent too; otherwise their requests carry the headless
-	// browser's default. Chromium drops a switch value outside printable
-	// ASCII and then sends an empty User-Agent, which is worse than its
-	// default, so such a value is left to the per-tab override.
+	// browser's default. Chromium drops a non-ASCII switch value and then
+	// sends an empty User-Agent, which is worse than its default, and ignores
+	// one with control characters, so only printable ASCII is passed here;
+	// anything else is left to the per-tab override.
 	if ua := config.Get().EffectiveScanUserAgent(); printableASCII(ua) {
 		ln = ln.Set("user-agent", ua)
 	} else {
@@ -881,14 +882,15 @@ func openTab(ctxID string, s *browserStore) (*rod.Page, string, error) {
 
 	// Present the same User-Agent as the agent's HTTP client, so headless and
 	// direct traffic share one identity: anonymous by default, or the
-	// operator's configured UA. rod emulates a default device on every page
-	// it attaches (MustPage, Pages, PageFromTarget), which sets its own fixed
-	// User-Agent over the launch flag, so a page attached any other way needs
-	// this override too.
+	// operator's configured UA. rod emulates a default device, with its own
+	// fixed User-Agent, on every page it attaches (MustPage, Pages,
+	// PageFromTarget), replacing the launch flag's value, so every page
+	// attached through rod needs this override. Pages Chromium opens itself
+	// are not attached and keep the launch flag's User-Agent.
 	if err := p.SetUserAgent(&proto.NetworkSetUserAgentOverride{
 		UserAgent: config.Get().EffectiveScanUserAgent(),
 	}); err != nil {
-		_ = p.Close()
+		_ = p.Timeout(2 * time.Second).Close()
 		return nil, "", fmt.Errorf("set tab User-Agent: %w", err)
 	}
 

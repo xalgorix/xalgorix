@@ -101,10 +101,16 @@ func TestBrowserTabsUseScanUserAgent(t *testing.T) {
 func TestBrowserNonASCIIUserAgentKeepsPopupUserAgent(t *testing.T) {
 	eAcute, enDash := string(rune(0xe9)), string(rune(0x2013))
 	setScanUserAgent(t, "TabCheck/1.0 (h"+eAcute+" "+enDash+" test)")
+	want := config.Get().EffectiveScanUserAgent()
 	site := newUARecorder(t)
 
 	ctxID := "int-tab-user-agent-nonascii"
 	launchCtx(t, ctxID, site.srv.URL+"/first")
+	// The per-tab override still applies the configured value to the
+	// document request of a tab the tool opens.
+	if got := site.agents("/first"); len(got) == 0 || got[0] != want {
+		t.Errorf("/first sent User-Agent %q, want %q", got, want)
+	}
 	for _, ua := range site.openPopup(t, ctxID, "/popup") {
 		if ua == "" {
 			t.Error("popup sent an empty User-Agent")
