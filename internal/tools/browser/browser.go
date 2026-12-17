@@ -506,11 +506,19 @@ func ensureBrowser(ctxID, proxy string) error {
 		Set("disable-gpu").
 		Set("disable-web-security").           // Allow cross-origin for testing
 		Set("allow-running-insecure-content"). // Allow mixed content
-		Set("window-size", "1920,1080").
-		// Pages Chromium opens on its own (window.open, target=_blank links)
-		// get no per-tab override, so give the process the scan's User-Agent
-		// too; otherwise their requests carry the headless browser's default.
-		Set("user-agent", config.Get().EffectiveScanUserAgent())
+		Set("window-size", "1920,1080")
+
+	// Pages Chromium opens on its own (window.open, target=_blank links,
+	// service workers) get no per-tab override, so give the process the
+	// scan's User-Agent too; otherwise their requests carry the headless
+	// browser's default. Chromium drops a switch value outside printable
+	// ASCII and then sends an empty User-Agent, which is worse than its
+	// default, so such a value is left to the per-tab override.
+	if ua := config.Get().EffectiveScanUserAgent(); printableASCII(ua) {
+		ln = ln.Set("user-agent", ua)
+	} else {
+		log.Printf("[browser] scan User-Agent has characters outside printable ASCII; pages the target opens itself keep Chromium's default User-Agent")
+	}
 
 	// Load extension if extracted successfully
 	if extDir != "" {
@@ -850,7 +858,10 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 		return tools.Result{}, err
 	}
 
-	p, tabID := openTab(ctxID, s)
+	p, tabID, err := openTab(ctxID, s)
+	if err != nil {
+		return tools.Result{}, err
+	}
 
 	if rawURL != "" {
 		err := p.Timeout(20 * time.Second).Navigate(rawURL)
@@ -865,18 +876,21 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 // openTab opens a page in the context's browser, applies the setup every tab
 // needs, and makes it the current tab. launch and new_tab both open tabs
 // through here so a new tab behaves like the first one.
-func openTab(ctxID string, s *browserStore) (*rod.Page, string) {
+func openTab(ctxID string, s *browserStore) (*rod.Page, string, error) {
 	p := s.browser.MustPage()
 
 	// Present the same User-Agent as the agent's HTTP client, so headless and
 	// direct traffic share one identity: anonymous by default, or the
-	// operator's configured UA. Without this a tab keeps the browser
-	// library's default device UA. The launch flag in ensureBrowser covers
-	// pages Chromium opens on its own; this override also picks up a UA
-	// changed in the settings after the browser started.
-	p.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{
+	// operator's configured UA. rod emulates a default device on every page
+	// it attaches (MustPage, Pages, PageFromTarget), which sets its own fixed
+	// User-Agent over the launch flag, so a page attached any other way needs
+	// this override too.
+	if err := p.SetUserAgent(&proto.NetworkSetUserAgentOverride{
 		UserAgent: config.Get().EffectiveScanUserAgent(),
-	})
+	}); err != nil {
+		_ = p.Close()
+		return nil, "", fmt.Errorf("set tab User-Agent: %w", err)
+	}
 
 	tabID := fmt.Sprintf("tab_%d", s.nextTab)
 	s.nextTab++
@@ -890,7 +904,20 @@ func openTab(ctxID string, s *browserStore) (*rod.Page, string) {
 	setupDialogHandler(ctxID, p)
 	setupConsoleHandler(ctxID, p)
 
-	return p, tabID
+	return p, tabID, nil
+}
+
+// printableASCII reports whether s is non-empty and only uses 0x20-0x7E.
+func printableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func navigateTo(ctxID, rawURL string) (tools.Result, error) {
@@ -1802,7 +1829,10 @@ func newTab(ctxID, rawURL string) (tools.Result, error) {
 	}
 	rawURL = strings.TrimSpace(rawURL)
 
-	p, tabID := openTab(ctxID, s)
+	p, tabID, err := openTab(ctxID, s)
+	if err != nil {
+		return tools.Result{}, err
+	}
 
 	if rawURL != "" {
 		err := p.Timeout(20 * time.Second).Navigate(rawURL)
