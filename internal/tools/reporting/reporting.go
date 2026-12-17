@@ -3184,16 +3184,39 @@ func checkFalsePositive(title, description, severity, proof string) string {
 	// served on production and linked from public docs. Exposed FIELD/PARAMETER
 	// NAMES (api_key, webhook_secret) are schema labels, NOT secret values. Reject
 	// unless an actual secret VALUE is exposed.
-	isAPIDocs := strings.Contains(lower, "openapi") ||
-		strings.Contains(lower, "swagger") ||
-		strings.Contains(lower, "/openapi.json") ||
-		strings.Contains(lower, "api documentation") ||
-		strings.Contains(lower, "api specification") ||
-		strings.Contains(lower, "api spec") ||
-		strings.Contains(lower, "redoc") ||
-		strings.Contains(lower, "api-docs") ||
-		strings.Contains(lower, "wadl")
-	if isAPIDocs && isHighSev {
+	//
+	// The finding's CLASS lives in its TITLE, so match the spec keywords on the
+	// title only. A passing mention of the spec inside the DESCRIPTION of an
+	// exploitation finding — e.g. an RCE or SQLi whose write-up notes "the
+	// parameter is documented in the OpenAPI spec" — must not be reclassified as a
+	// by-design spec exposure and silently dropped. As a second guard, never fire
+	// on an active-exploitation class even when the title itself names the spec.
+	titleLower := strings.ToLower(title)
+	isAPIDocs := strings.Contains(titleLower, "openapi") ||
+		strings.Contains(titleLower, "swagger") ||
+		strings.Contains(titleLower, "/openapi.json") ||
+		strings.Contains(titleLower, "api documentation") ||
+		strings.Contains(titleLower, "api specification") ||
+		strings.Contains(titleLower, "api spec") ||
+		strings.Contains(titleLower, "redoc") ||
+		strings.Contains(titleLower, "api-docs") ||
+		strings.Contains(titleLower, "wadl")
+	exploitationClass := []string{
+		"rce", "remote code execution", "code execution", "command injection",
+		"os command", "sql injection", "sqli", "xxe", "xml external entity",
+		"ssrf", "server-side request forgery", "ssti", "template injection",
+		"deserial", "path traversal", "directory traversal", "file inclusion",
+		"lfi", "rfi", "cross-site scripting", "xss", "injection",
+		"authentication bypass", "auth bypass",
+	}
+	isExploitation := false
+	for _, c := range exploitationClass {
+		if strings.Contains(titleLower, c) {
+			isExploitation = true
+			break
+		}
+	}
+	if isAPIDocs && isHighSev && !isExploitation {
 		lp := strings.ToLower(proof)
 		// A real leak = actual secret VALUES embedded in the spec, not field names.
 		valueLeak := []string{"sk_live", "sk_test", "bearer ey", "aws_secret", "akia",
