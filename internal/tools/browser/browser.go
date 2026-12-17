@@ -508,6 +508,19 @@ func ensureBrowser(ctxID, proxy string) error {
 		Set("allow-running-insecure-content"). // Allow mixed content
 		Set("window-size", "1920,1080")
 
+	// Pages Chromium opens on its own (window.open, target=_blank links,
+	// service workers) get no per-tab override, so give the process the
+	// scan's User-Agent too; otherwise their requests carry the headless
+	// browser's default. Chromium drops a non-ASCII switch value and then
+	// sends an empty User-Agent, which is worse than its default, and ignores
+	// one with control characters, so only printable ASCII is passed here;
+	// anything else is left to the per-tab override.
+	if ua := config.Get().EffectiveScanUserAgent(); printableASCII(ua) {
+		ln = ln.Set("user-agent", ua)
+	} else {
+		log.Printf("[browser] scan User-Agent has characters outside printable ASCII; pages the target opens itself keep Chromium's default User-Agent")
+	}
+
 	// Load extension if extracted successfully
 	if extDir != "" {
 		ln = ln.
@@ -846,25 +859,10 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 		return tools.Result{}, err
 	}
 
-	p := s.browser.MustPage()
-	tabID := fmt.Sprintf("tab_%d", s.nextTab)
-	s.nextTab++
-	s.pages[tabID] = p
-	s.currentTab = tabID
-	s.page = p
-
-	// Auto-dismiss JavaScript dialogs (alert/confirm/prompt) to prevent
-	// page.Eval() from blocking forever in headless mode during XSS testing,
-	// and record them as execution proof for verify_xss.
-	setupDialogHandler(ctxID, p)
-	setupConsoleHandler(ctxID, p)
-
-	// Set a realistic user agent for login flows, shared with the agent's HTTP
-	// client so headless and direct traffic present the same identity and the
-	// scan stays anonymous (or carries the operator's configured UA) everywhere.
-	s.page.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{
-		UserAgent: config.Get().EffectiveScanUserAgent(),
-	})
+	p, tabID, err := openTab(ctxID, s)
+	if err != nil {
+		return tools.Result{}, err
+	}
 
 	if rawURL != "" {
 		err := p.Timeout(20 * time.Second).Navigate(rawURL)
@@ -874,6 +872,54 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 	}
 
 	return pageState(ctxID, "Browser launched", tabID)
+}
+
+// openTab opens a page in the context's browser, applies the setup every tab
+// needs, and makes it the current tab. launch and new_tab both open tabs
+// through here so a new tab behaves like the first one.
+func openTab(ctxID string, s *browserStore) (*rod.Page, string, error) {
+	p := s.browser.MustPage()
+
+	// Present the same User-Agent as the agent's HTTP client, so headless and
+	// direct traffic share one identity: anonymous by default, or the
+	// operator's configured UA. rod emulates a default device, with its own
+	// fixed User-Agent, on every page it attaches (MustPage, Pages,
+	// PageFromTarget), replacing the launch flag's value, so every page
+	// attached through rod needs this override. Pages Chromium opens itself
+	// are not attached and keep the launch flag's User-Agent.
+	if err := p.SetUserAgent(&proto.NetworkSetUserAgentOverride{
+		UserAgent: config.Get().EffectiveScanUserAgent(),
+	}); err != nil {
+		_ = p.Timeout(2 * time.Second).Close()
+		return nil, "", fmt.Errorf("set tab User-Agent: %w", err)
+	}
+
+	tabID := fmt.Sprintf("tab_%d", s.nextTab)
+	s.nextTab++
+	s.pages[tabID] = p
+	s.currentTab = tabID
+	s.page = p
+
+	// Auto-dismiss JavaScript dialogs (alert/confirm/prompt) to prevent
+	// page.Eval() from blocking forever in headless mode during XSS testing,
+	// record them as execution proof for verify_xss, and capture console output.
+	setupDialogHandler(ctxID, p)
+	setupConsoleHandler(ctxID, p)
+
+	return p, tabID, nil
+}
+
+// printableASCII reports whether s is non-empty and only uses 0x20-0x7E.
+func printableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func navigateTo(ctxID, rawURL string) (tools.Result, error) {
@@ -1785,16 +1831,10 @@ func newTab(ctxID, rawURL string) (tools.Result, error) {
 	}
 	rawURL = strings.TrimSpace(rawURL)
 
-	p := s.browser.MustPage()
-	tabID := fmt.Sprintf("tab_%d", s.nextTab)
-	s.nextTab++
-	s.pages[tabID] = p
-	s.currentTab = tabID
-	s.page = p
-
-	// Auto-dismiss JavaScript dialogs on new tabs too, and capture console output
-	setupDialogHandler(ctxID, p)
-	setupConsoleHandler(ctxID, p)
+	p, tabID, err := openTab(ctxID, s)
+	if err != nil {
+		return tools.Result{}, err
+	}
 
 	if rawURL != "" {
 		err := p.Timeout(20 * time.Second).Navigate(rawURL)
