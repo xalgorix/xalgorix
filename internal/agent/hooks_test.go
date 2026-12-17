@@ -1563,22 +1563,64 @@ func TestRepeatDetector_ResetOnSuccessLeavesRepeatCounters(t *testing.T) {
 	}
 }
 
-func TestRepeatDetector_CeilingAbortsLoop(t *testing.T) {
+// A single fixated call must PIVOT the agent to different work, not finish the
+// whole scan. The old behavior force-finished the scan after a few ignored
+// nudges, so one stuck task (e.g. a stale-token loop on one endpoint) killed an
+// otherwise-productive run with most coverage unfinished.
+func TestRepeatDetector_SameCallPivotsBeforeKilling(t *testing.T) {
 	state := NewScanState()
 	args := map[string]string{"tool_name": "terminal_execute", "command": "curl -sk https://example.com/api"}
 
-	var finalMessage string
-	for i := 0; i < 25; i++ {
+	sawPivot := false
+	for i := 0; i < 20; i++ {
 		hookStuckTracker(state, args)
 		res := hookStuckNudge(state, args)
-		if res.EmitMessage != "" {
-			finalMessage = res.EmitMessage
+		// No scan-killing result may appear before the agent is pivoted — a
+		// single fixation must never finish the scan.
+		if res.StopReason != "" || res.EmitMessage != "" {
+			t.Fatalf("iteration %d: a single fixation must pivot, not finish the scan; got StopReason=%q EmitMessage=%q", i, res.StopReason, res.EmitMessage)
+		}
+		if strings.Contains(res.Nudge, "TASK ABANDONED") {
+			if !res.ForceSkip {
+				t.Fatal("abandon-task pivot must ForceSkip the redundant call")
+			}
+			sawPivot = true
+			break
+		}
+	}
+	if !sawPivot {
+		t.Fatal("expected a TASK ABANDONED pivot within 20 identical calls")
+	}
+}
+
+// A genuinely wedged agent that re-fixates on the SAME call across several
+// abandon cycles — never doing different work — must still be finalized so it
+// cannot burn the whole scan budget on one unbreakable loop.
+func TestRepeatDetector_UltimateBackstopFinalizes(t *testing.T) {
+	state := NewScanState()
+	args := map[string]string{"tool_name": "terminal_execute", "command": "curl -sk https://example.com/api"}
+
+	pivots := 0
+	var stopReason string
+	for i := 0; i < 80; i++ {
+		hookStuckTracker(state, args)
+		res := hookStuckNudge(state, args)
+		if strings.Contains(res.Nudge, "TASK ABANDONED") {
+			pivots++
+		}
+		if res.StopReason != "" {
+			stopReason = res.StopReason
 			break
 		}
 	}
 
-	if finalMessage == "" || !strings.Contains(finalMessage, "Loop limit reached") {
-		t.Fatalf("expected loop limit abort message, got: %q", finalMessage)
+	if stopReason != "stuck_loop_limit" {
+		t.Fatalf("a hopelessly wedged agent must still be finalized with stuck_loop_limit; got StopReason=%q after %d pivots", stopReason, pivots)
+	}
+	// The scan must be redirected to different work at least a couple of times
+	// before the ultimate backstop ends it.
+	if pivots < RepeatCallMaxPivots-1 {
+		t.Fatalf("expected at least %d abandon-task pivots before the ultimate backstop, got %d", RepeatCallMaxPivots-1, pivots)
 	}
 }
 
