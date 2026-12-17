@@ -31,6 +31,11 @@ type Config struct {
 	Checklist           string   // XALGORIX_CHECKLIST - full or professional
 	LLMProfile          string   // XALGORIX_LLM_PROFILE — active credential pointer "<provider>:<profileId>" (v4.4.22+)
 	ReasoningEffort     string   // XALGORIX_REASONING_EFFORT — "none", "low", "medium", "high", or "xhigh"
+	// SendChatReasoningEffort also forwards ReasoningEffort on the
+	// OpenAI-compatible chat/completions path. Off by default; enable only for
+	// providers that accept the reasoning_effort field (Ollama endpoints always
+	// receive it regardless). XALGORIX_SEND_REASONING_EFFORT.
+	SendChatReasoningEffort bool
 
 	// Language is the output language for human-readable AI content — agent
 	// reasoning, notes, vulnerability findings, and post-scan chat. It does
@@ -596,6 +601,7 @@ func load() *Config {
 		Checklist:                NormalizeChecklist(envOr("XALGORIX_CHECKLIST", "full")),
 		LLMProfile:               envOr("XALGORIX_LLM_PROFILE", ""),
 		ReasoningEffort:          envOr("XALGORIX_REASONING_EFFORT", "high"),
+		SendChatReasoningEffort:  envOrBool("XALGORIX_SEND_REASONING_EFFORT", false),
 		Language:                 NormalizeLanguage(envOr("XALGORIX_LANGUAGE", DefaultLanguage)),
 		OllamaCompatible:         envOrBool("XALGORIX_OLLAMA_COMPATIBLE", false),
 		Temperature:              envOrFloatPtr("XALGORIX_TEMPERATURE", 0.2),
