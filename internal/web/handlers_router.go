@@ -248,16 +248,24 @@ func (s *Server) handleTestRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// base_url is the provider registry default. When an operator configured an
+	// explicit API base (XALGORIX_API_BASE), requests actually go there, so surface
+	// it separately instead of letting the registry default look like the route.
+	effective := result.BaseURL
+	if s.cfg.APIBase != "" {
+		effective = s.cfg.APIBase
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"resolved":     true,
-		"provider_id":  result.ProviderID,
-		"display_name": result.DisplayName,
-		"bare_model":   result.BareModel,
-		"base_url":     result.BaseURL,
-		"header_style": result.HeaderStyle,
-		"has_key":      result.HasKey,
-		"model":        model,
+		"effective_base_url": effective,
+		"resolved":           true,
+		"provider_id":        result.ProviderID,
+		"display_name":       result.DisplayName,
+		"bare_model":         result.BareModel,
+		"base_url":           result.BaseURL,
+		"header_style":       result.HeaderStyle,
+		"has_key":            result.HasKey,
+		"model":              model,
 	})
 }
 
