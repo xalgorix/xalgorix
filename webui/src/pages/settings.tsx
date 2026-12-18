@@ -1083,7 +1083,7 @@ export default function SettingsPage() {
               }
             />
           ) : (
-            <>
+            <div className="space-y-4">
             <Card>
               <CardHeader>
                 <CardTitle>{t("settings.card.discord")}</CardTitle>
@@ -1256,7 +1256,7 @@ export default function SettingsPage() {
                 </p>
               </CardContent>
             </Card>
-            </>
+            </div>
           )}
         </TabsContent>
 
