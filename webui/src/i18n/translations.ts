@@ -107,6 +107,7 @@ const en: Dict = {
   "common.somethingWrong": "Something went wrong",
   "common.findings": "findings",
   "common.tokens": "tokens",
+  "common.copyFailed": "Couldn't copy to the clipboard",
 
   // States
   "states.noData": "No data",
@@ -336,6 +337,7 @@ const zhCN: Dict = {
   "common.somethingWrong": "出错了",
   "common.findings": "个漏洞",
   "common.tokens": "个令牌",
+  "common.copyFailed": "无法复制到剪贴板",
 
   // States
   "states.noData": "暂无数据",

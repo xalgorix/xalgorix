@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/i18n";
 import { copyToClipboard, cn } from "@/lib/utils";
 
 export function CopyButton({
@@ -15,6 +17,7 @@ export function CopyButton({
   label?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const { t } = useI18n();
   return (
     <Button
       type="button"
@@ -27,6 +30,8 @@ export function CopyButton({
         if (ok) {
           setCopied(true);
           setTimeout(() => setCopied(false), 1200);
+        } else {
+          toast.error(t("common.copyFailed"));
         }
       }}
     >

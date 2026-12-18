@@ -78,12 +78,61 @@ export function severityRank(s?: string): number {
   }
 }
 
+/**
+ * Copy text to the clipboard. The async Clipboard API only exists in a secure
+ * context (HTTPS or localhost), so a dashboard opened over plain HTTP by IP or
+ * LAN hostname has no navigator.clipboard. In that case, or when the API
+ * rejects (permission denied, document not focused), fall back to copying from
+ * a temporary off-screen textarea with document.execCommand("copy").
+ */
 export async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the legacy path.
+    }
+  }
+  return legacyCopyToClipboard(text);
+}
+
+function legacyCopyToClipboard(text: string): boolean {
+  if (typeof document === "undefined" || !document.body) return false;
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const selection = document.getSelection();
+  const previousRange =
+    selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.tabIndex = -1;
+  // Off-screen but still selectable; 12pt keeps iOS from zooming on focus.
+  textarea.style.cssText =
+    "position:fixed;top:0;left:-9999px;opacity:0;pointer-events:none;font-size:12pt;";
+  document.body.appendChild(textarea);
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    textarea.remove();
+    // Best effort: a throw here would replace the copy result above.
+    try {
+      if (selection && previousRange) {
+        selection.removeAllRanges();
+        selection.addRange(previousRange);
+      }
+      previousFocus?.focus({ preventScroll: true });
+    } catch {
+      // The previous selection or focus target is gone; nothing to restore.
+    }
   }
 }
 
