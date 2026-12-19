@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { api, type ProviderKeyStatus } from "@/api/client";
+import { isImeComposing } from "@/lib/keyboard";
 
 interface ProviderKeysManagerProps {
   className?: string;
@@ -99,7 +100,7 @@ export default function ProviderKeysManager({ className }: ProviderKeysManagerPr
   }
 
   async function testRoute() {
-    if (!testModel.trim()) return;
+    if (!testModel.trim() || testing) return;
     setTesting(true);
     setTestResult(null);
     try {
@@ -279,7 +280,9 @@ export default function ProviderKeysManager({ className }: ProviderKeysManagerPr
               placeholder="e.g., gpt-5.6, claude-fable-5, gemini-3.5-flash"
               value={testModel}
               onChange={(e) => setTestModel(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && testRoute()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !isImeComposing(e)) void testRoute();
+              }}
             />
             <Button
               size="sm"
