@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { useNavigate, useLocation } from "react-router-dom"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -66,6 +66,10 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false)
 
   const from = (location.state as { from?: string } | null)?.from ?? "/"
+
+  useEffect(() => {
+    document.title = "Sign in | Xalgorix"
+  }, [])
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()

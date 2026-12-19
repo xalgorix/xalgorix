@@ -97,6 +97,13 @@ export default function ScanDetailPage() {
   const { scanId } = useParams<{ scanId: string }>();
   const id = scanId ?? "";
   const { data: scan, isLoading, isFetching, error, refetch } = useScan(id);
+
+  useEffect(() => {
+    if (scan?.target) {
+      document.title = `${scan.target} | Xalgorix`;
+    }
+  }, [scan?.target]);
+
   const stop = useStopInstance();
   const pause = usePauseInstance();
   const resume = useResumeInstance();
