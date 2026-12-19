@@ -207,6 +207,34 @@ func noIndexMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// securityHeadersMiddleware sets conservative browser hardening headers on every
+// response. The CSP is intentionally limited to directives that cannot break the
+// SPA (framing, base URI, plugins, form targets); it is not a script-src policy.
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// readOnlyEndpoint restricts a handler to GET/HEAD so a write verb is a clear
+// 405 instead of silently succeeding as a read.
+func readOnlyEndpoint(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next(w, r)
+	}
+}
+
 // handleRobotsTxt serves a disallow-all robots.txt so crawlers never index
 // the scanner dashboard.
 func handleRobotsTxt(w http.ResponseWriter, _ *http.Request) {
@@ -1303,11 +1331,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/scan", s.handleScan)
 	mux.HandleFunc("/api/stop", s.handleStop)
 	mux.HandleFunc("/api/restart", s.handleRestart)
-	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/status", readOnlyEndpoint(s.handleStatus))
 	mux.HandleFunc("/api/findings/summary", s.handleFindingsSummary)
 	mux.HandleFunc("/api/findings", s.handleFindingsList)
 	mux.HandleFunc("/api/legacy-import/status", s.handleLegacyImportStatus)
-	mux.HandleFunc("/api/scans", s.handleListScans)
+	mux.HandleFunc("/api/scans", readOnlyEndpoint(s.handleListScans))
 	mux.HandleFunc("/api/scans/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/vulns/") && r.Method == http.MethodDelete {
 			s.handleDeleteVuln(w, r)
@@ -1361,7 +1389,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/queue/status", s.handleQueueStatus)
 	mux.HandleFunc("/api/queue/resume", s.handleQueueResume)
 	mux.HandleFunc("/api/queue/clear", s.handleQueueClear)
-	mux.HandleFunc("/api/version", s.handleVersion)
+	mux.HandleFunc("/api/version", readOnlyEndpoint(s.handleVersion))
 	mux.HandleFunc("/api/stop-notify", s.handleStopNotify)
 	mux.HandleFunc("/api/instances", s.handleInstances)
 	mux.HandleFunc("/api/instances/", s.handleInstanceAction)
@@ -1523,7 +1551,7 @@ func (s *Server) Start() error {
 		// emits a structured log line with stack trace, and returns 500.
 		// gzip sits innermost (closest to the mux) so it compresses handler
 		// output after auth + rate limiting have run; it skips /ws.
-		Handler: safe.HTTPMiddleware(noIndexMiddleware(authMw(rlMiddleware(gzipMiddleware(mux))))),
+		Handler: safe.HTTPMiddleware(securityHeadersMiddleware(noIndexMiddleware(authMw(rlMiddleware(gzipMiddleware(mux)))))),
 		// Bound the time spent reading request headers so a slow client
 		// cannot hold a connection open indefinitely (Slowloris). The
 		// dashboard serves interactive traffic, so keep this generous.
@@ -1797,6 +1825,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	// A new engagement must show up in GET /api/scans immediately.
+	defer s.invalidateScanListCache()
 
 	var req ScanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1820,6 +1850,12 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	normalizeScanRequestActivity(&req)
+
+	// Structural input validation: malformed targets.
+	if err := validateScanInput(req.Targets); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// Reject up front when every requested target is a local/internal IP or
 	// the dashboard's own listener. runMultiScan filters these out anyway,
