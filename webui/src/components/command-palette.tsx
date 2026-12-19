@@ -12,7 +12,12 @@ import {
   ShieldAlert,
   Target,
 } from "lucide-react";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useInstances, useScansList } from "@/api/queries";
 
 type PaletteState = {
@@ -80,6 +85,10 @@ export function CommandPalette() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="p-0 max-w-xl overflow-hidden">
+        <DialogTitle className="sr-only">Command palette</DialogTitle>
+        <DialogDescription className="sr-only">
+          Navigate pages or jump to a recent scan.
+        </DialogDescription>
         <Command label="Command palette" className="flex flex-col">
           <Command.Input
             placeholder="Type a command or search…"

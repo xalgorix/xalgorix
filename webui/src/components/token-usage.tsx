@@ -121,7 +121,12 @@ function PromptTokensChart({
 
   return (
     <div className="w-full overflow-x-auto">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-56 w-full min-w-[480px]">
+      <svg
+        role="img"
+        aria-label={`Prompt tokens per LLM request (${shown.length} requests, max ${fmtInt(maxPrompt)} tokens)`}
+        viewBox={`0 0 ${W} ${H}`}
+        className="h-56 w-full min-w-[480px]"
+      >
         {yTicks.map((v) => (
           <g key={v}>
             <line x1={PAD_L} x2={W - 8} y1={y(v)} y2={y(v)} stroke="currentColor" strokeOpacity={0.12} />
@@ -355,17 +360,17 @@ function TokenUsageBody({
           <table className="w-full min-w-[720px] text-xs">
             <thead>
               <tr>
-                <th className={TH}>Agent</th>
-                <th className={TH}>Reqs</th>
-                <th className={TH}>Prompt</th>
-                <th className={TH}>Output</th>
-                <th className={TH}>Cached</th>
-                <th className={TH}>Uncached</th>
-                <th className={TH}>Avg prompt</th>
-                <th className={TH}>Max prompt</th>
-                <th className={TH}>Tool bytes</th>
-                <th className={TH}>Skill bytes</th>
-                <th className={TH}>Iters</th>
+                <th scope="col" className={TH}>Agent</th>
+                <th scope="col" className={TH}>Reqs</th>
+                <th scope="col" className={TH}>Prompt</th>
+                <th scope="col" className={TH}>Output</th>
+                <th scope="col" className={TH}>Cached</th>
+                <th scope="col" className={TH}>Uncached</th>
+                <th scope="col" className={TH}>Avg prompt</th>
+                <th scope="col" className={TH}>Max prompt</th>
+                <th scope="col" className={TH}>Tool bytes</th>
+                <th scope="col" className={TH}>Skill bytes</th>
+                <th scope="col" className={TH}>Iters</th>
               </tr>
             </thead>
             <tbody>

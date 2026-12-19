@@ -134,10 +134,12 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
     <div className="group border-b border-border last:border-0">
       <button
         type="button"
+        disabled={!hasDetails}
+        aria-expanded={hasDetails ? open : undefined}
         onClick={() => hasDetails && setOpen((v) => !v)}
         className={cn(
-          "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors",
-          hasDetails && "hover:bg-accent/40",
+          "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+          hasDetails ? "hover:bg-accent/40 cursor-pointer" : "cursor-default",
         )}
       >
         <span className="mt-0.5 text-[11px] text-muted-foreground tabular-nums mono w-20 shrink-0">
@@ -161,6 +163,7 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
         </span>
         {hasDetails && (
           <ChevronRight
+            aria-hidden="true"
             className={cn(
               "mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
               open && "rotate-90",
@@ -259,9 +262,10 @@ export function LiveFeed({
             <button
               key={f.key}
               type="button"
+              aria-pressed={filter === f.key}
               onClick={() => onFilterChange(f.key)}
               className={cn(
-                "rounded-sm px-2 py-1 text-xs transition-colors",
+                "rounded-sm px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 filter === f.key
                   ? "bg-accent text-accent-foreground"
                   : "text-muted-foreground hover:text-foreground hover:bg-accent/40",
