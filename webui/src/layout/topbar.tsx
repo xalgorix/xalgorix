@@ -34,20 +34,20 @@ export function Topbar({
       <button
         type="button"
         onClick={onMenuToggle}
-        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground md:hidden"
+        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:hidden"
         aria-label={t("topbar.toggleMenu")}
         aria-expanded={menuOpen}
         aria-controls={menuControls}
       >
-        <Menu className="h-5 w-5" />
+        <Menu className="h-5 w-5" aria-hidden="true" />
       </button>
       <button
         type="button"
         onClick={() => palette.setOpen(true)}
-        className="group inline-flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground hover:text-foreground transition-colors md:flex-none md:w-72 md:max-w-72"
+        className="group inline-flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring transition-colors md:flex-none md:w-72 md:max-w-72"
         aria-label={t("topbar.openPalette")}
       >
-        <Search className="h-3.5 w-3.5 shrink-0" />
+        <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline truncate">{t("topbar.searchLong")}</span>
         <span className="sm:hidden truncate">{t("topbar.searchShort")}</span>
         <kbd className="ml-auto hidden shrink-0 sm:inline rounded-sm border border-border bg-muted px-1 py-0.5 text-[10px] mono">
