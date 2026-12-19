@@ -131,7 +131,10 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
   const colorCls = TYPE_COLOR[event.type] || "text-neutral-600 dark:text-neutral-300";
 
   return (
-    <div className="group border-b border-border last:border-0">
+    <div
+      className="group border-b border-border last:border-0"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto none auto 2.25rem" }}
+    >
       <button
         type="button"
         disabled={!hasDetails}
