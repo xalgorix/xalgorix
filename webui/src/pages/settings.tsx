@@ -1517,6 +1517,9 @@ function CatalogModelField({
             setDiscoveredModels(result.models);
             const match = resolveModel(result.models, value);
             if (match && match !== value) onChange(match);
+            // Nothing configured yet: fill the first discovered model so the
+            // form holds what the select shows.
+            else if (!value && result.models.length > 0) onChange(result.models[0]);
           },
         },
       );
@@ -1609,6 +1612,7 @@ function CatalogModelField({
                     setManualEntry(false);
                     const match = resolveModel(result.models, value);
                     if (match && match !== value) onChange(match);
+                    else if (!value && result.models.length > 0) onChange(result.models[0]);
                   },
                 },
               );

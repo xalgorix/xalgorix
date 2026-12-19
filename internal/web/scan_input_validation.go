@@ -12,11 +12,15 @@ const maxScanTargetLen = 2048
 // engagement is created or persisted: targets that cannot be a
 // host, URL, address or identifier a tool could act on.
 func validateScanInput(targets []string) error {
+	nonBlank := 0
 	for _, t := range targets {
 		t = strings.TrimSpace(t)
+		// Blank entries are skipped (callers that split a list themselves may
+		// leave them); only an all-blank list is an error.
 		if t == "" {
-			return fmt.Errorf("target must not be empty")
+			continue
 		}
+		nonBlank++
 		if len(t) > maxScanTargetLen {
 			return fmt.Errorf("target exceeds %d characters", maxScanTargetLen)
 		}
@@ -25,8 +29,8 @@ func validateScanInput(targets []string) error {
 				return fmt.Errorf("target %q contains a control character", truncateForError(t))
 			}
 		}
-		if strings.ContainsAny(t, " \t<>\"'`\\{}|^") {
-			return fmt.Errorf("target %q is not a valid host, URL or address (whitespace or markup characters)", truncateForError(t))
+		if strings.ContainsAny(t, " \t") {
+			return fmt.Errorf("target %q is not a valid host, URL or address (contains whitespace)", truncateForError(t))
 		}
 		if i := strings.Index(t, "://"); i >= 0 {
 			if !validScheme(t[:i]) {
@@ -36,6 +40,9 @@ func validateScanInput(targets []string) error {
 				return fmt.Errorf("target %q has no host", truncateForError(t))
 			}
 		}
+	}
+	if len(targets) > 0 && nonBlank == 0 {
+		return fmt.Errorf("target must not be empty")
 	}
 	return nil
 }
@@ -57,7 +64,8 @@ func validScheme(s string) bool {
 		if i == 0 && !alpha {
 			return false
 		}
-		if !alpha && !(r >= '0' && r <= '9') && r != '+' && r != '-' && r != '.' {
+		digit := r >= '0' && r <= '9'
+		if !alpha && !digit && r != '+' && r != '-' && r != '.' {
 			return false
 		}
 	}

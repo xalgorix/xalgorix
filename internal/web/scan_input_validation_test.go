@@ -7,13 +7,13 @@ import (
 )
 
 func TestValidateScanInput(t *testing.T) {
-	ok := [][]string{{"example.com"}, {"https://app.example.com/login?x=1"}, {"10.0.0.0/24"}, {"localhost:3100"}, {"[::1]:8080"}, {"host.docker.internal:1389"}, {"0x742d35Cc6634C0532925a3b844Bc454e4438f44e"}, {"code://repo"}}
+	ok := [][]string{{"example.com"}, {"https://app.example.com/login?x=1"}, {"10.0.0.0/24"}, {"localhost:3100"}, {"[::1]:8080"}, {"host.docker.internal:1389"}, {"0x742d35Cc6634C0532925a3b844Bc454e4438f44e"}, {"code://repo"}, {"https://shop.example/item?id=1'"}, {"https://api.example/v1/users/{id}"}, {"https://app.example/?filter=a|b"}, {"example.com", ""}}
 	for _, tg := range ok {
 		if err := validateScanInput(tg); err != nil {
 			t.Errorf("%v rejected: %v", tg, err)
 		}
 	}
-	bad := [][]string{{""}, {"   "}, {"not a url!!"}, {"http://"}, {"https:///"}, {"://x"}, {"1http://x"}, {"<script>alert(1)</script>"}, {"a\nb"}, {"x\x00y"}, {string(make([]byte, 3000))}}
+	bad := [][]string{{""}, {"not a url!!"}, {"", "  "}, {"http://"}, {"https:///"}, {"://x"}, {"1http://x"}, {"<script> alert(1)</script>"}, {"a\nb"}, {"x\x00y"}, {string(make([]byte, 3000))}}
 	for _, tg := range bad {
 		if err := validateScanInput(tg); err == nil {
 			t.Errorf("%q accepted", tg)

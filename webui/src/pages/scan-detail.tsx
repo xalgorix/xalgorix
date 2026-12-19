@@ -68,6 +68,7 @@ import {
   menuContentClass,
   menuItemClass,
 } from "@/lib/utils";
+import { isImeComposing } from "@/lib/keyboard";
 import {
   ChevronLeft,
   Download,
@@ -1305,7 +1306,11 @@ function ScanGuidanceComposer({ instanceId }: { instanceId: string }) {
               setFeedback(null);
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !isImeComposing(event)
+              ) {
                 event.preventDefault();
                 void sendGuidance();
               }
