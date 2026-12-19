@@ -60,8 +60,9 @@
 
   --selection-bg: #0a0a0a;
   --selection-fg: #ffffff;
-  --scrollbar-thumb: #d4d4d8;
-  --scrollbar-thumb-hover: #b4b4bb;
+  --scrollbar-thumb: #71717a;
+  --scrollbar-thumb-hover: #52525b;
+  --scrollbar-track: transparent;
 
   color-scheme: light;
 }
@@ -114,10 +115,25 @@
 
   --selection-bg: #ffffff;
   --selection-fg: #000000;
-  --scrollbar-thumb: #1a1a1a;
-  --scrollbar-thumb-hover: #2a2a2a;
+  --scrollbar-thumb: #5c5c66;
+  --scrollbar-thumb-hover: #71717a;
+  --scrollbar-track: transparent;
 
   color-scheme: dark;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-thumb: #0a0a0a;
+    --scrollbar-thumb-hover: #000000;
+    --scrollbar-track: #ffffff;
+  }
+
+  .dark {
+    --scrollbar-thumb: #ffffff;
+    --scrollbar-thumb-hover: #e4e4e7;
+    --scrollbar-track: #050505;
+  }
 }
 
 /* Map the runtime tokens above to Tailwind color utilities. `inline` keeps the
@@ -256,21 +272,46 @@
     color: var(--selection-fg);
   }
 
-  /* Subtle scrollbar that matches the Vercel feel */
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+  /* Standard scrollbar styling (Firefox, Chromium, Safari 18.2+/26.2+).
+     `scrollbar-color` inherits from :root; `scrollbar-width` does not inherit,
+     so apply it to common scroll containers as well. */
+  :root {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: thin;
   }
-  ::-webkit-scrollbar-track {
-    background: transparent;
+  main,
+  pre,
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    scrollbar-width: thin;
   }
-  ::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 6px;
-    border: 2px solid var(--color-background);
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar-thumb-hover);
+
+  /* Legacy fallback for WebKit/Blink browsers without scrollbar-color */
+  @supports not (scrollbar-color: auto) {
+    :root,
+    main,
+    pre,
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto {
+      scrollbar-width: auto;
+    }
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 6px;
+      border: 2px solid var(--color-background);
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
   }
 }
 
