@@ -323,6 +323,25 @@ func TestIsStaticWebAssetPath_DoesNotClassifyDottedScanRoutes(t *testing.T) {
 	}
 }
 
+func TestEmbeddedStaticAssets_IncludesAllDiskFiles(t *testing.T) {
+	err := filepath.WalkDir("static", func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		embedPath := filepath.ToSlash(p)
+		if _, err := staticFiles.ReadFile(embedPath); err != nil {
+			t.Errorf("embedded staticFiles is missing %s: %v", embedPath, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk static dir: %v", err)
+	}
+}
+
 func TestIsDashboardReadPath_OnlyBypassesSafePollingReads(t *testing.T) {
 	readPaths := []string{
 		"/api/auth/status",

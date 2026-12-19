@@ -91,7 +91,10 @@ export default defineConfig({
     rollupOptions: {
       output: {
         entryFileNames: "assets/app-[hash].js",
-        chunkFileNames: "assets/[name]-[hash].js",
+        chunkFileNames: (chunkInfo) => {
+          const safeName = chunkInfo.name.replace(/^[_.-]+/, "") || "chunk";
+          return `assets/${safeName}-[hash].js`;
+        },
         assetFileNames: "assets/[name]-[hash][extname]",
       },
     },
