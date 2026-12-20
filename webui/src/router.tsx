@@ -43,11 +43,17 @@ function recentlyReloadedFor(target: string): boolean {
 // "can't reach this site" page; the in-app error with its reload button is
 // better.
 async function serverReachable(): Promise<boolean> {
+  // A proxy's 502/503 or a 429 is not "back up" either. Bound the wait so a
+  // host that drops packets doesn't add a second full connect timeout.
+  const ctrl = new AbortController()
+  const timer = window.setTimeout(() => ctrl.abort(), 5000)
   try {
-    await fetch("/", { method: "HEAD", cache: "no-store" })
-    return true
+    const res = await fetch("/", { method: "HEAD", cache: "no-store", signal: ctrl.signal })
+    return res.ok
   } catch {
     return false
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 
@@ -115,26 +121,32 @@ const SettingsPage = lazyRoute(() => import("@/pages/settings"))
 const NotFoundPage = lazyRoute(() => import("@/pages/not-found"))
 const SchedulesPage = lazyRoute(() => import("@/pages/schedules"))
 
-class RouteErrorBoundary extends Component<
-  { children: ReactNode; resetKey: string },
-  { error: Error | null }
-> {
-  state: { error: Error | null } = { error: null }
+type RouteErrorBoundaryProps = { children: ReactNode; resetKey: string }
+type RouteErrorBoundaryState = { error: Error | null; resetKey: string }
+
+class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  state: RouteErrorBoundaryState = { error: null, resetKey: this.props.resetKey }
 
   static getDerivedStateFromError(error: Error) {
     return { error }
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    // Error is rendered in the UI below.
+  // The same route element serves every /scans/:scanId, so an error on one
+  // scan must not stick when the user moves to another path. Reset in the
+  // same render (not in componentDidUpdate): a commit with the stale error
+  // followed by a remount would announce the alert twice.
+  static getDerivedStateFromProps(
+    props: RouteErrorBoundaryProps,
+    state: RouteErrorBoundaryState,
+  ): Partial<RouteErrorBoundaryState> | null {
+    if (props.resetKey !== state.resetKey) {
+      return { error: null, resetKey: props.resetKey }
+    }
+    return null
   }
 
-  componentDidUpdate(prev: { resetKey: string }) {
-    // The same route element serves every /scans/:scanId, so an error on one
-    // scan must not stick when the user moves to another path.
-    if (this.state.error && prev.resetKey !== this.props.resetKey) {
-      this.setState({ error: null })
-    }
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error is rendered in the UI below.
   }
 
   render() {
