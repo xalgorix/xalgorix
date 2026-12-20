@@ -8,24 +8,55 @@ import OverviewPage from "@/pages/overview"
 import LoginPage from "@/pages/login"
 
 const CHUNK_RELOAD_KEY = "xalgorix.chunk-reload"
+// A guard entry older than this is from an earlier failure and must not block
+// the automatic reload after a later upgrade in the same tab.
+const CHUNK_RELOAD_TTL_MS = 60_000
 
 function isChunkLoadError(err: unknown): boolean {
   if (!(err instanceof Error)) return false
   const msg = `${err.name}: ${err.message}`.toLowerCase()
   return (
+    // Chromium "Failed to fetch dynamically imported module",
+    // Firefox "error loading dynamically imported module"
     msg.includes("dynamically imported module") ||
-    msg.includes("loading chunk") ||
-    msg.includes("failed to fetch") ||
-    msg.includes("importing a module script failed")
+    // Safari
+    msg.includes("importing a module script failed") ||
+    msg.includes("not a valid javascript mime type") ||
+    // Vite's preload helper for a lazy chunk's CSS
+    msg.includes("unable to preload css")
   )
+}
+
+function recentlyReloadedFor(target: string): boolean {
+  const raw = window.sessionStorage.getItem(CHUNK_RELOAD_KEY)
+  if (!raw) return false
+  try {
+    const v = JSON.parse(raw) as { target?: unknown; at?: unknown }
+    return v.target === target && typeof v.at === "number" && Date.now() - v.at < CHUNK_RELOAD_TTL_MS
+  } catch {
+    return false
+  }
+}
+
+// Reloading only helps when the server answers. While it is down (for example
+// restarting into the new version) a reload lands on the browser's
+// "can't reach this site" page; the in-app error with its reload button is
+// better.
+async function serverReachable(): Promise<boolean> {
+  try {
+    await fetch("/", { method: "HEAD", cache: "no-store" })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
  * Wrap a dynamic route import so a tab kept open across a backend upgrade
  * recovers automatically instead of stranding the user on a blank page when
- * old content-hashed chunks 404. Reloads once per pathname (guarded in
- * sessionStorage to avoid a reload loop), then lets RouteErrorBoundary surface
- * a clear reload action if the failure persists.
+ * old content-hashed chunks 404. Reloads once per pathname + search (guarded
+ * in sessionStorage to avoid a reload loop), then lets RouteErrorBoundary
+ * surface a clear reload action if the failure persists.
  */
 function lazyRoute<T extends ComponentType<unknown>>(
   importer: () => Promise<{ default: T }>,
@@ -42,19 +73,28 @@ function lazyRoute<T extends ComponentType<unknown>>(
     } catch (err) {
       if (typeof window !== "undefined" && isChunkLoadError(err)) {
         const target = window.location.pathname + window.location.search
-        let alreadyReloaded = false
+        let alreadyReloaded = true
         try {
-          alreadyReloaded = window.sessionStorage.getItem(CHUNK_RELOAD_KEY) === target
-          if (!alreadyReloaded) {
-            window.sessionStorage.setItem(CHUNK_RELOAD_KEY, target)
-          }
+          alreadyReloaded = recentlyReloadedFor(target)
         } catch {
-          alreadyReloaded = true
+          /* storage unavailable: no guard, so no automatic reload */
         }
-        if (!alreadyReloaded) {
-          window.location.reload()
-          // Keep Suspense fallback visible until navigation unloads the document.
-          return new Promise<{ default: T }>(() => {})
+        if (!alreadyReloaded && (await serverReachable())) {
+          let guarded = false
+          try {
+            window.sessionStorage.setItem(
+              CHUNK_RELOAD_KEY,
+              JSON.stringify({ target, at: Date.now() }),
+            )
+            guarded = true
+          } catch {
+            /* can't record the attempt: don't risk a reload loop */
+          }
+          if (guarded) {
+            window.location.reload()
+            // Keep Suspense fallback visible until navigation unloads the document.
+            return new Promise<{ default: T }>(() => {})
+          }
         }
       }
       throw err
@@ -110,6 +150,8 @@ function RouteLoadError({ error }: { error: Error }) {
   const stale = isChunkLoadError(error)
   return (
     <ErrorState
+      // Rendered once per failed route load, not under a polling query.
+      announce
       title={stale ? t("route.updatedTitle") : t("route.loadFailed")}
       description={stale ? t("route.updatedDescription") : error.message}
       action={
