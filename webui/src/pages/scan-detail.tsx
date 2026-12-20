@@ -97,6 +97,13 @@ export default function ScanDetailPage() {
   const { scanId } = useParams<{ scanId: string }>();
   const id = scanId ?? "";
   const { data: scan, isLoading, isFetching, error, refetch } = useScan(id);
+
+  // The app shell leaves the title of this route to the page (see app-shell.tsx).
+  const pageTitle = `${scan?.target || t("nav.scans")} | Xalgorix`;
+  useEffect(() => {
+    document.title = pageTitle;
+  }, [pageTitle]);
+
   const stop = useStopInstance();
   const pause = usePauseInstance();
   const resume = useResumeInstance();
@@ -702,7 +709,7 @@ function Th({
   className?: string;
 }) {
   return (
-    <th className={cn("px-4 py-3 text-left font-medium", className)}>
+    <th scope="col" className={cn("px-4 py-3 text-left font-medium", className)}>
       {children}
     </th>
   );

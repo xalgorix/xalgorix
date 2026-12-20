@@ -42,21 +42,27 @@ export function ErrorState({
   description,
   action,
   className,
+  announce = false,
 }: {
   title?: string;
   description?: string;
   action?: ReactNode;
   className?: string;
+  /** Render as role="alert". Off by default: most callers sit under a polling
+   * query that unmounts and remounts this state (or changes its text) on every
+   * refetch, and each remount of an alert is announced again. */
+  announce?: boolean;
 }) {
   const { t } = useI18n();
   return (
     <div
+      role={announce ? "alert" : undefined}
       className={cn(
         "flex items-start gap-3 rounded-md border border-red-500/30 bg-red-500/5 p-4",
         className,
       )}
     >
-      <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400 mt-0.5" />
+      <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400 mt-0.5" aria-hidden="true" />
       <div className="flex-1">
         <p className="text-sm font-medium text-red-700 dark:text-red-300">
           {title || t("common.somethingWrong")}

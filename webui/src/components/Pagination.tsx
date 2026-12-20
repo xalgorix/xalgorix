@@ -142,7 +142,7 @@ export function Pagination({
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span>Rows per page</span>
         <Select value={String(pageSize)} onValueChange={changeSize}>
-          <SelectTrigger className="h-8 w-20 text-xs">
+          <SelectTrigger className="h-8 w-20 text-xs" aria-label="Rows per page">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

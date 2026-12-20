@@ -42,13 +42,22 @@ export function ConnectionStatus({ compact }: { compact?: boolean }) {
 export function ConnectionBanner() {
   const status = useWSStore((s) => s.status);
   const err = useWSStore((s) => s.lastError);
-  if (status === "connected" || status === "idle" || status === "connecting") {
-    return null;
-  }
+  const down = !(status === "connected" || status === "idle" || status === "connecting");
   return (
-    <div className="border-b border-amber-500/30 bg-amber-500/10 px-6 py-2 text-xs text-amber-700 dark:text-amber-200">
-      WebSocket {status === "reconnecting" ? "reconnecting" : "disconnected"}
-      {err ? ` — ${err}` : ". Live updates are paused."}
-    </div>
+    <>
+      {/* Always mounted so screen readers announce the change. Its text only
+          changes when live updates stop or resume: the visible banner below
+          flips between "reconnecting" and "disconnected" on every retry, and
+          announcing each flip would be noise. */}
+      <div role="status" className="sr-only">
+        {down ? "Live updates are paused: the WebSocket is disconnected." : ""}
+      </div>
+      {down && (
+        <div className="border-b border-amber-500/30 bg-amber-500/10 px-6 py-2 text-xs text-amber-700 dark:text-amber-200">
+          WebSocket {status === "reconnecting" ? "reconnecting" : "disconnected"}
+          {err ? ` — ${err}` : ". Live updates are paused."}
+        </div>
+      )}
+    </>
   );
 }

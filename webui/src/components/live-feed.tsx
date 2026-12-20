@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from "react";
+import { useMemo, useRef, useState, useEffect, type ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronRight, Download, FileText, Pause, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -117,6 +117,37 @@ const TYPE_COLOR: Record<string, string> = {
   instance_updated: "text-neutral-600 dark:text-neutral-400",
 };
 
+const ROW_SUMMARY_CLASS = "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors";
+
+function LiveEventRowSummary({
+  expandable,
+  open,
+  onToggle,
+  children,
+}: {
+  expandable: boolean;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  if (!expandable) {
+    return <div className={ROW_SUMMARY_CLASS}>{children}</div>;
+  }
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cn(
+        ROW_SUMMARY_CLASS,
+        "cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function LiveEventRow({ event }: { event: FeedEvent }) {
   const [open, setOpen] = useState(false);
   const message = event.content || event.output || event.error || event.tool_name || event.type;
@@ -131,14 +162,17 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
   const colorCls = TYPE_COLOR[event.type] || "text-neutral-600 dark:text-neutral-300";
 
   return (
-    <div className="group border-b border-border last:border-0">
-      <button
-        type="button"
-        onClick={() => hasDetails && setOpen((v) => !v)}
-        className={cn(
-          "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors",
-          hasDetails && "hover:bg-accent/40",
-        )}
+    <div
+      className="group border-b border-border last:border-0"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto none auto 2.25rem" }}
+    >
+      {/* Rows with nothing to expand are plain text, not (disabled) buttons:
+          a feed of up to 1,000 "button, unavailable" rows is noise for a
+          screen reader. */}
+      <LiveEventRowSummary
+        expandable={!!hasDetails}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
       >
         <span className="mt-0.5 text-[11px] text-muted-foreground tabular-nums mono w-20 shrink-0">
           {ts}
@@ -161,13 +195,14 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
         </span>
         {hasDetails && (
           <ChevronRight
+            aria-hidden="true"
             className={cn(
               "mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
               open && "rotate-90",
             )}
           />
         )}
-      </button>
+      </LiveEventRowSummary>
       {open && hasDetails && (
         <div className="px-3 pb-3 -mt-1 ml-[7.5rem] space-y-2">
           {event.error && (
@@ -259,9 +294,10 @@ export function LiveFeed({
             <button
               key={f.key}
               type="button"
+              aria-pressed={filter === f.key}
               onClick={() => onFilterChange(f.key)}
               className={cn(
-                "rounded-sm px-2 py-1 text-xs transition-colors",
+                "rounded-sm px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 filter === f.key
                   ? "bg-accent text-accent-foreground"
                   : "text-muted-foreground hover:text-foreground hover:bg-accent/40",

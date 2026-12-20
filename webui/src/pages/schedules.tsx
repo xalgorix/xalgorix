@@ -428,19 +428,19 @@ export default function SchedulesPage() {
               <table className="w-full text-sm">
                 <thead className="border-b border-border bg-muted/30 text-xs uppercase tracking-wider text-muted-foreground">
                   <tr>
-                    <th className="px-4 py-3 text-left font-medium">Name</th>
-                    <th className="px-4 py-3 text-left font-medium">
+                    <th scope="col" className="px-4 py-3 text-left font-medium">Name</th>
+                    <th scope="col" className="px-4 py-3 text-left font-medium">
                       Interval
                     </th>
-                    <th className="px-4 py-3 text-left font-medium">Targets</th>
-                    <th className="px-4 py-3 text-left font-medium">
+                    <th scope="col" className="px-4 py-3 text-left font-medium">Targets</th>
+                    <th scope="col" className="px-4 py-3 text-left font-medium">
                       Last Run
                     </th>
-                    <th className="px-4 py-3 text-left font-medium">
+                    <th scope="col" className="px-4 py-3 text-left font-medium">
                       Next Run
                     </th>
-                    <th className="px-4 py-3 text-left font-medium">Status</th>
-                    <th className="px-4 py-3 text-right font-medium">
+                    <th scope="col" className="px-4 py-3 text-left font-medium">Status</th>
+                    <th scope="col" className="px-4 py-3 text-right font-medium">
                       Actions
                     </th>
                   </tr>
@@ -480,6 +480,7 @@ export default function SchedulesPage() {
                       <td className="px-4 py-3 align-middle">
                         <Switch
                           checked={s.enabled}
+                          aria-label={`Toggle schedule ${s.name}`}
                           onCheckedChange={(checked) =>
                             void handleToggleEnabled(s, checked)
                           }

@@ -358,7 +358,7 @@ function Th({
   className?: string;
 }) {
   return (
-    <th className={`px-3 py-2 text-left font-medium ${className}`}>
+    <th scope="col" className={`px-3 py-2 text-left font-medium ${className}`}>
       {children}
     </th>
   );
