@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from "react";
+import { useMemo, useRef, useState, useEffect, type ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronRight, Download, FileText, Pause, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -117,6 +117,37 @@ const TYPE_COLOR: Record<string, string> = {
   instance_updated: "text-neutral-600 dark:text-neutral-400",
 };
 
+const ROW_SUMMARY_CLASS = "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors";
+
+function LiveEventRowSummary({
+  expandable,
+  open,
+  onToggle,
+  children,
+}: {
+  expandable: boolean;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  if (!expandable) {
+    return <div className={ROW_SUMMARY_CLASS}>{children}</div>;
+  }
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cn(
+        ROW_SUMMARY_CLASS,
+        "cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function LiveEventRow({ event }: { event: FeedEvent }) {
   const [open, setOpen] = useState(false);
   const message = event.content || event.output || event.error || event.tool_name || event.type;
@@ -135,15 +166,13 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
       className="group border-b border-border last:border-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto none auto 2.25rem" }}
     >
-      <button
-        type="button"
-        disabled={!hasDetails}
-        aria-expanded={hasDetails ? open : undefined}
-        onClick={() => hasDetails && setOpen((v) => !v)}
-        className={cn(
-          "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-          hasDetails ? "hover:bg-accent/40 cursor-pointer" : "cursor-default",
-        )}
+      {/* Rows with nothing to expand are plain text, not (disabled) buttons:
+          a feed of up to 1,000 "button, unavailable" rows is noise for a
+          screen reader. */}
+      <LiveEventRowSummary
+        expandable={!!hasDetails}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
       >
         <span className="mt-0.5 text-[11px] text-muted-foreground tabular-nums mono w-20 shrink-0">
           {ts}
@@ -173,7 +202,7 @@ export function LiveEventRow({ event }: { event: FeedEvent }) {
             )}
           />
         )}
-      </button>
+      </LiveEventRowSummary>
       {open && hasDetails && (
         <div className="px-3 pb-3 -mt-1 ml-[7.5rem] space-y-2">
           {event.error && (

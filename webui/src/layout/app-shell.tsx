@@ -28,7 +28,7 @@ const ROUTE_TITLE_KEYS: Array<{ match: (p: string) => boolean; key: string }> = 
 ];
 
 export function AppShell() {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const connect = useWSStore((s) => s.connect);
   const disconnect = useWSStore((s) => s.disconnect);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -40,17 +40,21 @@ export function AppShell() {
   }, [connect, disconnect]);
 
   // Keep <title> unique per SPA route so browser tabs and screen readers
-  // identify the active view (WCAG 2.4.2).
-  useEffect(() => {
-    // A scan's detail page titles itself with the scan target. React runs the
-    // page's effects before this one, so setting a title here would overwrite it.
-    if (SCAN_DETAIL_PATH.test(location.pathname)) return;
-    const entry = ROUTE_TITLE_KEYS.find((r) => r.match(location.pathname));
-    const pageTitle = entry ? t(entry.key) : undefined;
-    document.title = pageTitle
-      ? `${pageTitle} | Xalgorix`
+  // identify the active view (WCAG 2.4.2). The text is computed during render
+  // so the effect runs only when it changes (useI18n returns a new t() on
+  // every render).
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  // A scan's detail page titles itself with the scan target. React runs the
+  // page's effects before this one, so setting a title here would overwrite it.
+  const routeEntry = ROUTE_TITLE_KEYS.find((r) => r.match(path));
+  const shellTitle = SCAN_DETAIL_PATH.test(path)
+    ? null
+    : routeEntry
+      ? `${t(routeEntry.key)} | Xalgorix`
       : "Xalgorix — Security Scanner";
-  }, [location.pathname, lang, t]);
+  useEffect(() => {
+    if (shellTitle !== null) document.title = shellTitle;
+  }, [shellTitle]);
 
   // Close mobile sidebar on navigation
   useEffect(() => {

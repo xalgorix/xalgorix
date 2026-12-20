@@ -115,8 +115,10 @@
 
   --selection-bg: #ffffff;
   --selection-fg: #000000;
-  --scrollbar-thumb: #5c5c66;
-  --scrollbar-thumb-hover: #71717a;
+  /* #71717a keeps >= 3:1 on the background, card (#0a0a0a) and muted (#111)
+     surfaces that most scroll containers sit on. */
+  --scrollbar-thumb: #71717a;
+  --scrollbar-thumb-hover: #a1a1aa;
   --scrollbar-track: transparent;
 
   color-scheme: dark;
@@ -270,6 +272,13 @@
   ::selection {
     background: var(--selection-bg);
     color: var(--selection-fg);
+  }
+
+  /* The login form has its own show/hide password button; hide Edge's
+     built-in reveal and clear buttons so there aren't two. */
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none;
   }
 
   /* Standard scrollbar styling (Firefox, Chromium, Safari 18.2+/26.2+).

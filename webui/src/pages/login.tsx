@@ -73,6 +73,9 @@ export default function LoginPage() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
+    // Back to type=password before the form goes away, so the browser treats
+    // the value as a password (save/update prompt, no autocomplete history).
+    setShowPassword(false)
     setError(null)
     setLoading(true)
     try {
@@ -158,7 +161,7 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      aria-label="Show password"
                       aria-pressed={showPassword}
                       className="absolute inset-y-0 right-0 inline-flex min-w-9 items-center justify-center rounded-r-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
