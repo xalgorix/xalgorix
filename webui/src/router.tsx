@@ -1,8 +1,9 @@
 import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from "react"
-import { createBrowserRouter, Navigate, type RouteObject } from "react-router-dom"
+import { createBrowserRouter, Navigate, useLocation, type RouteObject } from "react-router-dom"
 import { AuthBootstrap, RequireAuth, RedirectIfAuthed } from "@/app"
 import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/states"
+import { useI18n } from "@/i18n"
 import OverviewPage from "@/pages/overview"
 import LoginPage from "@/pages/login"
 
@@ -75,7 +76,7 @@ const NotFoundPage = lazyRoute(() => import("@/pages/not-found"))
 const SchedulesPage = lazyRoute(() => import("@/pages/schedules"))
 
 class RouteErrorBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; resetKey: string },
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null }
@@ -88,48 +89,59 @@ class RouteErrorBoundary extends Component<
     // Error is rendered in the UI below.
   }
 
+  componentDidUpdate(prev: { resetKey: string }) {
+    // The same route element serves every /scans/:scanId, so an error on one
+    // scan must not stick when the user moves to another path.
+    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+      this.setState({ error: null })
+    }
+  }
+
   render() {
     if (this.state.error) {
-      const stale = isChunkLoadError(this.state.error)
-      return (
-        <ErrorState
-          title={stale ? "Dashboard updated — reload required" : "Failed to load page"}
-          description={
-            stale
-              ? "This page's bundle changed after a server upgrade, or the server became unreachable. Reload to fetch the latest assets."
-              : this.state.error.message
-          }
-          action={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => window.location.reload()}
-            >
-              Reload page
-            </Button>
-          }
-        />
-      )
+      return <RouteLoadError error={this.state.error} />
     }
     return this.props.children
   }
 }
 
+function RouteLoadError({ error }: { error: Error }) {
+  const { t } = useI18n()
+  const stale = isChunkLoadError(error)
+  return (
+    <ErrorState
+      title={stale ? t("route.updatedTitle") : t("route.loadFailed")}
+      description={stale ? t("route.updatedDescription") : error.message}
+      action={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => window.location.reload()}
+        >
+          {t("route.reload")}
+        </Button>
+      }
+    />
+  )
+}
+
 function PageFallback() {
+  const { t } = useI18n()
   return (
     <div
       role="status"
       className="py-12 text-center font-mono text-xs uppercase tracking-wider text-muted-foreground"
     >
-      Loading…
+      {t("common.loading")}
     </div>
   )
 }
 
 function LazyPage({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
   return (
-    <RouteErrorBoundary>
+    <RouteErrorBoundary resetKey={pathname}>
       <Suspense fallback={<PageFallback />}>{children}</Suspense>
     </RouteErrorBoundary>
   )

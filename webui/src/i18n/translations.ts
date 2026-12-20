@@ -109,6 +109,10 @@ const en: Dict = {
   "common.findings": "findings",
   "common.tokens": "tokens",
   "common.copyFailed": "Couldn't copy to the clipboard",
+  "route.updatedTitle": "Dashboard updated — reload required",
+  "route.updatedDescription": "This page's files changed after a server upgrade, or the server can't be reached. Reload to get the latest version.",
+  "route.loadFailed": "Couldn't load this page",
+  "route.reload": "Reload page",
 
   // States
   "states.noData": "No data",
@@ -340,6 +344,10 @@ const zhCN: Dict = {
   "common.findings": "个漏洞",
   "common.tokens": "个令牌",
   "common.copyFailed": "无法复制到剪贴板",
+  "route.updatedTitle": "控制台已更新，需要重新加载",
+  "route.updatedDescription": "服务器升级后此页面的文件已变更，或暂时无法连接服务器。请重新加载以获取最新版本。",
+  "route.loadFailed": "无法加载此页面",
+  "route.reload": "重新加载页面",
 
   // States
   "states.noData": "暂无数据",
