@@ -51,7 +51,7 @@ import (
 // Version is set by main.go at startup — single source of truth.
 var Version = "dev"
 
-//go:embed static/*
+//go:embed all:static
 var staticFiles embed.FS
 
 // RateLimiter implements a simple in-memory rate limiter
