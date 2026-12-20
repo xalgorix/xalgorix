@@ -98,11 +98,10 @@ export default function ScanDetailPage() {
   const id = scanId ?? "";
   const { data: scan, isLoading, isFetching, error, refetch } = useScan(id);
 
+  // The app shell leaves the title of this route to the page (see app-shell.tsx).
   useEffect(() => {
-    if (scan?.target) {
-      document.title = `${scan.target} | Xalgorix`;
-    }
-  }, [scan?.target]);
+    document.title = `${scan?.target || t("nav.scans")} | Xalgorix`;
+  }, [scan?.target, t]);
 
   const stop = useStopInstance();
   const pause = usePauseInstance();
