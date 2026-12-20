@@ -1,16 +1,20 @@
 <div align="center">
 
-<img src="assets/hero.svg?v=1" alt="Xalgorix — open-source autonomous AI penetration testing agent: an animated live scan runs the 22-phase methodology, then an independent verifier re-exploits every finding (exploit-verified)" width="860" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero.svg?v=2" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg?v=2" />
+  <img src="assets/hero.svg?v=2" alt="Xalgorix — open-source autonomous AI penetration testing agent: a live scan works through its phases, then an independent verifier re-exploits each finding and marks it exploit-verified" width="860" />
+</picture>
 
 <br />
 
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev)
-[![License](https://img.shields.io/badge/License-Apache_2.0-10b981?style=for-the-badge)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux_%7C_macOS-111111?style=for-the-badge&logo=linux&logoColor=white)](#-installation)
-[![Xalgorix Cloud](https://img.shields.io/badge/Cloud-no_install-C51C39?style=for-the-badge)](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=hero_badge)
-[![GitHub stars](https://img.shields.io/github/stars/xalgorix/xalgorix?style=for-the-badge&logo=github&color=yellow)](https://github.com/xalgorix/xalgorix/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/xalgorix/xalgorix?style=for-the-badge&logo=github&color=blue)](https://github.com/xalgorix/xalgorix/network/members)
-[![GitHub release](https://img.shields.io/github/v/release/xalgorix/xalgorix?style=for-the-badge&logo=github&color=green)](https://github.com/xalgorix/xalgorix/releases)
+[![Go](https://img.shields.io/badge/Go-1.26+-2F2F2F?style=flat&logo=go&logoColor=white&labelColor=232323)](https://go.dev)
+[![License](https://img.shields.io/badge/License-Apache_2.0-2F2F2F?style=flat&labelColor=232323)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Linux_%7C_macOS-2F2F2F?style=flat&logo=linux&logoColor=white&labelColor=232323)](#-installation)
+[![Xalgorix Cloud](https://img.shields.io/badge/Cloud-no_install-B5383E?style=flat&labelColor=232323)](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=hero_badge)
+[![GitHub stars](https://img.shields.io/github/stars/xalgorix/xalgorix?style=flat&logo=github&color=2F2F2F&labelColor=232323)](https://github.com/xalgorix/xalgorix/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/xalgorix/xalgorix?style=flat&logo=github&color=2F2F2F&labelColor=232323)](https://github.com/xalgorix/xalgorix/network/members)
+[![GitHub release](https://img.shields.io/github/v/release/xalgorix/xalgorix?style=flat&logo=github&color=2F2F2F&labelColor=232323)](https://github.com/xalgorix/xalgorix/releases)
 
 </div>
 
@@ -41,7 +45,7 @@
 <p align="center">⭐ <strong><a href="https://github.com/xalgorix/xalgorix/stargazers">Star the repo</a></strong> if Xalgorix saves you a triage cycle — stars are how other pentesters find it.<br />
 🔁 <strong>Coming from ARTEX?</strong> See <a href="https://www.xalgorix.com/compare/artex?utm_source=github&utm_medium=readme&utm_campaign=compare_artex&utm_content=hero_note">how Xalgorix compares</a>: license, safe defaults, and when an ARTEX fork may still suit you better.</p>
 
-<div align="center"><img src="assets/divider.svg?v=1" alt="" width="720" /></div>
+<div align="center"><img src="assets/divider.svg?v=2" alt="" width="720" /></div>
 
 ## 📸 Screenshots
 
@@ -55,7 +59,7 @@
 
 <a href="https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=screenshot"><img src="assets/SaaS-dashboard.png?v=4.5.154" alt="Xalgorix Cloud dashboard showing security score, vulnerability trends, remediation metrics, and open issues by category" width="860" /></a>
 
-<div align="center"><img src="assets/divider.svg?v=1" alt="" width="720" /></div>
+<div align="center"><img src="assets/divider.svg?v=2" alt="" width="720" /></div>
 
 ## 🚀 Quick Start
 
