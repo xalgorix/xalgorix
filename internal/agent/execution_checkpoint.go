@@ -177,17 +177,17 @@ func (a *Agent) RestoreExecutionCheckpoint() (bool, error) {
 	}
 	if a.delegatedAgentID == "" {
 		if err := reporting.RestoreContext(a.scanCtx.ID, a.scanCtx.ScanDir, a.resumeFindings); err != nil {
-			return false, err
+			return false, fmt.Errorf("restore reporting context: %w", err)
 		}
 		if err := a.scanBudget.loadCheckpoint(a.scanCtx.ScanDir, a.scanCtx.ID); err != nil {
-			return false, err
+			return false, fmt.Errorf("restore budget checkpoint: %w", err)
 		}
 		if err := a.scanCtx.Coverage.LoadCheckpoint(a.scanCtx.ScanDir); err != nil {
-			return false, err
+			return false, fmt.Errorf("restore coverage checkpoint: %w", err)
 		}
 		if a.ownsAgentGraph && a.agentGraph != nil {
 			if err := a.agentGraph.RestoreCheckpoint(a.scanCtx.ScanDir); err != nil {
-				return false, err
+				return false, fmt.Errorf("restore agent-graph checkpoint: %w", err)
 			}
 		}
 	}
@@ -197,12 +197,12 @@ func (a *Agent) RestoreExecutionCheckpoint() (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("read execution checkpoint: %w", err)
 	}
 	state := NewScanState()
 	saved := executionCheckpoint{State: state}
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return false, err
+		return false, fmt.Errorf("parse execution checkpoint: %w", err)
 	}
 	if saved.Version != executionCheckpointVersion || saved.ScanID != a.scanCtx.ID || saved.AgentID != a.delegatedAgentID || saved.State == nil {
 		return false, fmt.Errorf("invalid or incompatible execution checkpoint")
