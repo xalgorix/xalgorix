@@ -1775,6 +1775,14 @@ func (a *Agent) Run(targets []string, instruction string) {
 		return
 	}
 	if _, err := a.RestoreExecutionCheckpoint(); err != nil {
+		scanID := ""
+		if a.scanCtx != nil {
+			scanID = a.scanCtx.ID
+		}
+		// Which of the five restore steps rejected the resume is otherwise
+		// swallowed into a generic message; log it so a recurring
+		// checkpoint_restore_failed can be traced to a component.
+		log.Printf("[checkpoint] execution checkpoint restore failed (scan %s): %v", scanID, err)
 		a.stopForHook(HookResult{StopReason: "checkpoint_restore_failed", EmitMessage: "Scan stopped: execution checkpoint could not be restored safely; saved findings are preserved."})
 		return
 	}
