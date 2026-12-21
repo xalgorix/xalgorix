@@ -338,6 +338,18 @@ func ActiveCount() int {
 	return len(activeCtxs)
 }
 
+// All returns the active scan contexts, in no particular order. Unlike
+// Default, it never creates a context.
+func All() []*ScanContext {
+	activeMu.RLock()
+	defer activeMu.RUnlock()
+	out := make([]*ScanContext, 0, len(activeCtxs))
+	for _, sc := range activeCtxs {
+		out = append(out, sc)
+	}
+	return out
+}
+
 // ──────────────────────────────────────────────────────────
 // Summary / debug
 // ──────────────────────────────────────────────────────────

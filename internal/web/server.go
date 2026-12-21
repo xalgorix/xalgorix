@@ -3295,21 +3295,16 @@ func (sess *scanSession) cleanup() {
 		}()
 	}
 
-	// Fallback process kill if sctx was never initialized
-	if sess.sctx == nil {
-		func() {
-			defer logRecover("cleanup.terminal.killAll")
-			terminal.KillAllProcesses()
-		}()
-	}
+	// A session whose sctx was never set started no commands and set no work
+	// directory: the context is created before any tool runs. It has nothing
+	// of its own to kill or clear, and the package-level terminal calls
+	// (KillAllProcesses, SetWorkDir) would reach other scans instead.
 
 	// Clear terminal working directory to prevent stale workdir leaking to next session
 	func() {
 		defer logRecover("cleanup.terminal.setWorkDir")
 		if sess.sctx != nil && sess.sctx.Terminal != nil {
 			sess.sctx.Terminal.SetWorkDir("")
-		} else {
-			terminal.SetWorkDir("") // fallback if sctx not initialized
 		}
 	}()
 
