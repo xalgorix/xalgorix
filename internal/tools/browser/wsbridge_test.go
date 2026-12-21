@@ -378,6 +378,38 @@ func TestBridge_CloseChannel(t *testing.T) {
 	}
 }
 
+// While a channel's connection is live, a second client presenting the same
+// token is refused and the live connection keeps the channel. Once it
+// closes, the extension can reconnect on the channel.
+func TestBridge_ChannelKeepsItsLiveConnection(t *testing.T) {
+	b, token := startTestBridge(t)
+	first := connectMockExtension(t, b, token)
+
+	conn, resp, err := dialChannel(b, token, http.Header{})
+	if err == nil {
+		conn.Close()
+		t.Fatal("a second client took over a live channel")
+	}
+	if resp == nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("second client: want 409, got resp=%v err=%v", resp, err)
+	}
+
+	go func() { _, _ = answerNext(first, `"still-first"`) }()
+	result, err := b.SendCommandWithTimeout(token, "ping", nil, 5*time.Second)
+	if err != nil || string(result) != `"still-first"` {
+		t.Fatalf("live connection lost its channel: result=%s err=%v", result, err)
+	}
+
+	first.Close()
+	for i := 0; i < 40 && b.IsConnected(token); i++ {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if b.IsConnected(token) {
+		t.Fatal("closed connection still holds the channel")
+	}
+	connectMockExtension(t, b, token) // the extension's retry gets back in
+}
+
 func TestBridge_ChannelTokensAreUnique(t *testing.T) {
 	b, first := startTestBridge(t)
 	seen := map[string]bool{first: true}

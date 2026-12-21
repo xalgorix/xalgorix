@@ -3,6 +3,7 @@ package browser
 import (
 	"encoding/json"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,46 @@ func TestWriteExtensionCopy_Refuses(t *testing.T) {
 		if left := launchDirs(t, root); len(left) != 0 {
 			t.Fatalf("%s: left partial copies behind: %v", tc.name, left)
 		}
+	}
+}
+
+// Tearing a browser down retires its channel (its token is refused from then
+// on) and deletes its copy of the extension.
+func TestResetBrowserRetiresExtensionChannel(t *testing.T) {
+	b, token := startTestBridge(t)
+	connectMockExtension(t, b, token)
+	dir, err := writeExtensionCopy("", filepath.Join(t.TempDir(), "extension"),
+		testExtensionFS(`const WS_URL = "`+extensionBridgeURLPlaceholder+`";`), b.ChannelURL(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scan = "test-extchan-reset"
+	s := getBrowserStoreByID(scan)
+	t.Cleanup(func() {
+		browserStoresMu.Lock()
+		delete(browserStores, scan)
+		browserStoresMu.Unlock()
+	})
+	s.extMu.Lock()
+	s.extChannel, s.extDir = token, dir
+	s.extMu.Unlock()
+
+	s.mu.Lock()
+	resetBrowserConnectionLocked(scan, s)
+	s.mu.Unlock()
+
+	if ExtensionConnected(scan) || b.IsConnected(token) {
+		t.Fatal("channel still connected after the browser was torn down")
+	}
+	if extensionChannelFor(scan) != "" {
+		t.Fatal("store still names the retired channel")
+	}
+	if conn, _, err := dialChannel(b, token, http.Header{}); err == nil {
+		conn.Close()
+		t.Fatal("retired channel token still admitted")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("extension copy not removed: %v", err)
 	}
 }
 

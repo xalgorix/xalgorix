@@ -44,6 +44,9 @@ type ExtResponse struct {
 	Type      string          `json:"type,omitempty"` // "ext_hello", "keepalive", etc.
 }
 
+// extWriteTimeout bounds one command write to an extension connection.
+const extWriteTimeout = 5 * time.Second
+
 // errExtensionNotConnected is returned when the channel has no live
 // extension connection (or is not a channel at all).
 var errExtensionNotConnected = errors.New("extension not connected")
@@ -279,10 +282,18 @@ func (b *WSBridge) IsConnected(token string) bool {
 func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	b.mu.Lock()
-	_, registered := b.channels[token]
+	live, registered := b.channels[token]
 	b.mu.Unlock()
 	if token == "" || !registered {
 		http.Error(w, "unknown extension channel", http.StatusForbidden)
+		return
+	}
+	// One live connection per channel: a second client holding the token
+	// cannot push the browser's own extension off its channel. When the
+	// extension's service worker restarts, its old socket closes first and
+	// its retry gets in.
+	if live != nil {
+		http.Error(w, "extension channel in use", http.StatusConflict)
 		return
 	}
 
@@ -294,16 +305,12 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 
 	b.mu.Lock()
 	prev, still := b.channels[token]
-	if !still {
-		// The browser closed while this handshake was in flight.
+	if !still || prev != nil {
+		// The browser closed while this handshake was in flight, or
+		// another handshake on the channel completed first.
 		b.mu.Unlock()
 		conn.Close()
 		return
-	}
-	// The same browser's extension reconnected (its service worker
-	// restarted): the new connection replaces the old one on this channel.
-	if prev != nil {
-		prev.Close()
 	}
 	b.channels[token] = conn
 	b.mu.Unlock()
@@ -406,10 +413,16 @@ func (b *WSBridge) SendCommandWithTimeout(token, command string, args interface{
 		return nil, fmt.Errorf("marshal command: %w", err)
 	}
 
+	// The write happens under b.mu, so bound it: one stuck extension must
+	// not stall the bridge for every other browser's channel.
+	_ = conn.SetWriteDeadline(time.Now().Add(extWriteTimeout))
 	err = conn.WriteMessage(websocket.TextMessage, msgBytes)
 	b.mu.Unlock()
 
 	if err != nil {
+		// A failed write leaves the connection unusable: drop it so the
+		// read loop frees the channel and the extension can reconnect.
+		conn.Close()
 		b.mu.Lock()
 		delete(b.pending, reqID)
 		b.mu.Unlock()
