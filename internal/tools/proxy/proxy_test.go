@@ -190,8 +190,21 @@ func TestSendRequestKeepsEachLargeResponse(t *testing.T) {
 	sc.Terminal.SetWorkDir(workDir)
 	reg := scanRegistry(t, sc)
 
-	first := savedPath(t, sendWithCookie(t, reg, srv.URL, "session=alice"))
+	firstRes := sendWithCookie(t, reg, srv.URL, "session=alice")
+	first := savedPath(t, firstRes)
 	second := savedPath(t, sendWithCookie(t, reg, srv.URL, "session=bob"))
+	// A body under the read limit is reported whole, as before the limit.
+	if !strings.Contains(firstRes.Output, "Full response saved to: "+first) || strings.Contains(firstRes.Output, "cut at") {
+		t.Errorf("a whole body is not reported as saved in full: ...%q", outputTail(firstRes.Output))
+	}
+	if got, want := firstRes.Metadata["full_size"], len(largeBodyFor("session=alice")); got != want {
+		t.Errorf("full_size = %v, want %d", got, want)
+	}
+	for _, key := range []string{"truncated", "read_size"} {
+		if v, ok := firstRes.Metadata[key]; ok {
+			t.Errorf("a whole body is reported with %s = %v", key, v)
+		}
+	}
 	if first == second {
 		t.Fatalf("both responses were saved to %s: the second replaced the first", first)
 	}
@@ -279,18 +292,21 @@ func lowerBodyLimit(t *testing.T, n int) {
 
 // A target that keeps sending is read only up to the limit: the call returns
 // with the part it read saved to a file, and the output and metadata say the
-// body was cut. The handler stops on its own after 64 MiB, so without the
-// limit this test fails on its assertions instead of filling memory.
+// body was cut, and the rest is never read. The handler stops on its own
+// after 64 MiB, so without the limit this test fails on its assertions
+// instead of filling memory.
 func TestSendRequestStopsReadingAnEndlessBody(t *testing.T) {
 	const limit = 64 << 10
 	lowerBodyLimit(t, limit)
 	chunk := bytes.Repeat([]byte("A"), 32<<10)
+	var sentAll atomic.Bool
 	srv := newDirectTarget(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for sent := 0; sent < 64<<20; sent += len(chunk) {
 			if _, err := w.Write(chunk); err != nil || r.Context().Err() != nil {
 				return
 			}
 		}
+		sentAll.Store(true)
 	}))
 	sc := scanctx.New("send-request-endless", t.TempDir())
 	workDir := t.TempDir()
@@ -314,6 +330,12 @@ func TestSendRequestStopsReadingAnEndlessBody(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "cut at 65536 bytes") || !strings.Contains(res.Output, "First 65536 bytes saved to: "+path) {
 		t.Errorf("the output does not say the body was cut: ...%q", outputTail(res.Output))
+	}
+	// Close waits for the handler, which ends when its writes fail: the
+	// connection was closed without the rest of the body being read.
+	srv.Close()
+	if sentAll.Load() {
+		t.Error("the target sent its whole 64 MiB body: send_request read past the limit")
 	}
 }
 
@@ -362,8 +384,8 @@ func TestSendRequestReportsACutBodyReturnedInline(t *testing.T) {
 	if res.Metadata["truncated"] != true {
 		t.Fatalf("metadata %v, want truncated", res.Metadata)
 	}
-	if !strings.Contains(res.Output, "[body cut at 65536 bytes") {
-		t.Errorf("the inline body is not reported as cut: %.400q", res.Output)
+	if !strings.Contains(res.Output, "[body cut at 65536 bytes") || strings.Count(res.Output, "could not be saved to a file") != 1 {
+		t.Errorf("the inline body is not reported once as cut and unsaved: %.400q", res.Output)
 	}
 	if body := strings.Repeat("B", limit); !strings.Contains(res.Output, body) || strings.Contains(res.Output, body+"B") {
 		t.Errorf("the inline body is not the first %d bytes", limit)
@@ -381,10 +403,15 @@ func TestReadResponseBody(t *testing.T) {
 		{size: 5, limit: 4, wantLen: 4, wantTruncated: true},
 		{size: 100, limit: 4, wantLen: 4, wantTruncated: true},
 	} {
-		body, truncated, err := readResponseBody(bytes.NewReader(make([]byte, tc.size)), tc.limit)
+		src := bytes.NewReader(make([]byte, tc.size))
+		body, truncated, err := readResponseBody(src, tc.limit)
 		if err != nil || len(body) != tc.wantLen || truncated != tc.wantTruncated {
 			t.Errorf("readResponseBody(%d bytes, limit %d) = %d bytes, truncated %v, err %v; want %d bytes, truncated %v",
 				tc.size, tc.limit, len(body), truncated, err, tc.wantLen, tc.wantTruncated)
+		}
+		// One byte past the limit is enough to tell the body was cut.
+		if read, want := tc.size-src.Len(), min(tc.size, tc.limit+1); read != want {
+			t.Errorf("readResponseBody(%d bytes, limit %d) read %d bytes, want %d", tc.size, tc.limit, read, want)
 		}
 	}
 }

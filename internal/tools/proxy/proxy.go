@@ -54,7 +54,7 @@ func initLimiter() {
 func Register(r *tools.Registry) {
 	r.Register(&tools.Tool{
 		Name:        "send_request",
-		Description: fmt.Sprintf("Send an HTTP request using the configured outbound proxy when enabled. Proxy-required mode never falls back to a direct request. A response over 10,000 bytes shows only its first 10,000 bytes; the full body (up to %d MiB, after which reading stops) is saved to a file in the scan's tmp/ directory (path in the output); use terminal_execute to inspect it.", maxResponseBodyBytes>>20),
+		Description: fmt.Sprintf("Send an HTTP request using the configured outbound proxy when enabled. Proxy-required mode never falls back to a direct request. A response over 10,000 bytes shows only its first 10,000 bytes; the full body (up to %d MiB, after which reading stops) is saved to a file in the scan's tmp/ directory (path in the output); use terminal_execute to inspect it.", defaultMaxResponseBodyBytes>>20),
 		Parameters: []tools.Parameter{
 			{Name: "method", Description: "HTTP method (GET, POST, PUT, DELETE, etc.)", Required: true},
 			{Name: "url", Description: "Target URL", Required: true},
@@ -201,12 +201,15 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// maxResponseBodyBytes bounds how much of one response send_request reads.
-// A target can send an endless body, or a small compressed one that inflates
-// without limit (the transport decompresses gzip), and within the client's
-// timeout either could fill memory. A body cut here is still saved, and the
-// output says it was cut. It is a variable so tests can lower it.
-var maxResponseBodyBytes = 32 << 20
+// defaultMaxResponseBodyBytes bounds how much of one response send_request
+// reads. A target can send an endless body, or a small compressed one that
+// inflates without limit (the transport decompresses gzip), and within the
+// client's timeout either could fill memory. A body cut here is still saved,
+// and the output says it was cut.
+const defaultMaxResponseBodyBytes = 32 << 20
+
+// maxResponseBodyBytes is the limit in use, a variable so tests can lower it.
+var maxResponseBodyBytes = defaultMaxResponseBodyBytes
 
 // readResponseBody reads at most limit bytes of r. truncated reports that r
 // had more than limit bytes.
@@ -312,10 +315,12 @@ func sendRequestGuarded(guard tools.RequestGuard, dialGuard tools.DialGuard, wor
 		b.WriteString("Use terminal_execute to search it: grep -oE 'pattern' " + shellQuote(savedPath) + "\n")
 	} else {
 		// Said before the body: the agent's output cap keeps the start.
-		if saveErr != nil {
+		switch {
+		case saveErr != nil && truncated:
+			b.WriteString(fmt.Sprintf("[body cut at %d bytes: the target sent more, and send_request reads no further. It could not be saved to a file (%v); it follows inline, so there is no file to grep]\n", len(respBody), saveErr))
+		case saveErr != nil:
 			b.WriteString(fmt.Sprintf("[the %d-byte body could not be saved to a file (%v); it follows inline, so there is no file to grep]\n", len(respBody), saveErr))
-		}
-		if truncated {
+		case truncated:
 			b.WriteString(fmt.Sprintf("[body cut at %d bytes: the target sent more, and send_request reads no further]\n", len(respBody)))
 		}
 		b.Write(respBody)
