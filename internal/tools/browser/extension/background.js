@@ -1,5 +1,5 @@
 // background.js — MV3 Service Worker for Xalgorix extension.
-// Maintains a WebSocket connection back to the Go agent on localhost:38401.
+// Maintains a WebSocket connection back to the Go agent's loopback bridge.
 // Routes commands to content scripts and returns results.
 //
 // Architecture:
@@ -11,7 +11,11 @@
 "use strict";
 
 // ── Configuration ─────────────────────────────────────────────────────
-const WS_URL = "ws://127.0.0.1:38401/ext";
+// Each browser launch gets its own copy of this file with its own bridge
+// channel URL (ws://127.0.0.1:<port>/ext?token=<launch token>) in place of
+// the placeholder, so the agent's commands for one scan reach only that
+// scan's browser. See writeExtensionCopy in browser.go.
+const WS_URL = "__XALGORIX_BRIDGE_URL__";
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10000;
 const KEEPALIVE_INTERVAL_MS = 20000; // 20s — well under MV3 5min limit

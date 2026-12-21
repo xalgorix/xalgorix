@@ -25,9 +25,10 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/tools/browser"
 )
 
-// useExtension returns true if the WebSocket bridge has an active connection.
-func useExtension() bool {
-	return browser.GetBridge().IsConnected()
+// useExtension returns true if the extension inside this scan's own browser
+// is connected to the bridge (another scan's browser never counts).
+func useExtension(ctxID string) bool {
+	return browser.ExtensionConnected(ctxID)
 }
 
 //go:embed scripts/discovery.js
@@ -154,9 +155,9 @@ func discoverMenus(ctxID string) (tools.Result, error) {
 
 	var raw string
 
-	if useExtension() {
+	if useExtension(ctxID) {
 		// Route through extension content script
-		resultJSON, err := browser.GetBridge().SendCommand("discover", nil)
+		resultJSON, err := browser.SendExtensionCommand(ctxID, "discover", nil)
 		if err != nil {
 			log.Printf("[page_agent] Extension discover failed, falling back to CDP: %v", err)
 		} else {
@@ -358,7 +359,7 @@ func interact(ctxID, id, action, text string) (tools.Result, error) {
 	log.Printf("[page_agent] Native interact failed for @%s (%s), falling back to JS: %v", xpaID, action, nativeErr)
 
 	// ── Extension bridge fallback (isTrusted:false) ────────────────
-	if useExtension() {
+	if useExtension(ctxID) {
 		var resultJSON json.RawMessage
 		var err error
 
@@ -367,18 +368,18 @@ func interact(ctxID, id, action, text string) (tools.Result, error) {
 			if text == "" {
 				return tools.Result{}, fmt.Errorf("text parameter is required for type action")
 			}
-			resultJSON, err = browser.GetBridge().SendCommand("type_text", map[string]interface{}{
+			resultJSON, err = browser.SendExtensionCommand(ctxID, "type_text", map[string]interface{}{
 				"id": xpaID, "text": text, "clear": true,
 			})
 		case "select":
 			if text == "" {
 				return tools.Result{}, fmt.Errorf("text parameter is required for select action")
 			}
-			resultJSON, err = browser.GetBridge().SendCommand("select_option", map[string]interface{}{
+			resultJSON, err = browser.SendExtensionCommand(ctxID, "select_option", map[string]interface{}{
 				"id": xpaID, "value": text,
 			})
 		default:
-			resultJSON, err = browser.GetBridge().SendCommand("interact", map[string]interface{}{
+			resultJSON, err = browser.SendExtensionCommand(ctxID, "interact", map[string]interface{}{
 				"id": xpaID, "action": action,
 			})
 		}
@@ -611,8 +612,8 @@ func hoverProbe(ctxID, id string) (tools.Result, error) {
 	xpaID := parseXPAID(id)
 
 	// Try extension bridge first
-	if useExtension() {
-		resultJSON, err := browser.GetBridge().SendCommand("hover_probe", map[string]interface{}{
+	if useExtension(ctxID) {
+		resultJSON, err := browser.SendExtensionCommand(ctxID, "hover_probe", map[string]interface{}{
 			"id": xpaID,
 		})
 		if err == nil {
@@ -716,8 +717,8 @@ func waitElement(ctxID, selector, timeoutStr string) (tools.Result, error) {
 	}
 
 	// Try extension bridge first
-	if useExtension() {
-		resultJSON, err := browser.GetBridge().SendCommandWithTimeout("wait_element", map[string]interface{}{
+	if useExtension(ctxID) {
+		resultJSON, err := browser.SendExtensionCommandWithTimeout(ctxID, "wait_element", map[string]interface{}{
 			"selector": selector, "timeout": timeoutMs,
 		}, time.Duration(timeoutMs+5000)*time.Millisecond)
 		if err == nil {
@@ -755,8 +756,8 @@ func getElementState(ctxID, id string) (tools.Result, error) {
 	xpaID := parseXPAID(id)
 
 	// Try extension bridge first
-	if useExtension() {
-		resultJSON, err := browser.GetBridge().SendCommand("get_state", map[string]interface{}{
+	if useExtension(ctxID) {
+		resultJSON, err := browser.SendExtensionCommand(ctxID, "get_state", map[string]interface{}{
 			"id": xpaID,
 		})
 		if err == nil {

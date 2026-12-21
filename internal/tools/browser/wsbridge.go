@@ -1,17 +1,25 @@
 // Package browser – WebSocket bridge for extension ↔ agent communication.
 //
 // The bridge provides a WebSocket server on localhost:38401/ext that the
-// embedded Chrome extension connects to.  Commands are dispatched as
-// JSON messages with request IDs for correlation, with a configurable
-// timeout (default 15s) per roundtrip.
+// embedded Chrome extension connects to. Every browser the engine launches
+// gets its own channel on it: a random token that only that launch's copy of
+// the extension knows (extractExtension writes it into the copy). A command
+// is sent on one channel and only that channel's connection may answer it,
+// so with several scans running at once each scan drives and reads only its
+// own browser. Commands are dispatched as JSON messages with request IDs for
+// correlation, with a configurable timeout (default 15s) per roundtrip.
 package browser
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,17 +44,33 @@ type ExtResponse struct {
 	Type      string          `json:"type,omitempty"` // "ext_hello", "keepalive", etc.
 }
 
-// WSBridge manages the WebSocket server and extension connection.
+// extWriteTimeout bounds one command write to an extension connection.
+const extWriteTimeout = 5 * time.Second
+
+// errExtensionNotConnected is returned when the channel has no live
+// extension connection (or is not a channel at all).
+var errExtensionNotConnected = errors.New("extension not connected")
+
+// pendingCommand is a command waiting for its response. Only a response that
+// arrives on the same channel completes it.
+type pendingCommand struct {
+	channel string
+	ch      chan json.RawMessage
+}
+
+// WSBridge manages the WebSocket server and the extension connections.
 type WSBridge struct {
 	mu       sync.Mutex
-	conn     *websocket.Conn
 	server   *http.Server
 	listener net.Listener
 	addr     string
-	pending  map[string]chan json.RawMessage
+	// channels maps each registered channel token to its live connection,
+	// nil until that browser's extension connects.
+	channels map[string]*websocket.Conn
+	pending  map[string]pendingCommand
 	reqIDSeq atomic.Int64
 	running  bool
-	// Extension capabilities reported in ext_hello
+	// Extension capabilities reported in the latest ext_hello
 	extVersion      string
 	extCapabilities []string
 }
@@ -58,16 +82,21 @@ var (
 	bridgeMu sync.Mutex
 )
 
+func newWSBridge(addr string) *WSBridge {
+	return &WSBridge{
+		addr:     addr,
+		channels: make(map[string]*websocket.Conn),
+		pending:  make(map[string]pendingCommand),
+	}
+}
+
 // GetBridge returns the singleton WSBridge instance.
 // It does NOT start the server — call bridge.Start() explicitly.
 func GetBridge() *WSBridge {
 	bridgeMu.Lock()
 	defer bridgeMu.Unlock()
 	if bridge == nil {
-		bridge = &WSBridge{
-			addr:    "127.0.0.1:38401",
-			pending: make(map[string]chan json.RawMessage),
-		}
+		bridge = newWSBridge("127.0.0.1:38401")
 	}
 	return bridge
 }
@@ -83,7 +112,8 @@ var upgrader = websocket.Upgrader{
 // sends its own origin on a WebSocket handshake and cannot change it, so a
 // page — one the scan's browser loaded from a target, or one open in any
 // other browser on this machine — cannot take over the extension channel and
-// receive the commands (including typed text) meant for the extension.
+// receive the commands (including typed text) meant for the extension. The
+// channel token is checked as well (see handleExtWS).
 func checkBridgeOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	return origin == "" || strings.HasPrefix(strings.ToLower(origin), "chrome-extension://")
@@ -145,7 +175,9 @@ func (b *WSBridge) Addr() string {
 	return b.addr
 }
 
-// Stop shuts down the WebSocket server and closes connections.
+// Stop shuts down the WebSocket server and closes connections. Registered
+// channels stay registered, so their extensions can reconnect after a
+// later Start on the same address.
 func (b *WSBridge) Stop() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -154,9 +186,11 @@ func (b *WSBridge) Stop() {
 		return
 	}
 
-	if b.conn != nil {
-		b.conn.Close()
-		b.conn = nil
+	for token, conn := range b.channels {
+		if conn != nil {
+			conn.Close()
+			b.channels[token] = nil
+		}
 	}
 
 	if b.server != nil {
@@ -172,8 +206,8 @@ func (b *WSBridge) Stop() {
 	}
 
 	// Cancel all pending requests
-	for id, ch := range b.pending {
-		close(ch)
+	for id, p := range b.pending {
+		close(p.ch)
 		delete(b.pending, id)
 	}
 
@@ -181,16 +215,88 @@ func (b *WSBridge) Stop() {
 	log.Printf("[wsbridge] Server stopped")
 }
 
-// IsConnected returns true if an extension is connected.
-func (b *WSBridge) IsConnected() bool {
+// ── Channels ──────────────────────────────────────────────────────────
+
+// NewChannel registers a channel for one browser launch and returns its
+// token (256 random bits, hex). Only a connection that presents the token
+// is admitted to the channel.
+func (b *WSBridge) NewChannel() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("extension channel token: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.conn != nil
+	b.channels[token] = nil
+	return token, nil
+}
+
+// ChannelURL returns the WebSocket URL the extension of the channel's
+// browser dials.
+func (b *WSBridge) ChannelURL(token string) string {
+	return (&url.URL{
+		Scheme:   "ws",
+		Host:     b.Addr(),
+		Path:     "/ext",
+		RawQuery: url.Values{"token": {token}}.Encode(),
+	}).String()
+}
+
+// CloseChannel unregisters a channel, closes its connection and fails the
+// commands still waiting on it. The token is refused from then on.
+func (b *WSBridge) CloseChannel(token string) {
+	if token == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if conn := b.channels[token]; conn != nil {
+		conn.Close()
+	}
+	delete(b.channels, token)
+	b.failPendingLocked(token)
+}
+
+// failPendingLocked fails every command waiting on the channel. The caller
+// holds b.mu.
+func (b *WSBridge) failPendingLocked(token string) {
+	for id, p := range b.pending {
+		if p.channel == token {
+			close(p.ch)
+			delete(b.pending, id)
+		}
+	}
+}
+
+// IsConnected reports whether the channel's extension is connected.
+func (b *WSBridge) IsConnected(token string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return token != "" && b.channels[token] != nil
 }
 
 // ── WebSocket Handler ─────────────────────────────────────────────────
 
 func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	b.mu.Lock()
+	live, registered := b.channels[token]
+	b.mu.Unlock()
+	if token == "" || !registered {
+		http.Error(w, "unknown extension channel", http.StatusForbidden)
+		return
+	}
+	// One live connection per channel: a second client holding the token
+	// cannot push the browser's own extension off its channel. When the
+	// extension's service worker restarts, its old socket closes first and
+	// its retry gets in.
+	if live != nil {
+		http.Error(w, "extension channel in use", http.StatusConflict)
+		return
+	}
+
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[wsbridge] Upgrade failed: %v", err)
@@ -198,11 +304,15 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b.mu.Lock()
-	// Close previous connection if any (extension reconnected)
-	if b.conn != nil {
-		b.conn.Close()
+	prev, still := b.channels[token]
+	if !still || prev != nil {
+		// The browser closed while this handshake was in flight, or
+		// another handshake on the channel completed first.
+		b.mu.Unlock()
+		conn.Close()
+		return
 	}
-	b.conn = conn
+	b.channels[token] = conn
 	b.mu.Unlock()
 
 	log.Printf("[wsbridge] Extension connected from %s", r.RemoteAddr)
@@ -241,13 +351,14 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Dispatch response to waiting caller
+		// Dispatch response to the caller waiting on this channel; a
+		// response to another channel's request is ignored.
 		if resp.RequestID != "" {
 			b.mu.Lock()
-			ch, ok := b.pending[resp.RequestID]
-			if ok {
+			p, ok := b.pending[resp.RequestID]
+			if ok && p.channel == token {
 				select {
-				case ch <- resp.Result:
+				case p.ch <- resp.Result:
 				default:
 				}
 				delete(b.pending, resp.RequestID)
@@ -258,8 +369,9 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 
 	// Connection closed
 	b.mu.Lock()
-	if b.conn == conn {
-		b.conn = nil
+	if cur, ok := b.channels[token]; ok && cur == conn {
+		b.channels[token] = nil
+		b.failPendingLocked(token)
 	}
 	b.mu.Unlock()
 	log.Printf("[wsbridge] Extension disconnected")
@@ -267,24 +379,26 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 
 // ── Command Execution ─────────────────────────────────────────────────
 
-// SendCommand sends a command to the extension and waits for the response.
-// Returns the result JSON or an error if the extension is not connected
-// or the command times out.
-func (b *WSBridge) SendCommand(command string, args interface{}) (json.RawMessage, error) {
-	return b.SendCommandWithTimeout(command, args, 15*time.Second)
+// SendCommand sends a command on the channel and waits for the response.
+// Returns the result JSON or an error if the channel's extension is not
+// connected or the command times out.
+func (b *WSBridge) SendCommand(token, command string, args interface{}) (json.RawMessage, error) {
+	return b.SendCommandWithTimeout(token, command, args, 15*time.Second)
 }
 
-// SendCommandWithTimeout sends a command with a custom timeout.
-func (b *WSBridge) SendCommandWithTimeout(command string, args interface{}, timeout time.Duration) (json.RawMessage, error) {
+// SendCommandWithTimeout sends a command on the channel with a custom
+// timeout.
+func (b *WSBridge) SendCommandWithTimeout(token, command string, args interface{}, timeout time.Duration) (json.RawMessage, error) {
 	b.mu.Lock()
-	if b.conn == nil {
+	conn := b.channels[token]
+	if token == "" || conn == nil {
 		b.mu.Unlock()
-		return nil, fmt.Errorf("extension not connected")
+		return nil, errExtensionNotConnected
 	}
 
 	reqID := fmt.Sprintf("req_%d", b.reqIDSeq.Add(1))
 	ch := make(chan json.RawMessage, 1)
-	b.pending[reqID] = ch
+	b.pending[reqID] = pendingCommand{channel: token, ch: ch}
 
 	cmd := ExtCommand{
 		RequestID: reqID,
@@ -299,10 +413,16 @@ func (b *WSBridge) SendCommandWithTimeout(command string, args interface{}, time
 		return nil, fmt.Errorf("marshal command: %w", err)
 	}
 
-	err = b.conn.WriteMessage(websocket.TextMessage, msgBytes)
+	// The write happens under b.mu, so bound it: one stuck extension must
+	// not stall the bridge for every other browser's channel.
+	_ = conn.SetWriteDeadline(time.Now().Add(extWriteTimeout))
+	err = conn.WriteMessage(websocket.TextMessage, msgBytes)
 	b.mu.Unlock()
 
 	if err != nil {
+		// A failed write leaves the connection unusable: drop it so the
+		// read loop frees the channel and the extension can reconnect.
+		conn.Close()
 		b.mu.Lock()
 		delete(b.pending, reqID)
 		b.mu.Unlock()
