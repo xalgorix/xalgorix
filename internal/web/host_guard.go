@@ -32,11 +32,12 @@ const hostGuardRejectMessage = "Forbidden: without a login, this server only ans
 // hostHeaderAllowed reports whether a request's Host header is safe to serve
 // on an unauthenticated listener:
 //
-//   - "localhost" and names under ".localhost" (RFC 6761 reserves them for
-//     loopback; they never resolve through public DNS);
+//   - exactly "localhost" (names under ".localhost" are not accepted: some
+//     resolvers send them to DNS, where a hostile network could answer);
 //   - any IP address literal (a rebinding page always uses a hostname, so a
 //     literal address means the browser really targeted that address);
-//   - an exact match for one of the operator's extra hostnames.
+//   - an exact match for one of the operator's extra hostnames (which are
+//     only as trustworthy as the DNS that resolves them).
 //
 // The port is ignored so SSH tunnels and port forwards keep working. An empty
 // Host (HTTP/1.0 without one) is allowed: browsers always send Host, so such
@@ -46,7 +47,7 @@ func hostHeaderAllowed(hostHeader string, extra []string) bool {
 	if host == "" {
 		return strings.TrimSpace(hostHeader) == ""
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if host == "localhost" {
 		return true
 	}
 	if net.ParseIP(host) != nil {

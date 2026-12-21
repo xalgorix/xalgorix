@@ -22,7 +22,6 @@ func TestHostHeaderAllowed(t *testing.T) {
 		{"localhost:9137", true},
 		{"LOCALHOST:8080", true},
 		{"localhost.:9137", true},
-		{"dash.localhost:9137", true},
 		{"[::1]:9137", true},
 		{"[::1]", true},
 		{"192.168.1.20:9137", true},
@@ -38,6 +37,9 @@ func TestHostHeaderAllowed(t *testing.T) {
 		{"rebind.attacker.example:9137", false},
 		{"attacker.example", false},
 		{"localhost.attacker.example:9137", false},
+		{"dash.localhost:9137", false}, // left to the resolver on some systems
+		{"localhost..:9137", false},
+		{"[fe80::1%25eth0]:9137", false},
 		{"127.0.0.1.nip.io:9137", false},
 		{"xalgorix.internal.attacker.example", false},
 		{":9137", false},
@@ -143,6 +145,14 @@ func TestDashboardHostGuardOffWhenLoginConfigured(t *testing.T) {
 	h.ServeHTTP(rr, rebindRequest(http.MethodGet, "/api/auth/status", "scanner.example.org"))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("public route behind a proxy hostname: status %d, want 200", rr.Code)
+	}
+
+	// A token-only (headless) configuration also counts as a login.
+	h, reached = hostGuardTestServer(t, &config.Config{APITokens: []string{"machine-token-for-tests-0123456789"}})
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, rebindRequest(http.MethodGet, "/api/settings/export", "scanner.example.org"))
+	if rr.Code != http.StatusUnauthorized || *reached {
+		t.Fatalf("token-only config: status %d reached=%v, want 401 from auth and not served", rr.Code, *reached)
 	}
 }
 
