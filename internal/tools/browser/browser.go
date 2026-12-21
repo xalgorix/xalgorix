@@ -590,7 +590,19 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 		if requiredProxy || egress != nil {
 			// Chromium otherwise bypasses proxies for loopback destinations.
-			ln = ln.Set("proxy-bypass-list", "<-loopback>")
+			bypass := "<-loopback>"
+			if bridgeAddr != "" {
+				// <-loopback> also forces the embedded extension's own
+				// service-worker WebSocket to the wsbridge through the
+				// egress proxy, which does not forward it, so the
+				// extension never connects and every browser_action
+				// silently degrades to HTTP-only. Keep the bridge's
+				// loopback address direct so the worker reaches it; the
+				// egress guard still governs every other connection the
+				// browser makes.
+				bypass += ";" + bridgeAddr
+			}
+			ln = ln.Set("proxy-bypass-list", bypass)
 		}
 	}
 	if egress != nil {
