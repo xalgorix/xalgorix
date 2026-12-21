@@ -2,6 +2,7 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/base64"
@@ -85,6 +86,14 @@ type browserStore struct {
 	currentTab    string
 	savedSessions map[string][]*proto.NetworkCookie // keyed by session name
 	sessionDir    string                            // base directory for session files
+	// extChannel is the extension bridge channel of the running browser
+	// ("" when it runs without the extension) and extDir the launch's copy
+	// of the extension, which carries the channel token. Written with both
+	// mu and extMu held; read under extMu alone so page_agent can find its
+	// channel without waiting on a browser launch.
+	extMu      sync.Mutex
+	extChannel string
+	extDir     string
 }
 
 // getBrowserStoreByID returns the browser store for a specific context ID.
@@ -383,56 +392,71 @@ func getChromiumPath(ctxID string) (string, error) {
 	return path, nil
 }
 
-// extractExtension writes the embedded extension files to disk so Chrome
-// can load them via --load-extension. Returns the extension directory path.
-// Files are only re-written if the directory doesn't exist or manifest changed.
+// extractExtension writes a private copy of the embedded extension for one
+// browser launch so Chrome can load it via --load-extension, and returns
+// the copy's directory. The copy's background.js dials bridgeURL, the
+// launch's own bridge channel (see WSBridge.NewChannel), so commands for
+// this browser reach only this browser's extension.
 //
 // Per Task 8.5 the extension lives under the browser cache root
-// (~/.xalgorix/browser/extension) and every write is canonicalized through
-// sandbox.Default().CheckResolve with the "browser" tool name so the
-// Path_Policy Allow_List always admits it.
-func extractExtension(ctxID string) (string, error) {
-	rawExtDir := filepath.Join(browserCacheDir(), "extension")
-	extDir, err := resolveBrowserPath(ctxID, rawExtDir)
+// (~/.xalgorix/browser/extension, one launch-* directory per launch) and
+// every write is canonicalized through sandbox.Default().CheckResolve with
+// the "browser" tool name so the Path_Policy Allow_List always admits it.
+// removeExtensionCopy deletes the copy when the browser closes.
+func extractExtension(ctxID, bridgeURL string) (string, error) {
+	return writeExtensionCopy(ctxID, filepath.Join(browserCacheDir(), "extension"), extensionFS, bridgeURL)
+}
+
+func writeExtensionCopy(ctxID, rawRoot string, src fs.FS, bridgeURL string) (string, error) {
+	if _, err := fs.ReadFile(src, "extension/manifest.json"); err != nil {
+		return "", fmt.Errorf("embedded manifest not found: %w", err)
+	}
+	// The URL lands inside a JavaScript string literal.
+	if bridgeURL == "" || strings.ContainsAny(bridgeURL, "\"'\\`\r\n<>") {
+		return "", fmt.Errorf("unusable extension bridge URL")
+	}
+	root, err := resolveBrowserPath(ctxID, rawRoot)
 	if err != nil {
 		return "", fmt.Errorf("extension dir rejected by path policy: %w", err)
 	}
-	rawManifestPath := filepath.Join(extDir, "manifest.json")
-	manifestPath, err := resolveBrowserPath(ctxID, rawManifestPath)
-	if err != nil {
-		return "", fmt.Errorf("extension manifest rejected by path policy: %w", err)
-	}
-
-	// Check if already extracted and up-to-date
-	embeddedManifest, err := fs.ReadFile(extensionFS, "extension/manifest.json")
-	if err != nil {
-		return "", fmt.Errorf("embedded manifest not found: %w", err)
-	}
-
-	if existing, err := os.ReadFile(manifestPath); err == nil {
-		if string(existing) == string(embeddedManifest) {
-			log.Printf("[browser] Extension already extracted at %s", extDir)
-			return extDir, nil
-		}
-	}
-
-	// Extract all files
-	if err := os.MkdirAll(extDir, 0o700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", fmt.Errorf("mkdir extension dir: %w", err)
 	}
+	created, err := os.MkdirTemp(root, extensionCopyPrefix)
+	if err != nil {
+		return "", fmt.Errorf("mkdir extension copy: %w", err)
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = os.RemoveAll(created)
+		}
+	}()
+	extDir, err := resolveBrowserPath(ctxID, created)
+	if err != nil {
+		return "", fmt.Errorf("extension dir rejected by path policy: %w", err)
+	}
 
-	entries, err := fs.ReadDir(extensionFS, "extension")
+	entries, err := fs.ReadDir(src, "extension")
 	if err != nil {
 		return "", fmt.Errorf("read embedded extension: %w", err)
 	}
 
+	wired := false
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-		data, err := fs.ReadFile(extensionFS, "extension/"+entry.Name())
+		data, err := fs.ReadFile(src, "extension/"+entry.Name())
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", entry.Name(), err)
+		}
+		if entry.Name() == "background.js" {
+			if n := bytes.Count(data, []byte(extensionBridgeURLPlaceholder)); n != 1 {
+				return "", fmt.Errorf("background.js: want one bridge URL placeholder, found %d", n)
+			}
+			data = bytes.Replace(data, []byte(extensionBridgeURLPlaceholder), []byte(bridgeURL), 1)
+			wired = true
 		}
 		rawDst := filepath.Join(extDir, entry.Name())
 		dst, err := resolveBrowserPath(ctxID, rawDst)
@@ -443,7 +467,11 @@ func extractExtension(ctxID string) (string, error) {
 			return "", fmt.Errorf("write %s: %w", entry.Name(), err)
 		}
 	}
+	if !wired {
+		return "", fmt.Errorf("embedded extension has no background.js")
+	}
 
+	done = true
 	log.Printf("[browser] Extension extracted to %s (%d files)", extDir, len(entries))
 	return extDir, nil
 }
@@ -481,21 +509,31 @@ func ensureBrowser(ctxID, proxy string) error {
 		return fmt.Errorf("chromium: %w", err)
 	}
 
-	// 2. Extract embedded extension
-	extDir, err := extractExtension(ctxID)
-	if err != nil {
-		log.Printf("[browser] WARNING: Extension extraction failed: %v (launching without extension)", err)
-		extDir = ""
-	}
-
-	// 3. Start WebSocket bridge for extension communication
+	// 2. Start the WebSocket bridge, open this browser's own channel on it
+	// and 3. write the copy of the extension that dials that channel. Any
+	// failure launches the browser without the extension (page_agent then
+	// falls back to DevTools).
 	bridge := GetBridge()
 	bridgeAddr := ""
+	extDir, extChannel := "", ""
 	if err := bridge.Start(); err != nil {
-		log.Printf("[browser] WARNING: WebSocket bridge start failed: %v", err)
-	} else if extDir != "" {
+		log.Printf("[browser] WARNING: WebSocket bridge start failed: %v (launching without extension)", err)
+	} else if token, err := bridge.NewChannel(); err != nil {
+		log.Printf("[browser] WARNING: %v (launching without extension)", err)
+	} else if dir, err := extractExtension(ctxID, bridge.ChannelURL(token)); err != nil {
+		bridge.CloseChannel(token)
+		log.Printf("[browser] WARNING: Extension extraction failed: %v (launching without extension)", err)
+	} else {
+		extDir, extChannel = dir, token
 		bridgeAddr = bridge.Addr()
 	}
+	extAttached := false
+	defer func() {
+		if extChannel != "" && !extAttached {
+			bridge.CloseChannel(extChannel)
+			removeExtensionCopy(extDir)
+		}
+	}()
 
 	// 4. Configure launcher
 	ln := launcher.New().
@@ -654,6 +692,10 @@ func ensureBrowser(ctxID, proxy string) error {
 	s.egress = egress
 	s.controlGuard = controlGuard
 	egressAttached = true
+	s.extMu.Lock()
+	s.extChannel, s.extDir = extChannel, extDir
+	s.extMu.Unlock()
+	extAttached = true
 	if leaseAcquired {
 		// Cache for cleanupBrowserLocked's per-store fallback release
 		// (covers CleanupContext and timeout paths that don't call
@@ -1893,6 +1935,14 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 	}
 	s.browserLauncher = nil
 	s.requiredProxy = false
+	// The browser is gone: retire its extension channel and its copy of the
+	// extension.
+	s.extMu.Lock()
+	extChannel, extDir := s.extChannel, s.extDir
+	s.extChannel, s.extDir = "", ""
+	s.extMu.Unlock()
+	GetBridge().CloseChannel(extChannel)
+	removeExtensionCopy(extDir)
 	if s.egress != nil {
 		_ = s.egress.Close()
 		s.egress = nil
