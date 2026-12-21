@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"net"
 	"net/http"
@@ -113,14 +115,20 @@ func TestParseHeadersAndCountClamp(t *testing.T) {
 func largeBodyFor(cookie string) string { return strings.Repeat(cookie+";", 2000) }
 
 // newLargeBodyServer starts a target answering every request with
-// largeBodyFor(its Cookie header), reached directly (no outbound proxy). It
-// changes the process-wide config, as some tests below also do, so tests in
-// this package must not use t.Parallel.
+// largeBodyFor(its Cookie header), reached directly (see newDirectTarget).
 func newLargeBodyServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newDirectTarget(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, largeBodyFor(r.Header.Get("Cookie")))
 	}))
+}
+
+// newDirectTarget starts a target served by h and reached directly (no
+// outbound proxy). It changes the process-wide config, as some tests below
+// also do, so tests in this package must not use t.Parallel.
+func newDirectTarget(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	cfg := config.Get()
 	oldUseProxy, oldRequired := cfg.UseProxy, cfg.ProxyRequired
@@ -258,6 +266,126 @@ func TestSendRequestRefusesSymlinkedScratchDir(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, largeBodyFor("session=x")) {
 		t.Error("the unsaved body is not returned inline")
+	}
+}
+
+// lowerBodyLimit sets send_request's read limit to n for one test.
+func lowerBodyLimit(t *testing.T, n int) {
+	t.Helper()
+	old := maxResponseBodyBytes
+	maxResponseBodyBytes = n
+	t.Cleanup(func() { maxResponseBodyBytes = old })
+}
+
+// A target that keeps sending is read only up to the limit: the call returns
+// with the part it read saved to a file, and the output and metadata say the
+// body was cut. The handler stops on its own after 64 MiB, so without the
+// limit this test fails on its assertions instead of filling memory.
+func TestSendRequestStopsReadingAnEndlessBody(t *testing.T) {
+	const limit = 64 << 10
+	lowerBodyLimit(t, limit)
+	chunk := bytes.Repeat([]byte("A"), 32<<10)
+	srv := newDirectTarget(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for sent := 0; sent < 64<<20; sent += len(chunk) {
+			if _, err := w.Write(chunk); err != nil || r.Context().Err() != nil {
+				return
+			}
+		}
+	}))
+	sc := scanctx.New("send-request-endless", t.TempDir())
+	workDir := t.TempDir()
+	sc.Terminal.SetWorkDir(workDir)
+	reg := scanRegistry(t, sc)
+
+	res := sendWithCookie(t, reg, srv.URL, "session=x")
+	if res.Metadata["truncated"] != true || res.Metadata["read_size"] != limit {
+		t.Fatalf("metadata %v, want truncated with read_size %d", res.Metadata, limit)
+	}
+	if _, ok := res.Metadata["full_size"]; ok {
+		t.Errorf("a cut body is reported with full_size %v", res.Metadata["full_size"])
+	}
+	path := savedPath(t, res)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != limit || !bytes.Equal(got, bytes.Repeat([]byte("A"), limit)) {
+		t.Errorf("%s holds %d bytes, want the first %d bytes of the body", path, len(got), limit)
+	}
+	if !strings.Contains(res.Output, "cut at 65536 bytes") || !strings.Contains(res.Output, "First 65536 bytes saved to: "+path) {
+		t.Errorf("the output does not say the body was cut: ...%q", outputTail(res.Output))
+	}
+}
+
+// The limit counts decompressed bytes: a small gzip body that inflates past
+// it is cut like any other.
+func TestSendRequestLimitAppliesAfterDecompression(t *testing.T) {
+	const limit = 64 << 10
+	lowerBodyLimit(t, limit)
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write(make([]byte, 8<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := newDirectTarget(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(compressed.Bytes())
+	}))
+	sc := scanctx.New("send-request-gzip", t.TempDir())
+	sc.Terminal.SetWorkDir(t.TempDir())
+	reg := scanRegistry(t, sc)
+
+	res := sendWithCookie(t, reg, srv.URL, "session=x")
+	if res.Metadata["truncated"] != true || res.Metadata["read_size"] != limit {
+		t.Fatalf("metadata %v, want truncated with read_size %d (sent %d compressed bytes)", res.Metadata, limit, compressed.Len())
+	}
+	if got, err := os.ReadFile(savedPath(t, res)); err != nil || len(got) != limit {
+		t.Errorf("saved %d bytes (err %v), want %d decompressed bytes", len(got), err, limit)
+	}
+}
+
+// When the cut body cannot be saved it is returned inline, and the agent is
+// still told it was cut.
+func TestSendRequestReportsACutBodyReturnedInline(t *testing.T) {
+	const limit = 64 << 10
+	lowerBodyLimit(t, limit)
+	srv := newDirectTarget(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("B"), limit+1))
+	}))
+	res, err := sendRequest(map[string]string{"method": "GET", "url": srv.URL})
+	if err != nil || res.Error != "" {
+		t.Fatalf("send_request failed: %v %s", err, res.Error)
+	}
+	if res.Metadata["truncated"] != true {
+		t.Fatalf("metadata %v, want truncated", res.Metadata)
+	}
+	if !strings.Contains(res.Output, "[body cut at 65536 bytes") {
+		t.Errorf("the inline body is not reported as cut: %.400q", res.Output)
+	}
+	if body := strings.Repeat("B", limit); !strings.Contains(res.Output, body) || strings.Contains(res.Output, body+"B") {
+		t.Errorf("the inline body is not the first %d bytes", limit)
+	}
+}
+
+func TestReadResponseBody(t *testing.T) {
+	for _, tc := range []struct {
+		size, limit   int
+		wantLen       int
+		wantTruncated bool
+	}{
+		{size: 0, limit: 4, wantLen: 0},
+		{size: 4, limit: 4, wantLen: 4},
+		{size: 5, limit: 4, wantLen: 4, wantTruncated: true},
+		{size: 100, limit: 4, wantLen: 4, wantTruncated: true},
+	} {
+		body, truncated, err := readResponseBody(bytes.NewReader(make([]byte, tc.size)), tc.limit)
+		if err != nil || len(body) != tc.wantLen || truncated != tc.wantTruncated {
+			t.Errorf("readResponseBody(%d bytes, limit %d) = %d bytes, truncated %v, err %v; want %d bytes, truncated %v",
+				tc.size, tc.limit, len(body), truncated, err, tc.wantLen, tc.wantTruncated)
+		}
 	}
 }
 
