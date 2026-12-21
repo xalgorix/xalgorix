@@ -328,6 +328,97 @@ func TestProcessTrackingIsContextSpecific(t *testing.T) {
 	}
 }
 
+// startTrackedSleep starts `sleep 30` in its own process group, tracked in
+// contextID, and returns a channel closed when it exits. Its tracked cancel
+// is a no-op, so only a kill of the tracked process group stops it.
+func startTrackedSleep(t *testing.T, contextID string) <-chan struct{} {
+	t.Helper()
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
+	})
+	TrackProcessForContext(contextID, cmd, func() {}, "sleep 30")
+	return exited
+}
+
+// KillAllProcesses is the process-wide stop (shutdown, restart, Stop All):
+// it kills the processes of every running scan, not only the first one.
+func TestKillAllProcessesStopsEveryScan(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep is not available")
+	}
+	scanctx.ResetAll()
+	scA := scanctx.New("killall-a", t.TempDir())
+	scB := scanctx.New("killall-b", t.TempDir())
+	scanctx.Activate(scA)
+	scanctx.Activate(scB)
+	t.Cleanup(func() {
+		CleanupContext(scA.ID)
+		CleanupContext(scB.ID)
+		scanctx.Deactivate(scA.ID)
+		scanctx.Deactivate(scB.ID)
+	})
+	exitedA := startTrackedSleep(t, scA.ID)
+	exitedB := startTrackedSleep(t, scB.ID)
+
+	KillAllProcesses()
+	for name, exited := range map[string]<-chan struct{}{"A": exitedA, "B": exitedB} {
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Errorf("scan %s's process is still running after KillAllProcesses", name)
+		}
+	}
+	for _, id := range []string{scA.ID, scB.ID} {
+		if got := ActiveProcessCountForContext(id); got != 0 {
+			t.Errorf("context %s still tracks %d processes", id, got)
+		}
+	}
+}
+
+// A process tracked for a scan whose context was already deactivated (session
+// cleanup deactivates it before removing the terminal store, and a late tool
+// can still start in between) is killed too.
+func TestKillAllProcessesReachesDeactivatedScans(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep is not available")
+	}
+	scanctx.ResetAll()
+	sc := scanctx.New("killall-deactivated", t.TempDir())
+	scanctx.Activate(sc)
+	scanctx.Deactivate(sc.ID)
+	t.Cleanup(func() { CleanupContext(sc.ID) })
+	exited := startTrackedSleep(t, sc.ID)
+
+	KillAllProcesses()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Error("the deactivated scan's process is still running after KillAllProcesses")
+	}
+}
+
+// With no scan running, KillAllProcesses creates no context. Called by a web
+// server on shutdown, it used to create the CLI default context and log that
+// as a wiring bug.
+func TestKillAllProcessesWhileIdleCreatesNoContext(t *testing.T) {
+	scanctx.ResetAll()
+	KillAllProcesses()
+	if n := scanctx.ActiveCount(); n != 0 {
+		t.Fatalf("KillAllProcesses left %d active contexts, want 0", n)
+	}
+}
+
 func TestWorkDirPrefersScanContext(t *testing.T) {
 	sc := scanctx.New("term-workdir", t.TempDir())
 	scanctx.Activate(sc)

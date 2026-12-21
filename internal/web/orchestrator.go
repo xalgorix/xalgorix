@@ -1792,18 +1792,15 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 	log.Printf("[INFO] Wildcard scan complete for %s: scanned %d subdomains", target, len(subdomains))
 	logMemStats(fmt.Sprintf("Wildcard scan complete for %s", target))
 	debug.FreeOSMemory()
-	// Clean up processes before next target — use instance's terminal if available
+	// Clean up this instance's processes before the next target. Only its
+	// own: terminal.KillAllProcesses would stop every other scan's processes.
 	s.instancesMu.RLock()
 	if inst, ok := s.instances[req.InstanceID]; ok {
 		inst.mu.RLock()
 		if inst.sctx != nil && inst.sctx.Terminal != nil {
 			inst.sctx.Terminal.KillAll()
-		} else {
-			terminal.KillAllProcesses() // fallback
 		}
 		inst.mu.RUnlock()
-	} else {
-		terminal.KillAllProcesses() // fallback
 	}
 	s.instancesMu.RUnlock()
 }
