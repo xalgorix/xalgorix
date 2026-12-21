@@ -74,3 +74,7 @@ webui/.turbo/
 .kiro/
 node_modules
 research/
+
+# The browser automation extension manifest is a real source file, not
+# release build output; keep it tracked despite the blanket *.json rule above.
+!internal/tools/browser/extension/manifest.json
