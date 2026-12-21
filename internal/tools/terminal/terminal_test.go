@@ -386,6 +386,28 @@ func TestKillAllProcessesStopsEveryScan(t *testing.T) {
 	}
 }
 
+// A process tracked for a scan whose context was already deactivated (session
+// cleanup deactivates it before removing the terminal store, and a late tool
+// can still start in between) is killed too.
+func TestKillAllProcessesReachesDeactivatedScans(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep is not available")
+	}
+	scanctx.ResetAll()
+	sc := scanctx.New("killall-deactivated", t.TempDir())
+	scanctx.Activate(sc)
+	scanctx.Deactivate(sc.ID)
+	t.Cleanup(func() { CleanupContext(sc.ID) })
+	exited := startTrackedSleep(t, sc.ID)
+
+	KillAllProcesses()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Error("the deactivated scan's process is still running after KillAllProcesses")
+	}
+}
+
 // With no scan running, KillAllProcesses creates no context. Called by a web
 // server on shutdown, it used to create the CLI default context and log that
 // as a wiring bug.

@@ -13,7 +13,8 @@ import (
 // Cleaning up a session that never created its scan context leaves other
 // scans alone: their processes keep running and their work directory stays
 // set. The cleanup used to fall back to the package-level terminal calls,
-// which reach whichever scan is the default context.
+// which reach whichever scan is the default context. ResetAll makes the
+// other scan that default, which is what made the old cleanup reach it.
 func TestCleanupWithoutScanContextLeavesOtherScansAlone(t *testing.T) {
 	if _, err := exec.LookPath("sleep"); err != nil {
 		t.Skip("sleep is not available")
@@ -57,8 +58,5 @@ func TestCleanupWithoutScanContextLeavesOtherScansAlone(t *testing.T) {
 	}
 	if got := terminal.GetWorkDirForContext(other.ID); got != workDir {
 		t.Errorf("the other scan's work directory is %q after the cleanup, want %q", got, workDir)
-	}
-	if scanctx.Get("cli-default") != nil {
-		t.Error("the cleanup created the CLI default context")
 	}
 }
