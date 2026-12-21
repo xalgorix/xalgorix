@@ -479,6 +479,13 @@ type Config struct {
 	// the server will refuse to start.
 	BindAddr string // XALGORIX_BIND - listen address (default 127.0.0.1)
 
+	// AllowedHosts lists extra hostnames the dashboard answers to while no
+	// login is configured. Without a login it only serves requests addressed
+	// to localhost or an IP address, which blocks DNS rebinding; a local
+	// alias or a same-host proxy that keeps its own Host header needs its
+	// name listed here (or a dashboard password set).
+	AllowedHosts []string // XALGORIX_ALLOWED_HOSTS - comma-separated hostnames
+
 	// AllowLocalTargets opts a self-hosted install into scanning locally-hosted
 	// apps — loopback, localhost, or one of this machine's own interface IPs
 	// (e.g. a demo/staging environment on the same box), which are blocked by
@@ -712,7 +719,8 @@ func load() *Config {
 		APITokens:    appendAPITokens(envOr("XALGORIX_API_TOKEN", ""), envOr("XALGORIX_API_TOKENS", "")),
 
 		// Network binding — loopback-only by default.
-		BindAddr: envOr("XALGORIX_BIND", "127.0.0.1"),
+		BindAddr:     envOr("XALGORIX_BIND", "127.0.0.1"),
+		AllowedHosts: envOrStringSlice("XALGORIX_ALLOWED_HOSTS"),
 
 		// Self-hosted opt-in to scan locally-hosted apps (off by default; the
 		// dashboard's own listener stays protected regardless).

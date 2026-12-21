@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/xalgord/xalgorix/v4/internal/config"
 )
 
 // StartDebugServerFromEnv starts a standalone pprof/debug HTTP server when
@@ -44,7 +46,7 @@ func StartDebugServerFromEnv() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           debugHandler(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -53,6 +55,15 @@ func StartDebugServerFromEnv() {
 			log.Printf("[pprof] debug server stopped: %v", err)
 		}
 	}()
+}
+
+// debugHandler wraps the pprof mux in the DNS rebinding guard. pprof never
+// has a login, so a web page that rebinds its hostname to the debug listener
+// could otherwise read the process's command line, goroutine stacks and
+// heap profile; the guard always applies (see host_guard.go).
+func debugHandler(mux http.Handler) http.Handler {
+	extra := config.ParseCommaList(os.Getenv("XALGORIX_ALLOWED_HOSTS"))
+	return hostGuardMiddleware(func() bool { return true }, extra)(mux)
 }
 
 // isLoopbackAddr reports whether a "host:port" listen address targets the

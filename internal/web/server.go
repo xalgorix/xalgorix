@@ -207,6 +207,23 @@ func noIndexMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// wrapHandler applies the dashboard's middleware chain to mux.
+//
+// safe.HTTPMiddleware MUST be the outermost wrapper so it catches panics from
+// every layer below it (host guard, auth, rate-limit, gzip, mux, individual
+// handlers). On panic it increments PanicsRecovered, emits a structured log
+// line with stack trace, and returns 500. The host guard runs before auth and
+// CSRF: without credentials the dashboard is protected only by its loopback
+// bind, so it must refuse requests addressed to a foreign hostname (DNS
+// rebinding), /ws included. gzip sits innermost (closest to the mux) so it
+// compresses handler output after auth + rate limiting have run; it skips /ws.
+func (s *Server) wrapHandler(mux http.Handler) http.Handler {
+	hostGuard := hostGuardMiddleware(func() bool { return !authConfigured(s.cfg) }, s.cfg.AllowedHosts)
+	authMw := authMiddleware(s.cfg)
+	rlMiddleware := rateLimitMiddleware(s.rateLimiter)
+	return safe.HTTPMiddleware(noIndexMiddleware(hostGuard(authMw(rlMiddleware(gzipMiddleware(mux))))))
+}
+
 // handleRobotsTxt serves a disallow-all robots.txt so crawlers never index
 // the scanner dashboard.
 func handleRobotsTxt(w http.ResponseWriter, _ *http.Request) {
@@ -1463,10 +1480,6 @@ func (s *Server) Start() error {
 		s.handleDeleteProfile(w, r)
 	})
 
-	// Wrap with auth middleware (outermost) then rate limiting
-	authMw := authMiddleware(s.cfg)
-	rlMiddleware := rateLimitMiddleware(s.rateLimiter)
-
 	// Bind to a specific interface. Default is 127.0.0.1 (loopback) so a
 	// fresh install isn't exposed to the network. Operators who want
 	// external access set XALGORIX_BIND=0.0.0.0 explicitly — and in that
@@ -1516,14 +1529,8 @@ func (s *Server) Start() error {
 
 	// ── Graceful shutdown on SIGTERM/SIGINT ──
 	httpServer := &http.Server{
-		Addr: addr,
-		// safe.HTTPMiddleware MUST be the outermost wrapper so it catches
-		// panics from every layer below it (auth, rate-limit, gzip, mux,
-		// individual handlers). On panic it increments PanicsRecovered,
-		// emits a structured log line with stack trace, and returns 500.
-		// gzip sits innermost (closest to the mux) so it compresses handler
-		// output after auth + rate limiting have run; it skips /ws.
-		Handler: safe.HTTPMiddleware(noIndexMiddleware(authMw(rlMiddleware(gzipMiddleware(mux))))),
+		Addr:    addr,
+		Handler: s.wrapHandler(mux),
 		// Bound the time spent reading request headers so a slow client
 		// cannot hold a connection open indefinitely (Slowloris). The
 		// dashboard serves interactive traffic, so keep this generous.
