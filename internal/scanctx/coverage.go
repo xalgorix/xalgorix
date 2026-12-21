@@ -106,3 +106,19 @@ func (s *CoverageStore) HasEndpoint(endpoint string) bool {
 	defer s.mu.RUnlock()
 	return len(s.pairs[endpoint]) > 0
 }
+
+// Endpoints returns the distinct endpoints that have any executed coverage, in
+// no particular order. It is a read-only snapshot used to persist the scan's
+// discovered attack surface (see internal/reconmemory).
+func (s *CoverageStore) Endpoints() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.pairs))
+	for endpoint := range s.pairs {
+		out = append(out, endpoint)
+	}
+	return out
+}

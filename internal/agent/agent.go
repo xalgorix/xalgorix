@@ -1807,9 +1807,13 @@ func (a *Agent) Run(targets []string, instruction string) {
 			log.Printf("[checkpoint] final save failed: %v", err)
 		}
 	}()
+	// Persist this scan's discovered endpoints for cross-scan reuse (opt-in).
+	defer a.saveReconMemory()
 	a.targets = targets // remember the scan targets so probe_hypothesis can resolve a base URL for a bare path
 	if a.scanCtx != nil && a.delegatedAgentID == "" {
 		a.scanCtx.SetTargets(targets)
+		// Seed endpoints from a prior scan of this target (opt-in, advisory).
+		a.seedReconMemory(targets)
 	}
 	a.ctfMission = isExplicitCTFMission(instruction)
 	a.scanStart = time.Now()
