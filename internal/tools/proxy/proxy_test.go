@@ -384,7 +384,8 @@ func TestSendRequestReportsACutBodyReturnedInline(t *testing.T) {
 	if res.Metadata["truncated"] != true {
 		t.Fatalf("metadata %v, want truncated", res.Metadata)
 	}
-	if !strings.Contains(res.Output, "[body cut at 65536 bytes") || strings.Count(res.Output, "could not be saved to a file") != 1 {
+	if !strings.Contains(res.Output, "[body cut at 65536 bytes") || strings.Count(res.Output, "could not be saved to a file") != 1 ||
+		strings.Contains(res.Output, "-byte body could not be saved") {
 		t.Errorf("the inline body is not reported once as cut and unsaved: %.400q", res.Output)
 	}
 	if body := strings.Repeat("B", limit); !strings.Contains(res.Output, body) || strings.Contains(res.Output, body+"B") {
