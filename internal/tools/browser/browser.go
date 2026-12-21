@@ -392,11 +392,11 @@ func getChromiumPath(ctxID string) (string, error) {
 	return path, nil
 }
 
-// extractExtension writes a private copy of the embedded extension for one
-// browser launch so Chrome can load it via --load-extension, and returns
-// the copy's directory. The copy's background.js dials bridgeURL, the
-// launch's own bridge channel (see WSBridge.NewChannel), so commands for
-// this browser reach only this browser's extension.
+// extractExtension writes the embedded extension files to disk so Chrome
+// can load them via --load-extension, as a private copy for one browser
+// launch, and returns the copy's directory. The copy's background.js dials
+// bridgeURL, the launch's own bridge channel (see WSBridge.NewChannel), so
+// commands for this browser reach only this browser's extension.
 //
 // Per Task 8.5 the extension lives under the browser cache root
 // (~/.xalgorix/browser/extension, one launch-* directory per launch) and
