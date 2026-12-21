@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -358,12 +359,19 @@ func getChromiumPath(ctxID string) (string, error) {
 	// This is the most reliable method — avoids Rod's auto-download which
 	// frequently breaks when Chromium snapshot URLs change or are unreachable.
 	if sysPath, found := launcher.LookPath(); found {
-		log.Printf("[browser] Using system-installed browser: %s", sysPath)
-		return sysPath, nil
+		if !isGoogleChrome(sysPath) {
+			log.Printf("[browser] Using system-installed browser: %s", sysPath)
+			return sysPath, nil
+		}
+		log.Printf("[browser] System browser %s is Google Chrome, which can no longer load the automation extension (--load-extension was removed around Chrome 137); preferring Chromium", sysPath)
 	}
 
-	// 3. Well-known browser paths (fallback for systems where LookPath misses)
+	// 3. Well-known browser paths (fallback for systems where LookPath misses).
+	// Google Chrome entries are skipped for the same reason as above.
 	for _, p := range wellKnownBrowserPaths() {
+		if isGoogleChrome(p) {
+			continue
+		}
 		if _, err := os.Stat(p); err == nil {
 			log.Printf("[browser] Using browser found at well-known path: %s", p)
 			return p, nil
@@ -390,6 +398,24 @@ func getChromiumPath(ctxID string) (string, error) {
 
 	log.Printf("[browser] Chromium ready at: %s", path)
 	return path, nil
+}
+
+// isGoogleChrome reports whether the browser at path is branded Google Chrome
+// rather than Chromium. Branded Chrome removed the --load-extension command
+// line flag around version 137, so it silently ignores the automation
+// extension the browser tool depends on; Chromium (and Rod's download) still
+// honor it. The authoritative check is the --version banner; when that cannot
+// be read the binary name is used as a fallback.
+func isGoogleChrome(path string) bool {
+	if out, err := exec.Command(path, "--version").Output(); err == nil {
+		return strings.Contains(string(out), "Google Chrome")
+	}
+	base := strings.ToLower(filepath.Base(path))
+	if strings.Contains(base, "chromium") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(path), "google") ||
+		base == "chrome" || strings.HasPrefix(base, "google-chrome")
 }
 
 // extractExtension writes the embedded extension files to disk so Chrome
@@ -602,7 +628,19 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 		if requiredProxy || egress != nil {
 			// Chromium otherwise bypasses proxies for loopback destinations.
-			ln = ln.Set("proxy-bypass-list", "<-loopback>")
+			bypass := "<-loopback>"
+			if bridgeAddr != "" {
+				// <-loopback> also forces the embedded extension's own
+				// service-worker WebSocket to the wsbridge through the
+				// egress proxy, which does not forward it, so the
+				// extension never connects and every browser_action
+				// silently degrades to HTTP-only. Keep the bridge's
+				// loopback address direct so the worker reaches it; the
+				// egress guard still governs every other connection the
+				// browser makes.
+				bypass += ";" + bridgeAddr
+			}
+			ln = ln.Set("proxy-bypass-list", bypass)
 		}
 	}
 	if egress != nil {
