@@ -708,6 +708,7 @@ Some settings require a restart because they affect process startup or server bi
 | Variable                 | Default           | Description                        |
 | ------------------------ | ----------------- | ---------------------------------- |
 | `XALGORIX_BIND`          | `127.0.0.1`       | Web server listen address.         |
+| `XALGORIX_ALLOWED_HOSTS` | none              | Extra hostnames (comma-separated) the dashboard answers to while no login is configured. Without a login it only serves requests addressed to `localhost` or an IP address, which blocks DNS rebinding from web pages. |
 | `XALGORIX_ALLOW_LOCAL_TARGETS` | `false`     | Allow scanning locally-hosted apps (localhost / 127.0.0.1 / private IPs) on a self-hosted install. The dashboard's own listener is always protected. Leave off on shared/hosted deployments. |
 | `XALGORIX_DISABLE_AUTO_DELEGATE` | `false` | Skip the specialist wave entirely. The root agent does all testing itself (deeper, slower). |
 | `XALGORIX_CHECKLIST` | `full` | Methodology depth: `full` (comprehensive 22-phase, default) or `professional` (compact). The full checklist finds significantly more vulnerabilities. |
@@ -856,7 +857,7 @@ Xalgorix runs real attacks. Use it only against systems you own or have explicit
 
 **Defaults that keep it an authorized-testing tool:**
 
-- 🔒 **Dashboard on loopback.** It listens on `127.0.0.1:9137`. Binding to a network address needs `XALGORIX_USERNAME` plus `XALGORIX_PASSWORD` (or `XALGORIX_PASSWORD_HASH`), or the server refuses to start. The Docker image generates a random admin password on first run if you set none.
+- 🔒 **Dashboard on loopback.** It listens on `127.0.0.1:9137`. Binding to a network address needs `XALGORIX_USERNAME` plus `XALGORIX_PASSWORD` (or `XALGORIX_PASSWORD_HASH`), or the server refuses to start. The Docker image generates a random admin password on first run if you set none. Without a login, the dashboard only answers requests addressed to `localhost` or an IP address, so a web page can't reach it through DNS rebinding; add other names to `XALGORIX_ALLOWED_HOSTS`.
 - 🎯 **The agent can't target its operator.** Loopback, the host's own interface addresses and the dashboard's listener are refused as targets. Scanning a locally hosted app is an explicit opt-in (`XALGORIX_ALLOW_LOCAL_TARGETS`), and the dashboard port stays protected even then.
 - 🚦 **Rate-limited out of the box.** 10 outbound requests per second per host, with a burst of 20 (`XALGORIX_RATE_RPS`, `XALGORIX_RATE_BURST`). Adjust them, and any proxy settings, to match your engagement rules.
 - 🧱 **Process isolation.** On Linux as root, each scan's commands run in their own PID namespace (`XALGORIX_PROCESS_ISOLATION=true`). Treat the agent like any tool that reads attacker-controlled content: run it in a disposable environment without credentials beyond the engagement's.
