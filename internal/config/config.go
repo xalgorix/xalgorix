@@ -30,7 +30,13 @@ type Config struct {
 	DisabledSpecialists []string // XALGORIX_DISABLED_SPECIALISTS — comma-separated lane names to skip
 	Checklist           string   // XALGORIX_CHECKLIST - full or professional
 	LLMProfile          string   // XALGORIX_LLM_PROFILE — active credential pointer "<provider>:<profileId>" (v4.4.22+)
-	ReasoningEffort     string   // XALGORIX_REASONING_EFFORT — "none", "low", "medium", "high", or "xhigh"
+	// VerifierModel, when set, makes the report-time independent verifier
+	// cross-check each candidate finding on a DIFFERENT model than the exploiter
+	// (same provider and credentials), so it does not share the main model's
+	// blind spots. Empty (default) keeps the verifier on the main model.
+	// XALGORIX_VERIFIER_MODEL.
+	VerifierModel   string
+	ReasoningEffort string // XALGORIX_REASONING_EFFORT — "none", "low", "medium", "high", or "xhigh"
 	// SendChatReasoningEffort also forwards ReasoningEffort on the
 	// OpenAI-compatible chat/completions path. Off by default; enable only for
 	// providers that accept the reasoning_effort field (Ollama endpoints always
@@ -607,6 +613,7 @@ func load() *Config {
 		DisabledSpecialists:      envOrStringSlice("XALGORIX_DISABLED_SPECIALISTS"),
 		Checklist:                NormalizeChecklist(envOr("XALGORIX_CHECKLIST", "full")),
 		LLMProfile:               envOr("XALGORIX_LLM_PROFILE", ""),
+		VerifierModel:            envOr("XALGORIX_VERIFIER_MODEL", ""),
 		ReasoningEffort:          envOr("XALGORIX_REASONING_EFFORT", "high"),
 		SendChatReasoningEffort:  envOrBool("XALGORIX_SEND_REASONING_EFFORT", false),
 		Language:                 NormalizeLanguage(envOr("XALGORIX_LANGUAGE", DefaultLanguage)),
