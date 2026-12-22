@@ -202,6 +202,18 @@ type Config struct {
 	// non-endpoints, never a real route. XALGORIX_ENDPOINT_HYGIENE, default false.
 	EndpointHygiene bool
 
+	// ReportHardeningFindings surfaces non-exploitable security-hardening gaps
+	// (missing/weak security headers, insecure cookie flags, version/stack
+	// disclosure, verbose errors, directory listing, weak TLS, autocomplete on
+	// sensitive inputs) as separate Informational findings instead of leaving
+	// them in notes, so a clean target still returns an actionable hardening
+	// checklist. The agent records only what it already observes during normal
+	// testing — it must not run extra probes or shorten exploitable-vulnerability
+	// testing — and severity is always 'info', never inflated.
+	// XALGORIX_REPORT_HARDENING, default true (on). Behavior-changing (prompt):
+	// A/B on findings and quality before trusting a change here.
+	ReportHardeningFindings bool
+
 	// ConvergeFinish resolves the deepest non-convergence cause: the engine
 	// demands every discovered route be tested for every applicable injection
 	// class, which is unachievable on large real surfaces, so the finish gate
@@ -647,6 +659,7 @@ func load() *Config {
 		SystemPromptCoreOnly:     envOrBool("XALGORIX_SYSTEM_PROMPT_CORE_ONLY", false),
 		BatchProbe:               envOrBool("XALGORIX_BATCH_PROBE", false),
 		BatchExec:                envOrBool("XALGORIX_BATCH_EXEC", false),
+		ReportHardeningFindings:  envOrBool("XALGORIX_REPORT_HARDENING", true),
 		AdvancePastStuckTasks:    envOrBool("XALGORIX_ADVANCE_PAST_STUCK", false),
 		MaxStuckAdvances:         envOrInt("XALGORIX_MAX_STUCK_ADVANCES", 3),
 		BoundedContext:           envOrBool("XALGORIX_BOUNDED_CONTEXT", true),
