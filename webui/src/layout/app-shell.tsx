@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Outlet, useLocation, useNavigationType } from "react-router-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
@@ -33,6 +33,28 @@ export function AppShell() {
   const disconnect = useWSStore((s) => s.disconnect);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+
+  // <main> is the scroll container and stays mounted, so the browser's own
+  // scroll handling does not apply: open a new page at the top, and go back to
+  // where a page was left.
+  const navigationType = useNavigationType();
+  const scrollPositions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const saved = navigationType === "POP" ? scrollPositions.current.get(location.key) : 0;
+    mainRef.current?.scrollTo({ top: saved ?? 0 });
+    // Only a change of page moves the scroll, not a filter or a tab in the URL.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const positions = scrollPositions.current;
+    const save = () => positions.set(location.key, el.scrollTop);
+    save();
+    el.addEventListener("scroll", save, { passive: true });
+    return () => el.removeEventListener("scroll", save);
+  }, [location.key]);
 
   useEffect(() => {
     connect();
@@ -78,13 +100,11 @@ export function AppShell() {
   const handleSidebarToggle = useCallback(() => setSidebarOpen((o) => !o), []);
   const handleSidebarClose = useCallback(() => setSidebarOpen(false), []);
 
-  // No bg-background on the shell: body paints it, so the decorative radar
-  // motif behind the shell stays visible through transparent regions.
   return (
-    <div className="flex h-screen overflow-hidden text-foreground">
+    <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <a
         href={`#${MAIN_CONTENT_ID}`}
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-md focus:border focus:border-border focus:bg-card focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-[100] focus:rounded-md focus:border focus:border-border focus:bg-popover focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:shadow-float"
       >
         {t("nav.skipToContent")}
       </a>
@@ -98,11 +118,11 @@ export function AppShell() {
           re-implementing them on a bare div. */}
       <DialogPrimitive.Root open={sidebarOpen} onOpenChange={setSidebarOpen}>
         <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden" />
+          <DialogPrimitive.Overlay className="motion-backdrop fixed inset-0 z-40 bg-backdrop md:hidden" />
           <DialogPrimitive.Content
             id={MOBILE_NAV_ID}
             aria-describedby={undefined}
-            className="drawer-in fixed inset-y-0 left-0 z-50 w-60 focus:outline-none md:hidden"
+            className="motion-panel fixed inset-y-0 left-0 z-50 w-60 outline-none md:hidden"
           >
             <DialogPrimitive.Title className="sr-only">
               {t("sidebar.navigation")}
@@ -121,11 +141,12 @@ export function AppShell() {
         <ConnectionBanner />
         <LegacyImportBanner />
         <main
+          ref={mainRef}
           id={MAIN_CONTENT_ID}
           tabIndex={-1}
-          className="min-h-0 flex-1 overflow-y-auto focus:outline-none"
+          className="min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable]"
         >
-          <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6">
+          <div className="mx-auto max-w-[75rem] px-4 py-6 sm:px-6 sm:py-8">
             <Outlet />
           </div>
         </main>

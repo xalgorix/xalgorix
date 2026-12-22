@@ -3,6 +3,8 @@ import {
   useDismissLegacyImport,
   useLegacyImportStatus,
 } from "@/api/queries";
+import { Button } from "@/components/ui/button";
+import { useI18n } from "@/i18n";
 
 /**
  * One-time banner surfaced after the server has migrated scan records
@@ -21,6 +23,7 @@ import {
 export function LegacyImportBanner() {
   const { data, isLoading } = useLegacyImportStatus();
   const dismiss = useDismissLegacyImport();
+  const { t } = useI18n();
 
   if (isLoading || !data) return null;
   if (data.count === 0) return null;
@@ -29,34 +32,26 @@ export function LegacyImportBanner() {
   return (
     <div
       role="status"
-      className="border-b border-emerald-500/30 bg-emerald-500/10 px-6 py-2 text-xs text-emerald-700 dark:text-emerald-200"
+      className="motion-appear flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border bg-card px-4 py-2 text-[13px] text-muted-foreground sm:px-6"
     >
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-        <span>
-          Imported {data.count} legacy{" "}
-          {data.count === 1 ? "scan" : "scans"} from{" "}
-          <code className="rounded bg-emerald-500/10 px-1 py-0.5 font-mono">
-            ~/xalgorix-data/
-          </code>
-          .{" "}
-          <Link
-            to="/findings"
-            className="underline underline-offset-2 hover:text-emerald-800 dark:hover:text-emerald-100"
-          >
-            Click to review
-          </Link>{" "}
-          or dismiss.
-        </span>
-        <button
+      <span>
+        {t(data.count === 1 ? "legacy.importedOne" : "legacy.importedMany", { n: data.count })}{" "}
+        <code className="font-mono text-xs text-foreground">~/xalgorix-data/</code>
+      </span>
+      <span className="flex items-center gap-1">
+        <Button asChild size="sm" variant="link">
+          <Link to="/findings">{t("legacy.review")}</Link>
+        </Button>
+        <Button
           type="button"
+          size="sm"
+          variant="ghost"
           onClick={() => dismiss.mutate()}
           disabled={dismiss.isPending}
-          className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-100 hover:bg-emerald-500/20 disabled:opacity-60"
-          aria-label="Dismiss legacy import banner"
         >
-          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
-        </button>
-      </div>
+          {t("legacy.dismiss")}
+        </Button>
+      </span>
     </div>
   );
 }

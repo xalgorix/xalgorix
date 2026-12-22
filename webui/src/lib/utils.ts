@@ -1,5 +1,11 @@
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+// The text sizes styles.css adds. Without this, twMerge takes `text-title` for
+// a colour and drops it next to `text-foreground`.
+const twMerge = extendTailwindMerge({
+  extend: { theme: { text: ["2xs", "title", "metric"], shadow: ["float"] } },
+});
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -138,8 +144,8 @@ function legacyCopyToClipboard(text: string): boolean {
 
 /** Shared Radix DropdownMenu content class (popover panel). */
 export const menuContentClass =
-  "z-50 min-w-44 rounded-md border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md";
+  "motion-pop z-50 min-w-44 origin-(--radix-dropdown-menu-content-transform-origin) rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-float outline-none";
 
 /** Shared Radix DropdownMenu item class (single row). */
 export const menuItemClass =
-  "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent focus:bg-accent";
+  "flex w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none data-[highlighted]:bg-surface-selected data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";

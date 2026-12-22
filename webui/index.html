@@ -3,9 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="preload" href="/src/assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#050505" />
+    <meta name="theme-color" content="#000000" />
     <title>Xalgorix — Security Scanner</title>
     <meta name="description" content="Xalgorix autonomous security scanner dashboard." />
     <!-- Apply the saved theme before first paint to avoid a flash of the wrong
@@ -22,7 +23,7 @@
           else dark = true; // "dark" or unset → dark (historical default)
           document.documentElement.classList.toggle("dark", dark);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", dark ? "#050505" : "#ffffff");
+          if (meta) meta.setAttribute("content", dark ? "#000000" : "#fafafa");
         } catch (e) {}
       })();
     </script>

@@ -3,14 +3,21 @@ import { Command } from "cmdk";
 import { useNavigate } from "react-router-dom";
 import { create } from "zustand";
 import {
+  Clock,
   FileText,
   LayoutGrid,
+  Mail,
+  Monitor,
+  Moon,
   Plug,
   Plus,
   Radio,
+  Server,
   Settings,
   ShieldAlert,
+  Sun,
   Target,
+  type LucideIcon,
 } from "lucide-react";
 import {
   Dialog,
@@ -19,6 +26,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useInstances, useScansList } from "@/api/queries";
+import { useI18n } from "@/i18n";
+import { setTheme, type ThemeMode } from "@/store/theme";
 
 type PaletteState = {
   open: boolean;
@@ -32,21 +41,36 @@ export const useCommandPalette = create<PaletteState>((set) => ({
   toggle: () => set((s) => ({ open: !s.open })),
 }));
 
-const NAV_ITEMS = [
-  { label: "Overview", to: "/", icon: LayoutGrid },
-  { label: "New Scan", to: "/scans/new", icon: Plus },
-  { label: "Scans", to: "/scans", icon: Target },
-  { label: "Findings", to: "/findings", icon: ShieldAlert },
-  { label: "Live Feed", to: "/live", icon: Radio },
-  { label: "Reports", to: "/reports", icon: FileText },
-  { label: "Integrations", to: "/integrations", icon: Plug },
-  { label: "Settings", to: "/settings", icon: Settings },
+const NAV_ITEMS: { labelKey: string; to: string; icon: LucideIcon }[] = [
+  { labelKey: "nav.newScan", to: "/scans/new", icon: Plus },
+  { labelKey: "nav.overview", to: "/", icon: LayoutGrid },
+  { labelKey: "nav.scans", to: "/scans", icon: Target },
+  { labelKey: "nav.findings", to: "/findings", icon: ShieldAlert },
+  { labelKey: "nav.live", to: "/live", icon: Radio },
+  { labelKey: "nav.reports", to: "/reports", icon: FileText },
+  { labelKey: "nav.instances", to: "/instances", icon: Server },
+  { labelKey: "nav.schedules", to: "/schedules", icon: Clock },
+  { labelKey: "nav.email", to: "/email", icon: Mail },
+  { labelKey: "nav.integrations", to: "/integrations", icon: Plug },
+  { labelKey: "nav.settings", to: "/settings", icon: Settings },
 ];
+
+const THEMES: { labelKey: string; value: ThemeMode; icon: LucideIcon }[] = [
+  { labelKey: "theme.light", value: "light", icon: Sun },
+  { labelKey: "theme.dark", value: "dark", icon: Moon },
+  { labelKey: "theme.system", value: "system", icon: Monitor },
+];
+
+const groupClass =
+  "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground";
+const itemClass =
+  "flex h-10 cursor-pointer select-none items-center gap-3 rounded-md px-3 text-sm data-[selected=true]:bg-surface-selected [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground";
 
 export function CommandPalette() {
   const open = useCommandPalette((s) => s.open);
   const setOpen = useCommandPalette((s) => s.setOpen);
   const navigate = useNavigate();
+  const { t } = useI18n();
   const { data: instances } = useInstances();
   const { data: scans } = useScansList();
 
@@ -84,52 +108,75 @@ export function CommandPalette() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="p-0 max-w-xl overflow-hidden">
-        <DialogTitle className="sr-only">Command palette</DialogTitle>
-        <DialogDescription className="sr-only">
-          Navigate pages or jump to a recent scan.
-        </DialogDescription>
-        <Command label="Command palette" className="flex flex-col">
-          <Command.Input
-            placeholder="Type a command or search…"
-            className="h-11 w-full border-b border-border bg-transparent px-4 text-sm outline-none placeholder:text-muted-foreground"
-          />
-          <Command.List className="max-h-96 overflow-y-auto p-2">
-            <Command.Empty className="px-3 py-6 text-center text-xs text-muted-foreground">
-              No results found.
-            </Command.Empty>
-            <Command.Group heading="Navigate" className="text-[10px] uppercase tracking-wide text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
-              {NAV_ITEMS.map((n) => {
-                const Icon = n.icon;
-                return (
+      <DialogContent
+        hideClose
+        className="top-[12vh] max-w-xl translate-y-0 gap-0 overflow-hidden p-0"
+      >
+        <DialogTitle className="sr-only">{t("palette.title")}</DialogTitle>
+        <DialogDescription className="sr-only">{t("palette.description")}</DialogDescription>
+        <Command label={t("palette.title")} className="flex min-h-0 flex-col">
+          <div className="flex items-center gap-3 border-b border-border px-4">
+            <Command.Input
+              placeholder={t("palette.placeholder")}
+              className="h-13 w-full bg-transparent text-base outline-none placeholder:text-muted-foreground"
+            />
+            <kbd className="shrink-0 rounded-sm border border-border px-1.5 font-sans text-2xs text-muted-foreground">
+              Esc
+            </kbd>
+          </div>
+          <Command.List className="max-h-[min(26rem,60vh)] overflow-y-auto overscroll-contain px-2 pb-2">
+            <div data-glide>
+              <Command.Empty className="px-3 py-10 text-center text-sm text-muted-foreground">
+                {t("palette.empty")}
+              </Command.Empty>
+              <Command.Group heading={t("palette.pages")} className={groupClass}>
+                {NAV_ITEMS.map(({ labelKey, to, icon: Icon }) => (
                   <Command.Item
-                    key={n.to}
-                    onSelect={() => go(n.to)}
-                    className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-foreground aria-selected:bg-accent aria-selected:text-accent-foreground cursor-pointer"
+                    key={to}
+                    value={`${t(labelKey)} ${to}`}
+                    onSelect={() => go(to)}
+                    className={itemClass}
                   >
-                    <Icon className="h-3.5 w-3.5 text-muted-foreground" /> {n.label}
-                  </Command.Item>
-                );
-              })}
-            </Command.Group>
-            {scanItems.length > 0 && (
-              <Command.Group heading="Scans" className="text-[10px] uppercase tracking-wide text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
-                {scanItems.map((s) => (
-                  <Command.Item
-                    key={s.id}
-                    value={`scan ${s.label} ${s.id}`}
-                    onSelect={() => go(`/scans/${s.id}`)}
-                    className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-foreground aria-selected:bg-accent aria-selected:text-accent-foreground cursor-pointer"
-                  >
-                    <Target className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="truncate">{s.label}</span>
-                    <span className="ml-auto text-[10px] text-muted-foreground mono">
-                      {s.id.slice(0, 7)}
-                    </span>
+                    <Icon aria-hidden="true" />
+                    {t(labelKey)}
                   </Command.Item>
                 ))}
               </Command.Group>
-            )}
+              {scanItems.length > 0 && (
+                <Command.Group heading={t("nav.scans")} className={groupClass}>
+                  {scanItems.map((s) => (
+                    <Command.Item
+                      key={s.id}
+                      value={`scan ${s.label} ${s.id}`}
+                      onSelect={() => go(`/scans/${s.id}`)}
+                      className={itemClass}
+                    >
+                      <Target aria-hidden="true" />
+                      <span className="truncate">{s.label}</span>
+                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
+                        {s.id.slice(0, 7)}
+                      </span>
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              )}
+              <Command.Group heading={t("topbar.theme")} className={groupClass}>
+                {THEMES.map(({ labelKey, value, icon: Icon }) => (
+                  <Command.Item
+                    key={value}
+                    value={`${t("topbar.theme")} ${t(labelKey)}`}
+                    onSelect={() => {
+                      setOpen(false);
+                      setTheme(value);
+                    }}
+                    className={itemClass}
+                  >
+                    <Icon aria-hidden="true" />
+                    {t(labelKey)}
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            </div>
           </Command.List>
         </Command>
       </DialogContent>

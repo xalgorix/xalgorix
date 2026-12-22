@@ -1,71 +1,84 @@
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 
-const STYLES: Record<string, { className: string; label: string }> = {
-  running: {
-    className: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
-    label: "Running",
-  },
-  pending: {
-    className: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
-    label: "Pending",
-  },
-  paused: {
-    className: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
-    label: "Paused",
-  },
-  saved: {
-    className: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30",
-    label: "Saved",
-  },
-  finished: {
-    className: "bg-neutral-500/10 text-neutral-600 dark:text-neutral-300 border-neutral-500/30",
-    label: "Completed",
-  },
-  completed: {
-    className: "bg-neutral-500/10 text-neutral-600 dark:text-neutral-300 border-neutral-500/30",
-    label: "Completed",
-  },
-  stopped: {
-    className: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30",
-    label: "Stopped",
-  },
-  failed: {
-    className: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30",
-    label: "Failed",
-  },
+type Tone = "run" | "ok" | "wait" | "bad" | "idle";
+
+// "finished" and "completed" are the same state under two names.
+const STATUS_TONE: Record<string, Tone> = {
+  running: "run",
+  pending: "wait",
+  paused: "wait",
+  saved: "idle",
+  finished: "ok",
+  completed: "ok",
+  stopped: "idle",
+  failed: "bad",
 };
 
-export function ScanStatusPill({
-  status,
-  className,
-}: {
-  status?: string;
-  className?: string;
-}) {
+const DOT: Record<Tone, string> = {
+  run: "bg-status-run",
+  ok: "bg-status-ok",
+  wait: "bg-severity-medium",
+  bad: "bg-severity-critical",
+  idle: "bg-muted-foreground",
+};
+
+const PILL: Record<Tone, string> = {
+  run: "bg-tint-run text-ink-run",
+  ok: "bg-tint-ok text-ink-ok",
+  wait: "bg-tint-medium text-ink-medium",
+  bad: "bg-tint-critical text-ink-critical",
+  idle: "bg-tint-neutral text-ink-neutral",
+};
+
+function useStatus(status?: string) {
   const { t } = useI18n();
   const key = (status || "").toLowerCase();
-  const meta = STYLES[key] || {
-    className: "bg-neutral-500/10 text-neutral-600 dark:text-neutral-300 border-neutral-500/30",
-    label: status || "Unknown",
+  const known = key in STATUS_TONE;
+  return {
+    key,
+    tone: STATUS_TONE[key] ?? ("idle" as Tone),
+    label: known ? t(`status.${key}`) : status || t("status.unknown"),
   };
-  // Localize known statuses; fall back to the built-in English label.
-  const localizedLabel = STYLES[key] ? t(`status.${key}`) : meta.label;
-  const dotPulse =
-    key === "running" || key === "pending" ? "pulse-dot" : "";
+}
+
+function Dot({ tone, active }: { tone: Tone; active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "size-1.5 shrink-0 rounded-full transition-colors duration-300",
+        DOT[tone],
+        active && "motion-breathe",
+      )}
+    />
+  );
+}
+
+/** A dot and the word. For rows, where a filled pill on every line is noise. */
+export function ScanStatusDot({ status, className }: { status?: string; className?: string }) {
+  const { key, tone, label } = useStatus(status);
+  return (
+    <span className={cn("inline-flex items-center gap-2 whitespace-nowrap text-[13px]", className)}>
+      <Dot tone={tone} active={key === "running"} />
+      {label}
+    </span>
+  );
+}
+
+/** The tinted form, for page headers. */
+export function ScanStatusPill({ status, className }: { status?: string; className?: string }) {
+  const { key, tone, label } = useStatus(status);
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide",
-        meta.className,
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors duration-300",
+        PILL[tone],
         className,
       )}
     >
-      <span
-        className={cn("h-1.5 w-1.5 rounded-full bg-current", dotPulse)}
-        aria-hidden
-      />
-      {localizedLabel}
+      <Dot tone={tone} active={key === "running"} />
+      {label}
     </span>
   );
 }

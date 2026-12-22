@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/i18n";
 // Canonical 22-phase methodology list, GENERATED from the Go registry
 // (internal/methodology) via `go run ./tools/gen-webui-phases`. A Go test
 // (internal/methodology TestWebuiPhaseListInSync) fails the build when this
@@ -70,28 +71,28 @@ export function phaseVisual(
   if (isPhaseStatus(raw)) {
     switch (raw) {
       case "completed":
-        return { className: "bg-emerald-500/70", status: raw };
+        return { className: "bg-status-ok", status: raw };
       case "active":
-        return { className: "bg-amber-400 pulse-dot", status: raw };
+        return { className: "motion-working bg-status-run", status: raw };
       case "blocked":
-        return { className: "bg-rose-500/60", status: raw };
+        return { className: "bg-severity-critical", status: raw };
       case "not_applicable":
-        return { className: "bg-sky-500/30", status: raw };
+        return { className: "bg-border-strong", status: raw };
       case "not_selected":
-        return { className: "bg-muted/40", status: raw };
-      default:
         return { className: "bg-muted", status: raw };
+      default:
+        return { className: "bg-surface-selected", status: raw };
     }
   }
   // Legacy fallback: only WORKED phases count as executed coverage. A
   // phase below the current one that was never worked stays muted.
   if (opts.worked?.includes(id)) {
-    return { className: "bg-emerald-500/70", status: "completed" };
+    return { className: "bg-status-ok", status: "completed" };
   }
   if (opts.isRunning && opts.current === id) {
-    return { className: "bg-amber-400 pulse-dot", status: "active" };
+    return { className: "motion-working bg-status-run", status: "active" };
   }
-  return { className: "bg-muted", status: "pending" };
+  return { className: "bg-surface-selected", status: "pending" };
 }
 
 export function PhaseProgress({
@@ -109,18 +110,19 @@ export function PhaseProgress({
   worked?: number[];
   className?: string;
 }) {
+  const { t } = useI18n();
   const isRunning = (status || "").toLowerCase() === "running";
   const selectedSet = new Set(
     selected && selected.length ? selected : PHASES.map((p) => p.id),
   );
   return (
     <div
-      className={cn("flex items-center gap-1", className)}
+      className={cn("flex items-center gap-0.5", className)}
       role="progressbar"
       aria-valuemin={1}
       aria-valuemax={PHASES.length}
       aria-valuenow={current ?? undefined}
-      aria-label="Scan phase progress"
+      aria-label={t("phase.progress")}
     >
       {PHASES.map((p) => {
         const isSelected = selectedSet.has(p.id);
@@ -135,14 +137,11 @@ export function PhaseProgress({
           <div
             key={p.id}
             title={`${p.id}. ${p.name}${
-              isSelected || excludedByStatus ? "" : " (not selected)"
-            } — ${PHASE_STATUS_LABEL[visual.status]}`}
+              isSelected || excludedByStatus ? "" : ` (${t("phase.status.not_selected")})`
+            }: ${t(`phase.status.${visual.status}`)}`}
             className={cn(
-              "h-1.5 flex-1 rounded-sm transition-colors",
-              !isSelected && !excludedByStatus && "bg-muted/40",
-              isSelected && visual.status === "pending" && "bg-muted",
-              isSelected && visual.className,
-              !isSelected && excludedByStatus && "bg-muted/40",
+              "h-1 flex-1 rounded-full transition-colors duration-500",
+              isSelected ? visual.className : "bg-muted",
             )}
           />
         );

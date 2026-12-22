@@ -12,6 +12,8 @@
 // flash of the wrong theme before this module loads.
 
 import { useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
+import { prefersReducedMotion } from "@/lib/motion";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
@@ -21,8 +23,8 @@ const STORAGE_KEY = "xalgorix.theme";
 // Kept in sync with --background in styles.css so the mobile browser chrome
 // matches the app surface.
 const THEME_COLOR: Record<ResolvedTheme, string> = {
-  light: "#ffffff",
-  dark: "#050505",
+  light: "#fafafa",
+  dark: "#000000",
 };
 
 function isThemeMode(v: unknown): v is ThemeMode {
@@ -89,9 +91,22 @@ export function setTheme(mode: ThemeMode) {
     /* storage may be unavailable (private mode); UI still switches */
   }
   const resolved = resolveMode(mode);
-  currentResolved = resolved;
-  applyResolved(resolved);
-  emit();
+  const apply = () => {
+    currentResolved = resolved;
+    applyResolved(resolved);
+    emit();
+  };
+  // Every colour on the page changes at once, so cross-fade the whole page
+  // rather than animating each element.
+  if (
+    resolved !== currentResolved &&
+    typeof document.startViewTransition === "function" &&
+    !prefersReducedMotion()
+  ) {
+    document.startViewTransition(() => flushSync(apply));
+    return;
+  }
+  apply();
 }
 
 export function getThemeMode(): ThemeMode {

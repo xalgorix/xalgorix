@@ -21,9 +21,10 @@ export function CopyButton({
   return (
     <Button
       type="button"
-      size={size}
+      size={size === "icon" ? "icon-sm" : size}
       variant="ghost"
-      className={cn("text-muted-foreground hover:text-foreground", className)}
+      className={className}
+      aria-label={label ? undefined : copied ? t("common.copied") : t("common.copy")}
       onClick={async (e) => {
         e.stopPropagation();
         const ok = await copyToClipboard(value);
@@ -35,8 +36,22 @@ export function CopyButton({
         }
       }}
     >
-      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-      {label && <span className="text-xs">{copied ? "Copied" : label}</span>}
+      {/* Both icons share one cell, so the tick grows where the copy icon was. */}
+      <span className="grid size-3.5 place-items-center" aria-hidden="true">
+        <Copy
+          className={cn(
+            "col-start-1 row-start-1 transition-[opacity,scale] duration-150",
+            copied && "scale-50 opacity-0",
+          )}
+        />
+        <Check
+          className={cn(
+            "col-start-1 row-start-1 text-status-ok transition-[opacity,scale] duration-150",
+            !copied && "scale-50 opacity-0",
+          )}
+        />
+      </span>
+      {label && <span>{copied ? t("common.copied") : label}</span>}
     </Button>
   );
 }

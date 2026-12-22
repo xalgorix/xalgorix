@@ -1,0 +1,318 @@
+/* Motion for the dashboard.
+
+   The rules:
+   - Leaving is faster than arriving.
+   - Menus and dialogs grow out of the control that opened them.
+   - Only opacity, translate and scale move. Height moves in one place, for
+     sections that open in the page.
+   - Nothing waits for motion, and all of it stops under "reduce motion"
+     (see the end of styles.css). */
+
+@theme {
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* The short delay keeps a fast load from flashing a skeleton. */
+  --animate-pulse:
+    fade-in 200ms 120ms backwards, skeleton 1.8s 320ms ease-in-out infinite;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes skeleton {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* ── Floating layers ──────────────────────────────────────────────────────
+   Radix sets data-state and data-side, and keeps the element mounted until
+   the closing keyframes finish. */
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: var(--pop-x, 0) var(--pop-y, 0);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+@keyframes dialog-out {
+  to {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+@keyframes panel-in {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+@keyframes panel-out {
+  to {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+@utility motion-backdrop {
+  animation: fade-in 220ms ease-out;
+  &[data-state="closed"] {
+    animation: fade-out 150ms ease-in forwards;
+  }
+}
+
+@utility motion-pop {
+  animation: pop-in 160ms var(--ease-enter);
+  &[data-side="bottom"] {
+    --pop-y: -4px;
+  }
+  &[data-side="top"] {
+    --pop-y: 4px;
+  }
+  &[data-side="left"] {
+    --pop-x: 4px;
+  }
+  &[data-side="right"] {
+    --pop-x: -4px;
+  }
+  &[data-state="closed"] {
+    animation: pop-out 110ms var(--ease-exit) forwards;
+  }
+}
+
+@utility motion-dialog {
+  animation: dialog-in 240ms var(--ease-enter);
+  &[data-state="closed"] {
+    animation: dialog-out 150ms var(--ease-exit) forwards;
+  }
+}
+
+/* The navigation drawer on small screens. */
+@utility motion-panel {
+  animation: panel-in 360ms var(--ease-enter);
+  &[data-state="closed"] {
+    animation: panel-out 220ms var(--ease-exit) forwards;
+  }
+}
+
+/* ── Content changing in place ─────────────────────────────────────────── */
+
+/* New content taking the place of old content in the same box. */
+@keyframes swap-in {
+  from {
+    opacity: 0;
+    translate: var(--swap-x, 0) var(--swap-y, 6px);
+  }
+}
+@utility motion-swap {
+  animation: swap-in 260ms var(--ease-enter);
+}
+
+/* Bars and chips that appear in the layout without the user asking. */
+@utility motion-appear {
+  animation: fade-in 200ms var(--ease-enter);
+}
+
+/* One digit of a changing number. Sign of --digit-y says up or down. */
+@keyframes digit-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--digit-y, 45%);
+  }
+}
+@utility motion-digit {
+  animation: digit-in 320ms var(--ease-enter) backwards;
+}
+
+/* A row that has just arrived in a live list: it settles in, and a tint marks
+   it for a moment. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+@keyframes arrive-tint {
+  from {
+    background-color: var(--arrive-tint, var(--tint-run));
+  }
+}
+@utility motion-arrive {
+  animation:
+    arrive 260ms var(--ease-enter),
+    arrive-tint 1.6s ease-out;
+}
+
+/* Work in progress: a slow halo around a status dot. Not a blink. */
+@keyframes breathe {
+  from {
+    opacity: 0.45;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    scale: 2.6;
+  }
+}
+@utility motion-breathe {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: inherit;
+    opacity: 0;
+    animation: breathe 2.2s var(--ease-enter) infinite;
+  }
+}
+
+/* The part of a progress bar that is being worked on. */
+@keyframes working {
+  50% {
+    opacity: 0.45;
+  }
+}
+@utility motion-working {
+  animation: working 2.2s ease-in-out infinite;
+}
+
+/* A bar growing from its start to its value. Set the value as scale. */
+@utility motion-meter {
+  transform-origin: left;
+  transition: transform 500ms var(--ease-enter);
+}
+
+/* Panels and tiles on the overview come in one after the other. --i is the
+   position, and only the first few wait. */
+@utility motion-stagger {
+  animation: swap-in 320ms var(--ease-enter) calc(min(var(--i, 0), 6) * 35ms)
+    backwards;
+}
+
+/* ── Changing the theme ────────────────────────────────────────────────── */
+
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+/* ── Controls ──────────────────────────────────────────────────────────── */
+
+/* <details> opens smoothly where the browser can animate to a natural height
+   and opens at once where it can't. */
+@supports selector(::details-content) {
+  :root {
+    interpolate-size: allow-keywords;
+  }
+  details[data-motion]::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size 160ms var(--ease-exit),
+      opacity 120ms var(--ease-exit),
+      content-visibility 160ms allow-discrete;
+  }
+  details[data-motion][open]::details-content {
+    block-size: auto;
+    opacity: 1;
+    transition:
+      block-size 260ms var(--ease-enter),
+      opacity 200ms 40ms var(--ease-enter),
+      content-visibility 260ms allow-discrete;
+  }
+}
+
+/* One highlight that slides to the chosen item, for tabs, segmented filters
+   ("data-segments") and lists ("data-glide"). Without anchor positioning each
+   item keeps its own background or underline. */
+@supports (anchor-scope: --segment) and (left: anchor(left)) {
+  [data-segments],
+  [data-glide] {
+    position: relative;
+    isolation: isolate;
+  }
+  [data-segments] {
+    anchor-scope: --segment;
+  }
+  [data-glide] {
+    anchor-scope: --glide;
+  }
+
+  [data-segments]::before,
+  [data-glide]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: anchor(top);
+    left: anchor(left);
+    width: anchor-size(width);
+    height: anchor-size(height);
+    border-radius: var(--radius-md);
+  }
+
+  [data-segments]::before {
+    position-anchor: --segment;
+    background: var(--surface-selected);
+    transition:
+      left 260ms var(--ease-enter),
+      top 260ms var(--ease-enter),
+      width 260ms var(--ease-enter);
+  }
+  [data-segments="line"]::before {
+    z-index: 0;
+    top: auto;
+    bottom: 0;
+    height: 2px;
+    border-radius: 0;
+    background: var(--foreground);
+  }
+  [data-segments]
+    > :is([data-state="active"], [aria-pressed="true"], [aria-checked="true"]) {
+    anchor-name: --segment;
+    background: transparent;
+  }
+  [data-segments="line"] > [data-state="active"]::after {
+    background: transparent;
+  }
+
+  [data-glide]::before {
+    position-anchor: --glide;
+    background: var(--surface-selected);
+    transition:
+      top 140ms var(--ease-enter),
+      height 140ms var(--ease-enter);
+  }
+  [data-glide="nav"]::before {
+    transition-duration: 260ms;
+  }
+  [data-glide] [data-selected="true"],
+  [data-glide="nav"] [aria-current="page"] {
+    anchor-name: --glide;
+    background: transparent;
+  }
+}
