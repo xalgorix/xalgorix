@@ -7,6 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  focusOrigin,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
@@ -40,18 +41,9 @@ function answer(value: boolean) {
 
 let opener: HTMLElement | null = null;
 
-/** Where the focus goes back to. A menu that asked is gone by then, so its own
- * button stands in for it. */
-function findOpener(): HTMLElement | null {
-  const active = document.activeElement;
-  const menu = active?.closest<HTMLElement>("[role=menu]");
-  const button = menu?.getAttribute("aria-labelledby");
-  return button ? document.getElementById(button) : (active as HTMLElement | null);
-}
-
 /** Ask before something that can't be undone. Resolves to the answer. */
 export function confirmAction(options: ConfirmOptions): Promise<boolean> {
-  opener = findOpener();
+  opener = focusOrigin();
   useConfirmStore.getState().resolve?.(false);
   return new Promise((resolve) => {
     useConfirmStore.setState({ open: true, options, resolve });

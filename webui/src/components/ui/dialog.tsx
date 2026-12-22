@@ -21,18 +21,25 @@ export const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/** The element that has the focus. A menu is gone by the time a dialog it
+ * opened closes, so its button stands in for it. */
+export function focusOrigin(): HTMLElement | null {
+  const active = document.activeElement;
+  const button = active?.closest("[role=menu]")?.getAttribute("aria-labelledby");
+  return button ? document.getElementById(button) : (active as HTMLElement | null);
+}
+
 /** Puts the focus back where it was when the dialog closes. Radix only does
  * that for dialogs with a trigger inside them. */
 export function useReturnFocus() {
-  const opener = React.useRef<Element | null>(null);
+  const opener = React.useRef<HTMLElement | null>(null);
   return {
     onOpenAutoFocus: () => {
-      opener.current = document.activeElement;
+      opener.current = focusOrigin();
     },
     onCloseAutoFocus: (event: Event) => {
       event.preventDefault();
-      const el = opener.current;
-      if (el instanceof HTMLElement && el.isConnected) el.focus();
+      if (opener.current?.isConnected) opener.current.focus();
     },
   };
 }
