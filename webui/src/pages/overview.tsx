@@ -1,32 +1,22 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "@/i18n";
 import { Link } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import type {
   FindingsSummaryResponse,
+  InstancesResponse,
+  ScanInstance,
   ScanRecord,
   VulnSummary,
 } from "@/types/api";
-import {
-  Activity,
-  AlertOctagon,
-  ArrowRight,
-  BarChart3,
-  Cpu,
-  HardDrive,
-  Layers,
-  Plus,
-  Radio,
-  ShieldAlert,
-  Target,
-} from "lucide-react";
-import { MetricCard } from "@/components/metric-card";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Plus, ShieldCheck, Target } from "lucide-react";
+import { AnimatedNumber } from "@/components/animated-number";
+import { PageHeader, Panel, StatGrid } from "@/components/page";
+import { PHASES, PhaseProgress } from "@/components/phase-progress";
+import { SEVERITIES, SEVERITY_SOLID, SeverityBadge } from "@/components/severity-badge";
+import { ScanStatusDot } from "@/components/scan-status-pill";
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { SeverityBadge } from "@/components/severity-badge";
-import { ScanStatusPill } from "@/components/scan-status-pill";
-import { EmptyState, ErrorState } from "@/components/states";
-import { Skeleton } from "@/components/ui/skeleton";
 import { LiveFeed } from "@/components/live-feed";
 import { mergeFeedEvents, toFeedEvent, useWSStore } from "@/store/ws";
 import { api } from "@/api/client";
@@ -35,18 +25,19 @@ import {
   useInstances,
   useQueueStatus,
   useScansList,
-  useStatus,
 } from "@/api/queries";
 import {
+  cn,
+  formatDuration,
   normalizeSeverity,
   severityRank,
   shortId,
   timeAgo,
+  type Severity,
 } from "@/lib/utils";
 
 export default function OverviewPage() {
   const { t } = useI18n();
-  const { data: status } = useStatus();
   const { data: instances, isLoading: instancesLoading, error: instancesError } =
     useInstances();
   const { data: scanList } = useScansList();
@@ -175,12 +166,14 @@ export default function OverviewPage() {
     }).length;
   }, [aggregateVulns, summary.data]);
   const severityCounts = useMemo(() => {
+    // The same source as the totals above, so the bar and the numbers agree.
+    if (summary.data?.totals) return summary.data.totals;
     const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
     for (const { vuln } of aggregateVulns) {
       counts[normalizeSeverity(vuln.severity)] += 1;
     }
     return counts;
-  }, [aggregateVulns]);
+  }, [aggregateVulns, summary.data]);
   const severityLoading =
     totalFindings > 0 &&
     aggregateVulns.length === 0 &&
@@ -211,420 +204,404 @@ export default function OverviewPage() {
 
   const resources = instances?.resources;
   const queueCount = queue?.available ? queue.total_remaining ?? queue.remaining ?? 0 : 0;
-  const latestScan = recentScans[0];
   const completedCount = allInstances.filter((i) => i.status === "finished").length;
   const stoppedCount = allInstances.filter((i) => i.status === "stopped").length;
 
   if (instancesError) {
     return (
       <ErrorState
-        title="Failed to load dashboard"
+        title={t("overview.loadFailed")}
         description={(instancesError as Error).message}
       />
     );
   }
 
+  const header = <PageHeader title={t("overview.title")} description={t("overview.subtitle")} />;
+  const queueHint = !queue?.available
+    ? t("overview.stat.queueEmpty")
+    : queue.paused
+      ? t("overview.stat.queuePaused")
+      : t("overview.stat.queueReady");
+
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("overview.title")}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Command center for scans, findings, and live activity.
-          </p>
-        </div>
-      </div>
+      {header}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <MetricCard
-          label="Active"
-          value={runningInstances.length}
-          hint={
-            activeInstance
-              ? `${activeInstance.name || activeInstance.targets.split(",")[0]}`
-              : "No active scans"
-          }
-          to={activeInstance ? `/scans/${activeInstance.id}` : "/scans"}
-          icon={<Activity className="h-3.5 w-3.5" />}
-          accent={runningInstances.length > 0 ? "success" : "default"}
-        />
-        <MetricCard
-          label="Findings"
-          value={totalFindings}
-          hint={`${scanList?.length || 0} scans on disk`}
-          to="/findings"
-          icon={<ShieldAlert className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Crit / High"
-          value={severityLoading ? "..." : criticalHigh}
-          hint={
-            severityLoading
-              ? "Checking severity"
+      <StatGrid
+        className="lg:grid-cols-6"
+        items={[
+          {
+            label: t("overview.stat.running"),
+            value: runningInstances.length,
+            live: runningInstances.length > 0,
+            hint: activeInstance ? scanName(activeInstance) : t("overview.stat.runningNone"),
+            to: activeInstance ? `/scans/${activeInstance.id}` : "/scans",
+          },
+          {
+            label: t("overview.stat.scans"),
+            value: scanList?.length ?? allInstances.length,
+            hint: t("overview.stat.scansHint", { done: completedCount, stopped: stoppedCount }),
+            to: "/scans",
+          },
+          {
+            label: t("overview.stat.findings"),
+            value: totalFindings,
+            hint: t("overview.stat.findingsHint", { n: scanList?.length ?? 0 }),
+            to: "/findings",
+          },
+          {
+            label: t("overview.stat.critical"),
+            value: severityLoading ? "…" : criticalHigh,
+            tone: criticalHigh > 0 ? "critical" : undefined,
+            hint: severityLoading
+              ? t("overview.stat.criticalChecking")
               : criticalHigh > 0
-                ? "Needs review"
-                : "All clear"
-          }
-          to="/findings"
-          icon={<AlertOctagon className="h-3.5 w-3.5" />}
-          accent={criticalHigh > 0 ? "critical" : "default"}
-        />
-        <MetricCard
-          label="Targets"
-          value={targetsScanned}
-          hint={targetsScanned === 1 ? "1 host" : `${targetsScanned} hosts`}
-          to="/scans"
-          icon={<Target className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Phase"
-          value={status?.current_phase ?? "—"}
-          hint={
-            status?.current_phase
-              ? `Methodology phase ${status.current_phase}`
-              : "Idle"
-          }
-          icon={<Layers className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Queue"
-          value={queueCount}
-          hint={
-            queue?.available
-              ? `${queue.queue_count ?? 1} queue${(queue.queue_count ?? 1) === 1 ? "" : "s"} · ${queue.paused ? "paused" : "resumable"}`
-              : "Empty"
-          }
-          to={queue?.available ? "/scans" : undefined}
-          icon={<Radio className="h-3.5 w-3.5" />}
-          accent={queueCount > 0 ? "warning" : "default"}
-        />
-      </div>
+                ? t("overview.stat.criticalSome")
+                : t("overview.stat.criticalNone"),
+            to: "/findings",
+          },
+          {
+            label: t("overview.stat.targets"),
+            value: targetsScanned,
+            hint: t("overview.stat.targetsHint"),
+            to: "/scans",
+          },
+          {
+            label: t("overview.stat.queue"),
+            value: queueCount,
+            hint: queueHint,
+            to: queue?.available ? "/scans" : undefined,
+          },
+        ]}
+      />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:items-start">
-        <div className="space-y-4 lg:col-span-2">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between py-4">
-              <CardTitle>{t("overview.recentScans")}</CardTitle>
-              <Button asChild size="sm" variant="ghost">
-                <Link to="/scans">
-                  View all <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </Button>
-            </CardHeader>
-            <CardContent className="p-0">
-              {instancesLoading ? (
-                <div className="space-y-2 p-4">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <Skeleton key={i} className="h-10" />
-                  ))}
-                </div>
-              ) : recentScans.length === 0 ? (
-                <EmptyState
-                  title="No scans yet"
-                  description="Launch your first scan to start collecting findings."
-                  action={
-                    <Button asChild size="sm">
-                      <Link to="/scans/new">
-                        <Plus className="h-3.5 w-3.5" /> New Scan
-                      </Link>
-                    </Button>
-                  }
-                  className="m-4"
-                />
-              ) : (
-                <div className="divide-y divide-border">
-                  {recentScans.map((s) => (
-                    <Link
-                      key={s.id}
-                      to={`/scans/${s.id}`}
-                      className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-accent/40"
-                    >
-                      <ScanStatusPill status={s.status} />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium truncate">
-                          {s.name || s.targets.split(",")[0] || "Untitled scan"}
-                        </p>
-                        <p className="text-xs text-muted-foreground mono truncate">
-                          {s.targets}
-                        </p>
-                      </div>
-                      <div className="hidden md:block text-right text-xs text-muted-foreground mono">
-                        <div>{s.vuln_count} findings</div>
-                        <div>{timeAgo(s.started_at)}</div>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+        <div className="min-w-0 space-y-6">
+          {runningInstances.length > 0 && (
+            <Panel title={t("overview.running")} className="motion-appear">
+              <ul className="divide-y divide-border">
+                {runningInstances.map((scan) => (
+                  <RunningScan key={scan.id} scan={scan} />
+                ))}
+              </ul>
+            </Panel>
+          )}
 
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between py-4">
-              <CardTitle>{t("overview.liveActivity")}</CardTitle>
-              <Button asChild size="sm" variant="ghost">
-                <Link to="/live">
-                  Open feed <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </Button>
-            </CardHeader>
-            <CardContent className="p-0">
-              <LiveFeed
-                events={hydratedEvents.slice(-50)}
-                filter="all"
-                onFilterChange={() => {}}
-                showControls={false}
-                className="border-0"
-                emptyTitle="Waiting for events"
-                emptyDescription="When a scan is running, its live events appear here."
-              />
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="space-y-4">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between py-4">
-              <CardTitle>{t("overview.systemHealth")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              <Row
-                icon={<Cpu className="h-3.5 w-3.5" />}
-                label="CPU load (1m)"
-                value={
-                  resources
-                    ? `${resources.cpu_load_1m?.toFixed(2)} · ${resources.cpu_cores} cores`
-                    : "—"
-                }
-              />
-              <Row
-                icon={<HardDrive className="h-3.5 w-3.5" />}
-                label="RAM available"
-                value={
-                  resources
-                    ? `${(resources.ram_available_mb / 1024).toFixed(1)} GB / ${(resources.ram_total_mb / 1024).toFixed(1)} GB`
-                    : "—"
-                }
-              />
-              <Row
-                icon={<HardDrive className="h-3.5 w-3.5" />}
-                label="Disk free"
-                value={
-                  resources
-                    ? `${(resources.disk_free_mb / 1024).toFixed(1)} GB`
-                    : "—"
-                }
-              />
-              <Row
-                icon={<Layers className="h-3.5 w-3.5" />}
-                label="Resource level"
-                value={
-                  resources ? (
-                    <span className="capitalize">
-                      {resources.level} · capacity {resources.effective_max_instances}
-                    </span>
-                  ) : (
-                    "—"
-                  )
-                }
-              />
-              {resources && shouldShowResourceReason(resources) && (
-                <p className="rounded border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground mono">
-                  {resources.reason}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between py-4">
-              <CardTitle>{t("overview.criticalFindings")}</CardTitle>
-              <Button asChild size="sm" variant="ghost">
-                <Link to="/findings">
-                  All findings <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </Button>
-            </CardHeader>
-            <CardContent className="p-0">
-              {recentCritical.length === 0 ? (
-                <EmptyState
-                  title="No critical findings"
-                  description="Critical and high severity findings appear here as they are discovered."
-                  className="m-4"
-                />
-              ) : (
-                <ul className="divide-y divide-border">
-                  {recentCritical.map(({ vuln, instanceId }) => (
-                    <li key={`${instanceId}-${vuln.id}`}>
-                      {/* Findings deep-link route doesn't exist; route to the
-                          owning scan, where the Findings tab renders this vuln. */}
-                      <Link
-                        to={`/scans/${instanceId}`}
-                        className="block px-5 py-3 transition-colors hover:bg-accent/40"
-                      >
-                        <div className="flex items-center gap-2">
-                          <SeverityBadge severity={vuln.severity} />
-                          <span className="text-sm font-medium truncate">
-                            {vuln.title}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground mono truncate">
-                          {vuln.endpoint || vuln.target || shortId(instanceId)}
-                        </p>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between py-4">
-              <CardTitle>{t("overview.findingMix")}</CardTitle>
-              <BarChart3 className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {(["critical", "high", "medium", "low", "info"] as const).map(
-                (severity) => (
-                  <SeverityRow
-                    key={severity}
-                    severity={severity}
-                    count={severityCounts[severity]}
-                    total={Math.max(aggregateVulns.length, 1)}
-                  />
-                ),
-              )}
-              <p className="text-[11px] text-muted-foreground">
-                {aggregateVulns.length > 0
-                  ? `${aggregateVulns.length.toLocaleString()} findings with loaded severity detail`
-                  : severityLoading
-                    ? "Severity detail is still loading"
-                    : "No severity detail loaded yet"}
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="py-4">
-              <CardTitle>{t("overview.operations")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              <Row
-                icon={<Activity className="h-3.5 w-3.5" />}
-                label="Running"
-                value={`${runningInstances.length} active`}
-              />
-              <Row
-                icon={<Radio className="h-3.5 w-3.5" />}
-                label="Queue"
-	                value={
-	                  queue?.available
-	                    ? queue.paused
-	                      ? `${queueCount} paused`
-	                      : `${queueCount} remaining`
-	                    : "empty"
-	                }
-              />
-              <Row
-                icon={<Layers className="h-3.5 w-3.5" />}
-                label="Current phase"
-                value={status?.current_phase ? `phase ${status.current_phase}` : "idle"}
-              />
-              <Row
-                icon={<ShieldAlert className="h-3.5 w-3.5" />}
-                label="Completed / stopped"
-                value={`${completedCount} / ${stoppedCount}`}
-              />
-              <SeparatorLine />
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-muted-foreground">{t("overview.latestScan")}</p>
-                  <p className="mt-0.5 truncate text-sm text-foreground">
-                    {latestScan?.name ||
-                      latestScan?.targets.split(",")[0] ||
-                      "No scans yet"}
-                  </p>
-                </div>
-                {latestScan && (
-                  <Button asChild size="sm" variant="outline" className="h-8 shrink-0">
-                    <Link to={`/scans/${latestScan.id}`}>
-                      Open <ArrowRight className="h-3.5 w-3.5" />
+          <Panel
+            title={t("overview.recentScans")}
+            actions={<PanelLink to="/scans">{t("overview.viewAll")}</PanelLink>}
+          >
+            {instancesLoading ? (
+              <RowsSkeleton rows={5} />
+            ) : recentScans.length === 0 ? (
+              <EmptyState
+                flush
+                icon={<Target />}
+                title={t("overview.noScans")}
+                description={t("overview.noScansHint")}
+                action={
+                  <Button asChild size="sm">
+                    <Link to="/scans/new">
+                      <Plus aria-hidden="true" />
+                      {t("topbar.newScan")}
                     </Link>
                   </Button>
-                )}
-              </div>
-            </CardContent>
-          </Card>
+                }
+              />
+            ) : (
+              <ul className="divide-y divide-border">
+                {recentScans.map((s, i) => (
+                  <li key={s.id} className="motion-stagger" style={{ "--i": i } as CSSProperties}>
+                    <Link
+                      to={`/scans/${s.id}`}
+                      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 px-4 py-3 transition-colors hover:bg-surface-hover focus-visible:-outline-offset-2 sm:grid-cols-[minmax(0,1fr)_7rem_6rem_5rem] sm:px-5"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">
+                          {scanName(s) || t("overview.untitled")}
+                        </span>
+                        {s.name && (
+                          <span className="block truncate text-[13px] text-muted-foreground">
+                            {s.targets}
+                          </span>
+                        )}
+                      </span>
+                      <ScanStatusDot status={s.status} className="justify-self-end sm:justify-self-start" />
+                      <span className="hidden text-[13px] tabular-nums text-muted-foreground sm:block">
+                        {s.vuln_count === 1
+                          ? t("overview.findingsCountOne")
+                          : t("overview.findingsCount", { n: s.vuln_count })}
+                      </span>
+                      <span className="hidden text-right text-[13px] tabular-nums text-muted-foreground sm:block">
+                        {timeAgo(s.started_at)}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel
+            title={t("overview.liveActivity")}
+            actions={<PanelLink to="/live">{t("overview.openFeed")}</PanelLink>}
+          >
+            <LiveFeed
+              events={hydratedEvents.slice(-50)}
+              filter="all"
+              onFilterChange={() => {}}
+              showControls={false}
+              className="rounded-none border-0"
+              bodyClassName="max-h-80 min-h-0"
+              emptyTitle={t("overview.liveEmpty")}
+              emptyDescription={t("overview.liveEmptyHint")}
+            />
+          </Panel>
+        </div>
+
+        <div className="min-w-0 space-y-6">
+          <Panel title={t("overview.findingMix")} bodyClassName="p-4 sm:p-5">
+            <SeverityMix counts={severityCounts} loading={severityLoading} />
+          </Panel>
+
+          <Panel
+            title={t("overview.criticalFindings")}
+            actions={<PanelLink to="/findings">{t("overview.viewAll")}</PanelLink>}
+          >
+            {recentCritical.length === 0 ? (
+              <EmptyState
+                flush
+                className="py-10"
+                icon={<ShieldCheck />}
+                title={t("overview.criticalEmpty")}
+                description={t("overview.criticalEmptyHint")}
+              />
+            ) : (
+              <ul className="divide-y divide-border">
+                {recentCritical.map(({ vuln, instanceId }) => (
+                  <li key={`${instanceId}-${vuln.id}`} className="motion-appear">
+                    {/* Findings deep-link route doesn't exist; route to the
+                        owning scan, where the Findings tab renders this vuln. */}
+                    <Link
+                      to={`/scans/${instanceId}`}
+                      className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-surface-hover focus-visible:-outline-offset-2 sm:px-5"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="line-clamp-2 text-pretty text-sm font-medium">
+                          {vuln.title}
+                        </span>
+                        <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">
+                          {vuln.endpoint || vuln.target || shortId(instanceId)}
+                        </span>
+                      </span>
+                      <SeverityBadge severity={vuln.severity} />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel title={t("overview.systemHealth")} bodyClassName="p-4 sm:p-5">
+            <SystemHealth resources={resources} />
+          </Panel>
         </div>
       </div>
     </div>
   );
 }
 
-function Row({
-  icon,
-  label,
-  value,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: ReactNode;
-}) {
+function scanName(scan: ScanInstance): string {
+  return scan.name || scan.targets.split(",")[0] || "";
+}
+
+function PanelLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <div className="flex items-center gap-2 text-muted-foreground">
-        {icon}
-        <span>{label}</span>
+    <Link
+      to={to}
+      className="rounded-sm text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+    >
+      {children}
+    </Link>
+  );
+}
+
+function RunningScan({ scan }: { scan: ScanInstance }) {
+  const { t } = useI18n();
+  const phase = PHASES.find((p) => p.id === scan.current_phase);
+  return (
+    <li>
+      <Link
+        to={`/scans/${scan.id}`}
+        className="block px-4 py-4 transition-colors hover:bg-surface-hover focus-visible:-outline-offset-2 sm:px-5"
+      >
+        <span className="flex items-baseline justify-between gap-4">
+          <span className="min-w-0 truncate text-sm font-medium">
+            {scanName(scan) || t("overview.untitled")}
+          </span>
+          <span className="shrink-0 text-[13px] tabular-nums text-muted-foreground">
+            {formatDuration(scan.started_at)}
+          </span>
+        </span>
+        <PhaseProgress
+          className="mt-3"
+          current={scan.current_phase}
+          selected={scan.phases}
+          status={scan.status}
+          phaseStatus={scan.phase_status}
+          worked={scan.phases_worked}
+        />
+        <span className="mt-2.5 flex items-baseline justify-between gap-4 text-[13px] text-muted-foreground">
+          <span className="min-w-0 truncate">
+            {phase ? (
+              <span key={phase.id} className="motion-swap inline-block max-w-full truncate align-bottom">
+                {t("overview.phase", { n: phase.id })}
+                <span className="ml-2 text-foreground">{phase.name}</span>
+              </span>
+            ) : (
+              t("overview.phaseIdle")
+            )}
+          </span>
+          <span className="shrink-0">
+            <AnimatedNumber value={scan.vuln_count} />{" "}
+            {scan.vuln_count === 1 ? t("overview.findingWord") : t("common.findings")}
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+function SeverityMix({
+  counts,
+  loading,
+}: {
+  counts: Record<Severity, number>;
+  loading: boolean;
+}) {
+  const { t } = useI18n();
+  const total = SEVERITIES.reduce((sum, s) => sum + counts[s], 0);
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "flex h-2 gap-0.5 overflow-hidden rounded-full",
+          total === 0 && "bg-surface-selected",
+        )}
+      >
+        {SEVERITIES.map((s) => (
+          <span
+            key={s}
+            className={cn(
+              "transition-[flex-grow] duration-500 ease-enter",
+              SEVERITY_SOLID[s],
+              counts[s] > 0 && "min-w-1",
+            )}
+            style={{ flexGrow: counts[s], flexBasis: 0 }}
+          />
+        ))}
       </div>
-      <div className="text-foreground text-right mono">{value}</div>
+      {total === 0 ? (
+        <p className="mt-3 text-[13px] text-muted-foreground">
+          {loading ? t("overview.mixLoading") : t("overview.mixEmpty")}
+        </p>
+      ) : (
+        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[13px]">
+          {SEVERITIES.map((s) => (
+            <div key={s} className="flex items-center gap-2">
+              <span aria-hidden="true" className={cn("size-1.5 rounded-full", SEVERITY_SOLID[s])} />
+              <dt className="flex-1 text-muted-foreground">{t(`severity.${s}`)}</dt>
+              <dd>
+                <AnimatedNumber value={counts[s]} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </>
+  );
+}
+
+function SystemHealth({ resources }: { resources?: InstancesResponse["resources"] }) {
+  const { t } = useI18n();
+  const gb = (mb: number) => (mb / 1024).toFixed(1);
+  const memoryUsed = resources ? resources.ram_total_mb - resources.ram_available_mb : 0;
+  return (
+    <div className="space-y-4 text-[13px]">
+      <Meter
+        label={t("overview.system.cpu")}
+        value={
+          resources
+            ? t("overview.system.cpuValue", {
+                load: resources.cpu_load_1m?.toFixed(2) ?? "0",
+                cores: resources.cpu_cores,
+              })
+            : "–"
+        }
+        fraction={resources ? resources.cpu_load_1m / Math.max(1, resources.cpu_cores) : 0}
+      />
+      <Meter
+        label={t("overview.system.memory")}
+        value={
+          resources
+            ? t("overview.system.memoryValue", {
+                used: gb(memoryUsed),
+                total: gb(resources.ram_total_mb),
+              })
+            : "–"
+        }
+        fraction={resources ? memoryUsed / Math.max(1, resources.ram_total_mb) : 0}
+      />
+      <dl className="space-y-1.5 border-t border-border pt-4">
+        <Fact label={t("overview.system.disk")}>
+          {resources ? `${gb(resources.disk_free_mb)} GB` : "–"}
+        </Fact>
+        <Fact label={t("overview.system.level")}>
+          <span className="capitalize">{resources?.level ?? "–"}</span>
+        </Fact>
+        <Fact label={t("overview.system.capacity")}>
+          {resources?.effective_max_instances ?? "–"}
+        </Fact>
+      </dl>
+      {resources && shouldShowResourceReason(resources) && (
+        <p className="motion-appear rounded-md bg-tint-medium px-3 py-2 text-ink-medium [overflow-wrap:anywhere]">
+          {resources.reason}
+        </p>
+      )}
     </div>
   );
 }
 
-function SeverityRow({
-  severity,
-  count,
-  total,
-}: {
-  severity: "critical" | "high" | "medium" | "low" | "info";
-  count: number;
-  total: number;
-}) {
-  const width = count > 0 ? Math.max(8, Math.round((count / total) * 100)) : 0;
+/** A labelled bar. It turns amber, then red, as the machine runs out of room. */
+function Meter({ label, value, fraction }: { label: string; value: string; fraction: number }) {
+  const share = Math.min(1, Math.max(0, fraction));
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <SeverityBadge severity={severity} />
-        <span className="mono text-xs text-foreground">{count}</span>
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-muted-foreground">{label}</span>
+        <span className="tabular-nums">{value}</span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-sm bg-muted">
+      <div className="mt-2 h-1 overflow-hidden rounded-full bg-surface-selected">
         <div
-          className={`h-full rounded-sm ${severityBarClass(severity)}`}
-          style={{ width: `${width}%` }}
+          className={cn(
+            "motion-meter h-full rounded-full transition-[transform,background-color]",
+            share >= 0.95 ? "bg-severity-critical" : share >= 0.8 ? "bg-severity-medium" : "bg-foreground",
+          )}
+          style={{ transform: `scaleX(${share})` }}
         />
       </div>
     </div>
   );
 }
 
-function severityBarClass(severity: "critical" | "high" | "medium" | "low" | "info") {
-  switch (severity) {
-    case "critical":
-      return "bg-red-500";
-    case "high":
-      return "bg-orange-500";
-    case "medium":
-      return "bg-amber-400";
-    case "low":
-      return "bg-blue-400";
-    case "info":
-      return "bg-neutral-500";
-  }
-}
-
-function SeparatorLine() {
-  return <div className="h-px bg-border" />;
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="tabular-nums">{children}</dd>
+    </div>
+  );
 }
 
 function isActiveStatus(status?: string): boolean {

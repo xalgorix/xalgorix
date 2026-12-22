@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { extendTailwindMerge } from "tailwind-merge";
+import { getLanguage } from "@/i18n";
 
 // The text sizes styles.css adds. Without this, twMerge takes `text-title` for
 // a colour and drops it next to `text-foreground`.
@@ -31,14 +32,15 @@ export function timeAgo(iso?: string): string {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "—";
   const diff = Date.now() - t;
-  const s = Math.floor(diff / 1000);
-  if (s < 60) return `${s}s ago`;
+  const s = Math.max(0, Math.floor(diff / 1000));
+  const zh = getLanguage() === "zh-CN";
+  if (s < 60) return zh ? `${s}秒前` : `${s}s ago`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
+  if (m < 60) return zh ? `${m}分钟前` : `${m}m ago`;
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
+  if (h < 24) return zh ? `${h}小时前` : `${h}h ago`;
   const d = Math.floor(h / 24);
-  return `${d}d ago`;
+  return zh ? `${d}天前` : `${d}d ago`;
 }
 
 export function formatTime(iso?: string): string {

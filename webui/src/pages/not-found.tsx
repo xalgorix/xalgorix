@@ -1,16 +1,16 @@
 import { Link } from "react-router-dom"
 import { Button } from "@/components/ui/button"
+import { useI18n } from "@/i18n"
 
 export default function NotFoundPage() {
+  const { t } = useI18n()
   return (
-    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 text-center">
-      <div className="font-mono text-xs uppercase tracking-wider text-muted-foreground">404</div>
-      <h1 className="font-sans text-3xl font-semibold tracking-tight">Page not found</h1>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        The route you requested does not exist in this console.
-      </p>
-      <Button asChild variant="outline">
-        <Link to="/">Return to overview</Link>
+    <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
+      <p className="font-mono text-sm text-muted-foreground">404</p>
+      <h1 className="mt-2 text-title">{t("notFound.title")}</h1>
+      <p className="mt-1 max-w-sm text-sm text-muted-foreground">{t("notFound.body")}</p>
+      <Button asChild variant="outline" className="mt-6">
+        <Link to="/">{t("notFound.action")}</Link>
       </Button>
     </div>
   )

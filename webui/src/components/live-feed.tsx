@@ -1,9 +1,21 @@
-import { useMemo, useRef, useState, useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ChevronRight, Download, FileText, Pause, Play, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ChevronRight,
+  Download,
+  FileText,
+  Pause,
+  Play,
+  Radio,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn, menuContentClass, menuItemClass as menuItemBase } from "@/lib/utils";
-import { useWSStore, type FeedEvent } from "@/store/ws";
+import { Segmented } from "@/components/ui/segmented";
+import { useI18n } from "@/i18n";
+import { prefersReducedMotion } from "@/lib/motion";
+import { cn, menuContentClass, menuItemClass } from "@/lib/utils";
+import { eventDedupeKey, eventOrderMs, useWSStore, type FeedEvent } from "@/store/ws";
 import { exportFeedEvents, type FeedExportFormat } from "@/lib/feed-export";
 import { EmptyState } from "./states";
 
@@ -16,15 +28,7 @@ export type FeedFilter =
   | "http"
   | "llm";
 
-const FILTERS: { key: FeedFilter; label: string }[] = [
-  { key: "all", label: "All" },
-  { key: "tools", label: "Tools" },
-  { key: "findings", label: "Findings" },
-  { key: "errors", label: "Errors" },
-  { key: "agent", label: "Agent" },
-  { key: "http", label: "HTTP" },
-  { key: "llm", label: "LLM" },
-];
+const FILTERS: FeedFilter[] = ["all", "tools", "findings", "errors", "agent", "http", "llm"];
 
 function matchFilter(e: FeedEvent, f: FeedFilter): boolean {
   const t = e.type || "";
@@ -86,144 +90,166 @@ function isInternalLLMInstruction(text?: string | null): boolean {
   );
 }
 
-// Event-type label colors. Base shades are darkened so the mono uppercase tags
-// stay legible on the light surface; dark: variants restore the original bright
-// shades tuned for the dark feed.
-const TYPE_COLOR: Record<string, string> = {
-  error: "text-red-600 dark:text-red-400",
-  vuln: "text-orange-600 dark:text-orange-400",
-  vuln_found: "text-orange-600 dark:text-orange-400",
-  vulns: "text-orange-600 dark:text-orange-400",
-  tool_call: "text-blue-600 dark:text-blue-300",
-  tool_result: "text-emerald-600 dark:text-emerald-400",
-  tool_error: "text-red-600 dark:text-red-400",
-  tool_output: "text-neutral-600 dark:text-neutral-300",
-  recovery: "text-sky-600 dark:text-sky-300",
-  agent: "text-foreground",
-  thought: "text-violet-600 dark:text-violet-300",
-  decision: "text-violet-600 dark:text-violet-300",
-  phase: "text-amber-700 dark:text-amber-300",
-  llm: "text-cyan-700 dark:text-cyan-300",
-  http: "text-sky-600 dark:text-sky-300",
-  target_started: "text-emerald-600 dark:text-emerald-400",
-  target_completed: "text-emerald-600 dark:text-emerald-400",
-  queue_started: "text-emerald-600 dark:text-emerald-400",
-  queue_finished: "text-emerald-600 dark:text-emerald-400",
-  stopped: "text-red-600 dark:text-red-300",
-  report_ready: "text-emerald-600 dark:text-emerald-400",
-  paused: "text-amber-700 dark:text-amber-300",
-  resumed: "text-emerald-600 dark:text-emerald-300",
-  instance_started: "text-emerald-600 dark:text-emerald-300",
-  instance_updated: "text-neutral-600 dark:text-neutral-400",
+// Colour only where a row needs a second look; the rest stays grey, or a busy
+// feed turns into confetti.
+type EventTone = "error" | "finding" | "phase" | "ok" | "plain";
+
+const EVENT_TONE: Record<string, EventTone> = {
+  error: "error",
+  tool_error: "error",
+  vuln: "finding",
+  vuln_found: "finding",
+  vulns: "finding",
+  phase: "phase",
+  recovery: "phase",
+  paused: "phase",
+  target_started: "ok",
+  target_completed: "ok",
+  queue_started: "ok",
+  queue_finished: "ok",
+  report_ready: "ok",
+  resumed: "ok",
+  instance_started: "ok",
 };
 
-const ROW_SUMMARY_CLASS = "flex w-full items-start gap-3 px-3 py-2 text-left transition-colors";
+const TONE_TEXT: Record<EventTone, string> = {
+  error: "text-ink-critical",
+  finding: "text-ink-high",
+  phase: "text-ink-medium",
+  ok: "text-ink-ok",
+  plain: "text-muted-foreground",
+};
 
-function LiveEventRowSummary({
-  expandable,
-  open,
-  onToggle,
-  children,
-}: {
-  expandable: boolean;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  if (!expandable) {
-    return <div className={ROW_SUMMARY_CLASS}>{children}</div>;
-  }
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      onClick={onToggle}
-      className={cn(
-        ROW_SUMMARY_CLASS,
-        "cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-      )}
-    >
-      {children}
-    </button>
-  );
+const TONE_DOT: Record<EventTone, string> = {
+  error: "bg-severity-critical",
+  finding: "bg-severity-high",
+  phase: "bg-severity-medium",
+  ok: "bg-status-ok",
+  plain: "bg-border-strong",
+};
+
+/** What a tool was asked to do, in one line: the command, or "GET https://…". */
+function summarizeArgs(args?: Record<string, string>): string {
+  if (!args) return "";
+  const pick = args.command || args.url || args.query || args.path || args.code || args.title;
+  const text = pick ? [args.method, pick].filter(Boolean).join(" ") : Object.values(args).join(" ");
+  return String(text).replace(/\s+/g, " ").slice(0, 300);
 }
 
+function useEventLabel() {
+  const { t } = useI18n();
+  return (type?: string) => {
+    if (!type) return t("feed.type.message");
+    const key = `feed.type.${type}`;
+    const label = t(key);
+    if (label !== key) return label;
+    const words = type.replace(/_/g, " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  };
+}
+
+const ROW_CLASS =
+  "grid w-full grid-cols-[auto_1fr_auto] items-baseline gap-x-3 gap-y-0.5 px-4 py-2 text-left sm:grid-cols-[4.75rem_7.5rem_1fr_auto] sm:px-5";
+const DETAIL_CLASS =
+  "max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed [overflow-wrap:anywhere]";
+
 export function LiveEventRow({ event }: { event: FeedEvent }) {
+  const labelFor = useEventLabel();
   const [open, setOpen] = useState(false);
-  const message = event.content || event.output || event.error || event.tool_name || event.type;
+  // Only a row that is new to the feed moves in, not every row of the history.
+  const [arrived] = useState(() => Math.abs(Date.now() - eventOrderMs(event)) < 4000);
+  const tone = event.error ? "error" : (EVENT_TONE[event.type] ?? "plain");
+  const message =
+    event.content ||
+    event.output ||
+    event.error ||
+    summarizeArgs(event.tool_args) ||
+    (event.tool_name ? "" : event.type);
   const hasDetails =
     !!event.output ||
     !!event.tool_args ||
     !!event.error ||
     (event.vulns && event.vulns.length > 0);
-  const ts = event.timestamp
-    ? new Date(event.timestamp).toLocaleTimeString()
-    : new Date(event._receivedAt).toLocaleTimeString();
-  const colorCls = TYPE_COLOR[event.type] || "text-neutral-600 dark:text-neutral-300";
+  const time = new Date(event.timestamp || event._receivedAt).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+
+  const summary = (
+    <>
+      <span className="font-mono text-xs tabular-nums text-muted-foreground">{time}</span>
+      <span className={cn("flex items-baseline gap-2 text-[13px]", TONE_TEXT[tone])}>
+        <span
+          aria-hidden="true"
+          className={cn("size-1.5 shrink-0 -translate-y-px rounded-full", TONE_DOT[tone])}
+        />
+        <span className="truncate">{labelFor(event.type)}</span>
+      </span>
+      <span className="col-span-full row-start-2 min-w-0 truncate font-mono text-xs leading-5 sm:col-span-1 sm:row-start-auto">
+        {event.tool_name && (
+          <span className="mr-2 text-muted-foreground">{event.tool_name}</span>
+        )}
+        {message}
+      </span>
+      {hasDetails && (
+        <ChevronRight
+          aria-hidden="true"
+          className={cn(
+            "col-start-3 row-start-1 size-3.5 self-center text-muted-foreground transition-transform duration-200 ease-enter sm:col-start-4",
+            open && "rotate-90",
+          )}
+        />
+      )}
+    </>
+  );
 
   return (
     <div
-      className="group border-b border-border last:border-0"
-      style={{ contentVisibility: "auto", containIntrinsicSize: "auto none auto 2.25rem" }}
+      className={cn(
+        "border-b border-border last:border-0",
+        arrived && (tone === "finding" ? "motion-arrive" : "motion-appear"),
+      )}
+      style={
+        {
+          contentVisibility: "auto",
+          containIntrinsicSize: "auto none auto 2.25rem",
+          "--arrive-tint": "var(--tint-high)",
+        } as CSSProperties
+      }
     >
       {/* Rows with nothing to expand are plain text, not (disabled) buttons:
           a feed of up to 1,000 "button, unavailable" rows is noise for a
           screen reader. */}
-      <LiveEventRowSummary
-        expandable={!!hasDetails}
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
-      >
-        <span className="mt-0.5 text-[11px] text-muted-foreground tabular-nums mono w-20 shrink-0">
-          {ts}
-        </span>
-        <span
+      {hasDetails ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
           className={cn(
-            "mt-0.5 text-[10px] uppercase tracking-wide font-medium w-24 shrink-0 mono",
-            colorCls,
+            ROW_CLASS,
+            "transition-colors hover:bg-surface-hover focus-visible:-outline-offset-2",
           )}
         >
-          {event.type || "event"}
-        </span>
-        {event.tool_name && (
-          <span className="mt-0.5 text-[10px] text-muted-foreground mono w-32 shrink-0 truncate">
-            {event.tool_name}
-          </span>
-        )}
-        <span className="flex-1 min-w-0 text-xs text-foreground/90 truncate mono">
-          {message}
-        </span>
-        {hasDetails && (
-          <ChevronRight
-            aria-hidden="true"
-            className={cn(
-              "mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
-              open && "rotate-90",
-            )}
-          />
-        )}
-      </LiveEventRowSummary>
+          {summary}
+        </button>
+      ) : (
+        <div className={ROW_CLASS}>{summary}</div>
+      )}
       {open && hasDetails && (
-        <div className="px-3 pb-3 -mt-1 ml-[7.5rem] space-y-2">
+        <div className="motion-swap space-y-2 px-4 pb-3 pt-1 sm:pl-[calc(4.75rem+2rem)] sm:pr-5">
           {event.error && (
-            <pre className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[11px] mono text-red-700 dark:text-red-300 whitespace-pre-wrap break-words">
+            <pre className={cn(DETAIL_CLASS, "border-ink-critical/25 bg-tint-critical")}>
               {event.error}
             </pre>
           )}
           {event.tool_args && Object.keys(event.tool_args).length > 0 && (
-            <pre className="rounded border border-border bg-muted/40 p-2 text-[11px] mono whitespace-pre-wrap break-words">
-              {JSON.stringify(event.tool_args, null, 2)}
-            </pre>
+            <pre className={DETAIL_CLASS}>{JSON.stringify(event.tool_args, null, 2)}</pre>
           )}
-          {event.output && (
-            <pre className="rounded border border-border bg-muted/40 p-2 text-[11px] mono whitespace-pre-wrap break-words max-h-72 overflow-auto">
-              {event.output}
-            </pre>
-          )}
+          {event.output && <pre className={DETAIL_CLASS}>{event.output}</pre>}
           {event.vulns && event.vulns.length > 0 && (
-            <pre className="rounded border border-border bg-muted/40 p-2 text-[11px] mono whitespace-pre-wrap break-words max-h-72 overflow-auto">
-              {JSON.stringify(event.vulns, null, 2)}
-            </pre>
+            <pre className={DETAIL_CLASS}>{JSON.stringify(event.vulns, null, 2)}</pre>
           )}
         </div>
       )}
@@ -235,11 +261,12 @@ export function LiveFeed({
   events,
   filter,
   onFilterChange,
-  emptyTitle = "No events yet",
-  emptyDescription = "Events will appear here as soon as a scan produces output.",
+  emptyTitle,
+  emptyDescription,
   autoScroll = true,
   showControls = true,
   className,
+  bodyClassName,
   onClearEvents,
   exportFilePrefix,
   exportScope,
@@ -252,19 +279,39 @@ export function LiveFeed({
   autoScroll?: boolean;
   showControls?: boolean;
   className?: string;
+  /** Height of the scrolling part. */
+  bodyClassName?: string;
   onClearEvents?: () => void;
   exportFilePrefix?: string;
   exportScope?: string;
 }) {
+  const { t } = useI18n();
   const paused = useWSStore((s) => s.paused);
   const setPaused = useWSStore((s) => s.setPaused);
   const clearEvents = useWSStore((s) => s.clearEvents);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Following the newest row. Scrolling up to read stops it, and scrolling back
+  // down or "Latest" starts it again.
+  const following = useRef(true);
+  const [behind, setBehind] = useState(false);
 
   const visible = useMemo(
     () => events.filter((e) => matchFilter(e, filter)),
     [events, filter],
   );
+
+  // The same event arrives live first and from the saved log later, with a
+  // different _key. Keying on what it says keeps an opened row open.
+  const rows = useMemo(() => {
+    const seen = new Map<string, number>();
+    return visible.map((event) => {
+      const base = eventDedupeKey(event, event._receivedAt);
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return { key: n ? `${base}#${n}` : base, event };
+    });
+  }, [visible]);
+  const lastKey = rows.at(-1)?.key;
 
   function handleExport(format: FeedExportFormat) {
     exportFeedEvents({
@@ -280,85 +327,106 @@ export function LiveFeed({
     });
   }
 
+  function onScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    setBehind(!following.current);
+  }
+
   useEffect(() => {
-    if (autoScroll && !paused && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [visible.length, autoScroll, paused]);
+    const el = scrollRef.current;
+    if (autoScroll && !paused && el && following.current) el.scrollTop = el.scrollHeight;
+  }, [lastKey, visible.length, autoScroll, paused]);
+
+  const hidden = events.length - visible.length;
+  const filteredOut = filter !== "all" && hidden > 0;
 
   return (
-    <div className={cn("rounded-md border border-border bg-card", className)}>
+    <div
+      className={cn(
+        "relative overflow-hidden rounded-xl border border-border bg-card",
+        className,
+      )}
+    >
       {showControls && (
-        <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              aria-pressed={filter === f.key}
-              onClick={() => onFilterChange(f.key)}
-              className={cn(
-                "rounded-sm px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                filter === f.key
-                  ? "bg-accent text-accent-foreground"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent/40",
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
-          <div className="ml-auto flex items-center gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-2 py-2">
+          <Segmented
+            label={t("feed.filter")}
+            value={filter}
+            onChange={onFilterChange}
+            options={FILTERS.map((f) => ({ value: f, label: t(`feed.filter.${f}`) }))}
+          />
+          <div className="flex items-center gap-1">
             <FeedExportMenu
               disabled={visible.length === 0}
               visibleCount={visible.length}
               onExport={handleExport}
             />
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setPaused(!paused)}
-              className="h-7 px-2"
-            >
-              {paused ? (
-                <>
-                  <Play className="h-3.5 w-3.5" /> Resume
-                </>
-              ) : (
-                <>
-                  <Pause className="h-3.5 w-3.5" /> Pause
-                </>
-              )}
+            <Button size="sm" variant="ghost" onClick={() => setPaused(!paused)}>
+              {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+              {paused ? t("feed.resume") : t("feed.pause")}
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={onClearEvents ?? clearEvents}
-              className="h-7 px-2"
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Clear
+            <Button size="sm" variant="ghost" onClick={onClearEvents ?? clearEvents}>
+              <Trash2 aria-hidden="true" />
+              {t("feed.clear")}
             </Button>
           </div>
         </div>
       )}
       <div
         ref={scrollRef}
-        className="max-h-[60vh] min-h-64 overflow-auto bg-background/40"
+        onScroll={onScroll}
+        className={cn(
+          "max-h-[60vh] min-h-64 overflow-auto",
+          rows.length === 0 && "grid place-items-center",
+          bodyClassName,
+        )}
       >
-        {visible.length === 0 ? (
+        {rows.length === 0 ? (
           <EmptyState
-            title={emptyTitle}
-            description={emptyDescription}
-            className="m-3"
+            key={filteredOut ? "filtered" : "empty"}
+            flush
+            icon={<Radio />}
+            title={filteredOut ? t("feed.noMatch") : (emptyTitle ?? t("feed.empty"))}
+            description={
+              filteredOut
+                ? t("feed.noMatchHint", { n: hidden })
+                : (emptyDescription ?? t("feed.emptyHint"))
+            }
           />
         ) : (
-          visible.map((e) => <LiveEventRow key={e._key} event={e} />)
+          rows.map((row) => <LiveEventRow key={row.key} event={row.event} />)
         )}
       </div>
+      {autoScroll && behind && rows.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            following.current = true;
+            setBehind(false);
+            el.scrollTo({
+              top: el.scrollHeight,
+              behavior: prefersReducedMotion() ? "auto" : "smooth",
+            });
+          }}
+          className="motion-swap absolute bottom-3 left-1/2 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3 text-[13px] font-medium shadow-float transition-colors hover:bg-surface-selected"
+        >
+          <ArrowDown className="size-3.5" aria-hidden="true" />
+          {t("feed.latest")}
+        </button>
+      )}
     </div>
   );
 }
 
-const menuItemClass =
-  cn(menuItemBase, "data-[disabled]:pointer-events-none data-[disabled]:opacity-50");
+const EXPORTS: { format: FeedExportFormat; label: string; icon: typeof Download }[] = [
+  { format: "json", label: "JSON", icon: Download },
+  { format: "jsonl", label: "JSONL", icon: Download },
+  { format: "txt", label: "feed.exportText", icon: FileText },
+];
 
 function FeedExportMenu({
   disabled,
@@ -369,46 +437,30 @@ function FeedExportMenu({
   visibleCount: number;
   onExport: (format: FeedExportFormat) => void;
 }) {
+  const { t } = useI18n();
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={disabled}
-          className="h-7 px-2"
-          aria-label={`Export ${visibleCount} live feed events`}
-        >
-          <Download className="h-3.5 w-3.5" /> Export
+        <Button size="sm" variant="ghost" disabled={disabled}>
+          <Download aria-hidden="true" />
+          {t("feed.export")}
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" className={menuContentClass}>
+        <DropdownMenu.Content align="end" sideOffset={6} className={menuContentClass}>
           <DropdownMenu.Label className="px-2 py-1.5 text-xs text-muted-foreground">
-            {visibleCount} visible events
+            {t("feed.exportCount", { n: visibleCount.toLocaleString() })}
           </DropdownMenu.Label>
-          <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
-          <DropdownMenu.Item
-            className={menuItemClass}
-            onSelect={() => onExport("json")}
-          >
-            <Download className="h-3.5 w-3.5" />
-            JSON
-          </DropdownMenu.Item>
-          <DropdownMenu.Item
-            className={menuItemClass}
-            onSelect={() => onExport("jsonl")}
-          >
-            <Download className="h-3.5 w-3.5" />
-            JSONL
-          </DropdownMenu.Item>
-          <DropdownMenu.Item
-            className={menuItemClass}
-            onSelect={() => onExport("txt")}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Transcript
-          </DropdownMenu.Item>
+          {EXPORTS.map(({ format, label, icon: Icon }) => (
+            <DropdownMenu.Item
+              key={format}
+              className={menuItemClass}
+              onSelect={() => onExport(format)}
+            >
+              <Icon aria-hidden="true" />
+              {t(label)}
+            </DropdownMenu.Item>
+          ))}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
