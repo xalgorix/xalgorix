@@ -24,7 +24,11 @@
 //     code, and state from the start response.
 //
 // Validates: Requirements 5.1, 5.2, 14.1, 14.2, 14.5.
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowUpRight, ChevronRight, Loader2 } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
+import { Field } from "@/components/scan-form";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -33,60 +37,60 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
-import { ExternalLink } from "lucide-react";
 import { HttpError } from "@/api/client";
-import {
-  useAuthProfiles,
-  useOAuthComplete,
-  useOAuthStart,
-} from "@/api/queries";
-import type { OAuthStartResponse } from "@/types/api";
+import { useAuthProfiles, useOAuthComplete, useOAuthStart } from "@/api/queries";
+import { getLanguage, useI18n } from "@/i18n";
+import type { AuthProfile, OAuthStartResponse } from "@/types/api";
+import { CodeInput } from "./parts";
 
 interface OAuthModalProps {
   open: boolean;
   provider: string;
   displayName: string;
-  // Existing profile keys at the time the modal opens. The polling
-  // loop watches for any provider:profileId key that wasn't in this
-  // set so a new OAuth handshake completes the modal.
-  existingKeys: string[];
+  // The profiles stored when the modal opens. The polling loop watches
+  // for one of this provider that is new, or was written again since, so
+  // a finished sign-in closes the modal.
+  existing: AuthProfile[];
   onClose: () => void;
 }
 
-function errorMessage(err: unknown): string {
+function errorMessage(err: unknown, fallback: string): string {
   if (err instanceof HttpError) {
     const data = err.data as { error?: string } | null | undefined;
     if (data?.error) return data.error;
     return err.message;
   }
   if (err instanceof Error) return err.message;
-  return "Unknown error";
+  return fallback;
 }
+
+/** Changes when a profile is added and when it is signed in to again. */
+const profileMark = (p: AuthProfile) => `${p.provider}:${p.profileId}@${p.updatedAt ?? ""}`;
 
 export default function OAuthModal({
   open,
   provider,
   displayName,
-  existingKeys,
+  existing,
   onClose,
 }: OAuthModalProps) {
+  const { t } = useI18n();
   const start = useOAuthStart();
   const complete = useOAuthComplete();
   const profiles = useAuthProfiles();
+
+  const failure = (err: unknown) => errorMessage(err, t("common.unknownError"));
 
   const [startResult, setStartResult] = useState<OAuthStartResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [profileId, setProfileId] = useState("default");
   const [code, setCode] = useState("");
   const [state, setState] = useState("");
-  // Snapshot of the existing keys at modal open. Captured in a ref
-  // so the polling effect doesn't restart every time the parent's
-  // memoized array changes identity.
-  const baselineRef = useRef<Set<string>>(new Set(existingKeys));
+  // Snapshot of the stored profiles at modal open. Captured in a ref
+  // so the polling effect doesn't restart every time the parent
+  // passes a new array.
+  const baselineRef = useRef<Set<string>>(new Set(existing.map(profileMark)));
 
   // Reset transient state every time the modal opens so the previous
   // session's start result and inputs don't bleed into the next one.
@@ -97,8 +101,11 @@ export default function OAuthModal({
     setCode("");
     setState("");
     setProfileId("default");
-    baselineRef.current = new Set(existingKeys);
-  }, [open, existingKeys]);
+    baselineRef.current = new Set(existing.map(profileMark));
+    // Only when it opens: the new profile also arrives in `existing`, and
+    // taking it into the snapshot would hide it from the check below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // Kick off the flow as soon as the modal becomes visible. Using a
   // ref guard prevents StrictMode double-invocation in dev from
@@ -116,7 +123,7 @@ export default function OAuthModal({
     start
       .mutateAsync({ provider, profileId, preferPaste: false })
       .then((res) => setStartResult(res))
-      .catch((err) => setError(errorMessage(err)));
+      .catch((err) => setError(failure(err)));
     // We deliberately omit `start` and `profileId` from the deps —
     // the start call is keyed off `open` + `provider` only. The
     // operator-tweakable profileId is sent with the initial start
@@ -179,81 +186,52 @@ export default function OAuthModal({
     start
       .mutateAsync({ provider, profileId, preferPaste: false })
       .then((res) => setStartResult(res))
-      .catch((err) => setError(errorMessage(err)));
+      .catch((err) => setError(failure(err)));
   }
 
-  // Detect the newly persisted profile. Once we see a key for this
-  // provider that wasn't present at modal open, close the modal.
+  // Detect the newly persisted profile. Once this provider has one that
+  // was not there, or not in this state, at modal open, close the modal.
   useEffect(() => {
     if (!open) return;
     if (!startResult) return;
     if (startResult.mode === "paste") return;
     const list = profiles.data ?? [];
     const baseline = baselineRef.current;
-    const newKey = list.find((p) => {
-      if (p.provider !== provider) return false;
-      const k = `${p.provider}:${p.profileId}`;
-      return !baseline.has(k);
-    });
-    if (newKey) {
+    if (list.some((p) => p.provider === provider && !baseline.has(profileMark(p)))) {
       onClose();
     }
   }, [open, startResult, profiles.data, provider, onClose]);
 
-  const heading = useMemo(
-    () => `Sign in with ${displayName}`,
-    [displayName],
-  );
-
-  async function onSubmitPaste(e: FormEvent) {
-    e.preventDefault();
+  // The operator's answer goes to the server together with the flow it belongs
+  // to. A plain import sends no answer: the driver reads the file on disk.
+  async function finish(answer: { code?: string; state?: string; setupToken?: string } = {}) {
     if (!startResult) return;
     setError(null);
     try {
-      await complete.mutateAsync({
-        provider,
-        flowId: startResult.flowId,
-        code: code.trim(),
-        state: state.trim() || undefined,
-      });
+      await complete.mutateAsync({ provider, flowId: startResult.flowId, ...answer });
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(failure(err));
     }
   }
 
-  async function onSubmitSetupToken(e: FormEvent) {
-    e.preventDefault();
-    if (!startResult) return;
-    setError(null);
-    try {
-      await complete.mutateAsync({
-        provider,
-        flowId: startResult.flowId,
-        setupToken: code.trim(),
-      });
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
+  // H9: dispatch the paste-mode body on submode so the dashboard never has to
+  // infer the flow from (mode, authURL). Older servers omit submode: with an
+  // authURL that is the paste-a-code flow, without one it is a credential file
+  // already on disk that only needs to be imported.
+  const result = expired ? null : startResult;
+  const paste = result?.mode === "paste";
+  const wantsToken = paste && result.submode === "setup_token";
+  const wantsCode =
+    paste && (result.submode === "paste_code" || (!result.submode && !!result.authURL));
+  const wantsImport = paste && !result.submode && !result.authURL;
+  const finishing = complete.isPending;
 
-  // confirm-and-import flows (claude_cli_reuse / codex_cli_reuse):
-  // the credential file is already on disk, so Complete takes no
-  // operator input — clicking Import just posts the flowId and the
-  // driver reads the file directly.
-  async function onSubmitImport() {
-    if (!startResult) return;
-    setError(null);
-    try {
-      await complete.mutateAsync({
-        provider,
-        flowId: startResult.flowId,
-      });
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (wantsToken) void finish({ setupToken: code.trim() });
+    else if (wantsCode) void finish({ code: code.trim(), state: state.trim() || undefined });
+    else if (wantsImport) void finish();
   }
 
   return (
@@ -263,181 +241,168 @@ export default function OAuthModal({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="max-w-xl">
+      <DialogContent>
         <DialogHeader>
-          <DialogTitle>{heading}</DialogTitle>
+          <DialogTitle>{t("oauth.title", { name: displayName })}</DialogTitle>
           <DialogDescription>
-            xalgorix will store the resulting credential under
-            <span className="ml-1 font-mono">
-              {provider}:{profileId || "default"}
-            </span>
-            . The token never leaves this host once persisted.
+            {t("oauth.stored", { key: `${provider}:${profileId || "default"}` })}
           </DialogDescription>
         </DialogHeader>
 
-        {!startResult && !error && (
-          <div className="rounded-md border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
-            Starting authentication flow…
-          </div>
-        )}
-
-        {error && (
-          <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-            <p>{error}</p>
-            {provider === "codex" &&
-              error === "codex cli credentials not found" && (
-                <p className="text-xs text-muted-foreground">
-                  Run <code className="font-mono">codex login</code> as the
-                  Xalgorix service user, or make the host file
-                  <code className="mx-1 font-mono">~/.codex/auth.json</code>
-                  available at
-                  <code className="ml-1 font-mono">
-                    /root/.codex/auth.json
-                  </code>
-                  .
-                </p>
-              )}
-          </div>
-        )}
-
-        {expired && (
-          <div className="space-y-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200">
-            <p className="font-medium">Flow expired</p>
-            <p className="text-xs">
-              The authorization deadline passed before the flow completed.
-              Start a fresh flow to try again — the previous code is no
-              longer valid.
-            </p>
-            <div className="flex justify-end">
-              <Button
-                size="sm"
-                onClick={onRetryStart}
-                disabled={start.isPending}
-              >
-                {start.isPending ? "Starting…" : "Try again"}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {!expired && startResult?.mode === "loopback" && (
-          <LoopbackBody startResult={startResult} />
-        )}
-
-        {!expired && startResult?.mode === "device" && (
-          <DeviceBody startResult={startResult} />
-        )}
-
-        {/*
-          H9: dispatch the paste-mode body purely on submode so
-          the dashboard never has to infer flow shape from
-          (mode, authURL) heuristics. Older servers omit submode
-          entirely; we treat undefined / "" as the
-          claude_cli_reuse confirm-and-import shape (the
-          "no-input field" path), and the typed enum makes the
-          two operator-supplied input flows ("paste_code" /
-          "setup_token") explicit.
-        */}
-        {!expired && startResult?.mode === "paste" && startResult.submode === "paste_code" && (
-          <PasteBody
-            startResult={startResult}
-            code={code}
-            setCode={setCode}
-            stateValue={state}
-            setStateValue={setState}
-            onSubmit={onSubmitPaste}
-            submitting={complete.isPending}
-          />
-        )}
-
-        {!expired && startResult?.mode === "paste" && startResult.submode === "setup_token" && (
-          <SetupTokenBody
-            code={code}
-            setCode={setCode}
-            onSubmit={onSubmitSetupToken}
-            submitting={complete.isPending}
-          />
-        )}
-
-        {/*
-          The empty / unspecified Submode is the claude_cli_reuse
-          confirm-and-import path. Today the dashboard renders
-          this as the same paste body the PKCE OOB flow uses when
-          authURL is non-empty, and as a no-op confirm pane when
-          there is no authURL. Older servers (pre-H9) that route
-          PKCE paste-fallback through here without populating
-          submode still work because the branch above checks for
-          "paste_code" explicitly.
-        */}
-        {!expired &&
-          startResult?.mode === "paste" &&
-          !startResult.submode &&
-          startResult.authURL && (
-            <PasteBody
-              startResult={startResult}
-              code={code}
-              setCode={setCode}
-              stateValue={state}
-              setStateValue={setState}
-              onSubmit={onSubmitPaste}
-              submitting={complete.isPending}
-            />
+        <form onSubmit={onSubmit} className="grid gap-5">
+          {!startResult && !error && (
+            <Waiting>{t("oauth.starting")}</Waiting>
           )}
 
-        {!expired &&
-          startResult?.mode === "paste" &&
-          !startResult.submode &&
-          !startResult.authURL && (
-            <div className="space-y-3 rounded-md border border-border bg-muted/30 p-4 text-sm">
-              <p>
-                xalgorix will read the credential file already present on
-                this host (created by the official CLI sign-in) and persist a
-                profile under{" "}
-                <code className="font-mono">
-                  {provider}:{profileId || "default"}
-                </code>
-                . The token never leaves this host.
-              </p>
+          {error && (
+            <div
+              role="alert"
+              className="motion-swap space-y-1 rounded-lg border border-ink-critical/25 bg-tint-critical px-3 py-2.5 text-[13px] [overflow-wrap:anywhere]"
+            >
+              <p>{error}</p>
+              {provider === "codex" && error === "codex cli credentials not found" && (
+                <p className="text-muted-foreground">{t("oauth.codexHint")}</p>
+              )}
+            </div>
+          )}
+
+          {expired && (
+            <div role="status" className="motion-swap">
+              <p className="text-sm font-medium">{t("oauth.expired")}</p>
+              <p className="mt-1 text-[13px] text-muted-foreground">{t("oauth.expiredText")}</p>
+            </div>
+          )}
+
+          {result?.mode === "loopback" && <LoopbackBody startResult={result} />}
+          {result?.mode === "device" && <DeviceBody startResult={result} />}
+
+          {wantsCode && (
+            <div className="motion-swap space-y-5">
+              {result.authURL && (
+                <ol className="space-y-3 text-sm">
+                  <li className="text-pretty">{t("oauth.paste.step1")}</li>
+                  <li>
+                    <SignInLink href={result.authURL} />
+                  </li>
+                  <li>{t("oauth.paste.step2")}</li>
+                </ol>
+              )}
+              <Field label={t("oauth.paste.label")} htmlFor="oauth-paste-code">
+                <Textarea
+                  id="oauth-paste-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  rows={3}
+                  required
+                  spellCheck={false}
+                  placeholder="http://localhost:1455/auth/callback?code=…"
+                  className="font-mono sm:text-xs"
+                />
+              </Field>
+              <details data-motion className="group">
+                <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-sm text-[13px] text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="size-3.5 transition-transform duration-200 ease-enter group-open:rotate-90"
+                  />
+                  {t("oauth.paste.advanced")}
+                </summary>
+                <div className="pt-3">
+                  <Field
+                    label={t("oauth.paste.state")}
+                    htmlFor="oauth-paste-state"
+                    hint={t("oauth.paste.stateHint")}
+                  >
+                    <CodeInput
+                      id="oauth-paste-state"
+                      value={state}
+                      onChange={(e) => setState(e.target.value)}
+                    />
+                  </Field>
+                </div>
+              </details>
+            </div>
+          )}
+
+          {wantsToken && (
+            <Field
+              className="motion-swap"
+              label={t("oauth.setup.label")}
+              htmlFor="oauth-setup-token"
+              hint={t("oauth.setup.hint")}
+            >
+              <Textarea
+                id="oauth-setup-token"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                rows={3}
+                required
+                spellCheck={false}
+                className="font-mono sm:text-xs"
+              />
+            </Field>
+          )}
+
+          {wantsImport && (
+            <div className="motion-swap space-y-2 text-sm">
+              <p className="text-pretty">{t("oauth.import.text")}</p>
               {provider === "codex" && (
-                <p className="text-xs text-muted-foreground">
-                  Expected file:
-                  <code className="mx-1 font-mono">~/.codex/auth.json</code>.
-                  In Docker, mount it read-only at
-                  <code className="ml-1 font-mono">
-                    /root/.codex/auth.json
-                  </code>
-                  .
+                <p className="text-pretty text-[13px] text-muted-foreground">
+                  {t("oauth.import.codex")}
                 </p>
               )}
-              <div className="flex justify-end">
-                <Button
-                  size="sm"
-                  onClick={onSubmitImport}
-                  disabled={complete.isPending}
-                >
-                  {complete.isPending ? "Importing…" : "Import credential"}
-                </Button>
-              </div>
             </div>
           )}
 
-        <DialogFooter className="border-t border-border pt-3">
-          <div className="flex w-full items-center justify-between text-xs text-muted-foreground">
-            <span>
-              Profile id:&nbsp;
-              <code className="font-mono">{profileId || "default"}</code>
-            </span>
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              {startResult?.mode === "paste" ? "Cancel" : "Close"}
+          <DialogFooter>
+            <Button type="button" size="sm" variant="outline" onClick={onClose}>
+              {paste ? t("common.cancel") : t("common.close")}
             </Button>
-          </div>
-        </DialogFooter>
+            {expired && (
+              <Button type="button" size="sm" onClick={onRetryStart} disabled={start.isPending}>
+                {t("common.retry")}
+              </Button>
+            )}
+            {(wantsCode || wantsToken) && (
+              <Button type="submit" size="sm" disabled={finishing || code.trim() === ""}>
+                {finishing ? t("oauth.finishing") : t("oauth.finish")}
+              </Button>
+            )}
+            {wantsImport && (
+              <Button type="submit" size="sm" disabled={finishing}>
+                {finishing ? t("oauth.import.busy") : t("oauth.import.button")}
+              </Button>
+            )}
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
+function Waiting({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="flex items-center gap-2.5 text-[13px] text-muted-foreground">
+      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+function SignInLink({ href }: { href: string }) {
+  const { t } = useI18n();
+  return (
+    <Button asChild size="sm" variant="outline">
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {t("oauth.openPage")}
+        <ArrowUpRight aria-hidden="true" />
+      </a>
+    </Button>
+  );
+}
+
 function LoopbackBody({ startResult }: { startResult: OAuthStartResponse }) {
+  const { t } = useI18n();
   // Open the authorization URL in a new tab on first render. Doing
   // it lazily inside a useEffect avoids triggering the popup blocker
   // on the very first render before React commits.
@@ -447,193 +412,54 @@ function LoopbackBody({ startResult }: { startResult: OAuthStartResponse }) {
   }, [startResult.authURL]);
 
   return (
-    <div className="space-y-3 rounded-md border border-border bg-muted/30 p-4 text-sm">
-      <p>
-        We opened the authorization page in a new tab. Complete the sign-in
-        there; the browser will redirect back to a one-shot loopback listener
-        on this host and xalgorix will persist the credential automatically.
-      </p>
-      {startResult.authURL && (
-        <a
-          href={startResult.authURL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
-        >
-          Open authorization page <ExternalLink className="h-3.5 w-3.5" />
-        </a>
-      )}
-      <p className="text-xs text-muted-foreground">
-        Waiting for the loopback callback. This dialog will close as soon as
-        the credential is stored.
-      </p>
+    <div className="motion-swap space-y-4 text-sm">
+      <p className="text-pretty">{t("oauth.loopback")}</p>
+      {startResult.authURL && <SignInLink href={startResult.authURL} />}
+      <Waiting>{t("oauth.waiting")}</Waiting>
     </div>
   );
 }
 
 function DeviceBody({ startResult }: { startResult: OAuthStartResponse }) {
+  const { t } = useI18n();
   return (
-    <div className="space-y-3 rounded-md border border-border bg-muted/30 p-4 text-sm">
-      <p>
-        Open the verification page on any device and enter the user code
-        below. xalgorix is polling the provider for completion.
-      </p>
-      <div className="grid gap-3 sm:grid-cols-[auto_1fr]">
-        <div className="space-y-1">
-          <Label className="text-[10px]">User code</Label>
-          <code className="block rounded-md border border-border bg-background px-3 py-2 font-mono text-base tracking-widest">
-            {startResult.userCode || "—"}
-          </code>
+    <div className="motion-swap space-y-4 text-sm">
+      <p className="text-pretty">{t("oauth.device")}</p>
+      <dl className="divide-y divide-border rounded-lg border border-border">
+        <div className="px-4 py-3">
+          <dt className="text-[13px] text-muted-foreground">{t("oauth.deviceCode")}</dt>
+          <dd className="mt-1 flex items-center justify-between gap-3">
+            <code className="font-mono text-xl tracking-[0.12em]">
+              {startResult.userCode || "–"}
+            </code>
+            {startResult.userCode && <CopyButton value={startResult.userCode} />}
+          </dd>
         </div>
-        <div className="space-y-1">
-          <Label className="text-[10px]">Verification URI</Label>
-          {startResult.verificationURI ? (
-            <a
-              href={startResult.verificationURI}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-primary hover:underline"
-            >
-              {startResult.verificationURI}
-              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-            </a>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          )}
-        </div>
-      </div>
-      {startResult.expiresAt && (
-        <p className="text-xs text-muted-foreground">
-          Code expires {new Date(startResult.expiresAt).toLocaleString()}.
-        </p>
-      )}
+        {startResult.verificationURI && (
+          <div className="px-4 py-3">
+            <dt className="text-[13px] text-muted-foreground">{t("oauth.devicePage")}</dt>
+            <dd className="mt-1">
+              <a
+                href={startResult.verificationURI}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="break-all rounded-sm text-link underline-offset-4 hover:underline"
+              >
+                {startResult.verificationURI}
+              </a>
+            </dd>
+          </div>
+        )}
+      </dl>
+      <Waiting>
+        {t("oauth.waiting")}
+        {startResult.expiresAt &&
+          `. ${t("oauth.codeExpires", {
+            when: new Date(startResult.expiresAt).toLocaleTimeString(getLanguage(), {
+              timeStyle: "short",
+            }),
+          })}`}
+      </Waiting>
     </div>
-  );
-}
-
-function PasteBody({
-  startResult,
-  code,
-  setCode,
-  stateValue,
-  setStateValue,
-  onSubmit,
-  submitting,
-}: {
-  startResult: OAuthStartResponse;
-  code: string;
-  setCode: (v: string) => void;
-  stateValue: string;
-  setStateValue: (v: string) => void;
-  onSubmit: (e: FormEvent) => void;
-  submitting: boolean;
-}) {
-  return (
-    <form onSubmit={onSubmit} className="space-y-3">
-      {startResult.authURL && (
-        <div className="rounded-md border border-border bg-muted/30 p-3 text-sm">
-          <p className="mb-2 text-xs text-muted-foreground">
-            Open the authorization page, complete sign-in, then copy the URL
-            your browser lands on and paste it below.
-          </p>
-          <a
-            href={startResult.authURL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
-          >
-            Open authorization page <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-          <p className="mt-2 text-xs text-muted-foreground">
-            After sign-in your browser will try to open{" "}
-            <code className="font-mono">localhost:1455</code> and may show a
-            “this site can’t be reached” error. That is expected on a remote or
-            headless host — just copy the full address-bar URL (it contains{" "}
-            <code className="font-mono">?code=…</code>) and paste it here.
-          </p>
-        </div>
-      )}
-      <div className="space-y-2">
-        <Label htmlFor="oauth-paste-code">Redirect URL or code</Label>
-        <Textarea
-          id="oauth-paste-code"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          rows={3}
-          required
-          placeholder="Paste the full http://localhost:1455/auth/callback?code=… URL (or just the code)"
-          className="font-mono text-xs"
-        />
-        <p className="text-xs text-muted-foreground">
-          Pasting the whole redirect URL is easiest — the state value is
-          extracted automatically.
-        </p>
-      </div>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-muted-foreground">
-          Advanced: enter state manually
-        </summary>
-        <div className="mt-2 space-y-2">
-          <Label htmlFor="oauth-paste-state">State (optional)</Label>
-          <Input
-            id="oauth-paste-state"
-            value={stateValue}
-            onChange={(e) => setStateValue(e.target.value)}
-            placeholder="Returned `state` parameter, when not pasting the full URL"
-            className="font-mono text-xs"
-          />
-        </div>
-      </details>
-      <div className="flex justify-end">
-        <Button
-          type="submit"
-          disabled={submitting || code.trim() === ""}
-          size="sm"
-        >
-          {submitting ? "Completing…" : "Complete sign-in"}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-function SetupTokenBody({
-  code,
-  setCode,
-  onSubmit,
-  submitting,
-}: {
-  code: string;
-  setCode: (v: string) => void;
-  onSubmit: (e: FormEvent) => void;
-  submitting: boolean;
-}) {
-  return (
-    <form onSubmit={onSubmit} className="space-y-3">
-      <div className="space-y-2">
-        <Label htmlFor="oauth-setup-token">Setup token</Label>
-        <Textarea
-          id="oauth-setup-token"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          rows={3}
-          required
-          placeholder="Paste the one-time setup token"
-          className="font-mono text-xs"
-        />
-        <p className="text-xs text-muted-foreground">
-          The token is exchanged with the provider once and never logged.
-        </p>
-      </div>
-      <div className="flex justify-end">
-        <Button
-          type="submit"
-          disabled={submitting || code.trim() === ""}
-          size="sm"
-        >
-          {submitting ? "Exchanging…" : "Exchange setup token"}
-        </Button>
-      </div>
-    </form>
   );
 }
