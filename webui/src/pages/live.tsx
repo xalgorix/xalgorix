@@ -8,7 +8,7 @@ import {
   useWSStore,
 } from "@/store/ws"
 import { LiveFeed, type FeedFilter } from "@/components/live-feed"
-import { ConnectionStatus } from "@/components/connection-status"
+import { PageHeader } from "@/components/page"
 import { api } from "@/api/client"
 import { qk, useInstances } from "@/api/queries"
 
@@ -52,15 +52,7 @@ export default function LivePage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="font-sans text-2xl font-semibold tracking-tight">{t("live.title")}</h1>
-          <p className="text-sm text-muted-foreground">
-            Streaming events from every active scan and worker.
-          </p>
-        </div>
-        <ConnectionStatus />
-      </header>
+      <PageHeader title={t("live.title")} description={t("live.subtitle")} />
       <LiveFeed
         events={feedEvents}
         filter={filter}
@@ -71,8 +63,10 @@ export default function LivePage() {
           setClearedAt(Date.now())
           clearEvents()
         }}
-        emptyTitle="Quiet on the wire"
-        emptyDescription="Events from any running instance will appear here in real time."
+        emptyTitle={t("live.empty")}
+        emptyDescription={t("live.emptyHint")}
+        // Fills the window, so the feed scrolls and the page does not.
+        bodyClassName="h-[calc(100dvh-16.5rem)] max-h-none min-h-80"
       />
     </div>
   )

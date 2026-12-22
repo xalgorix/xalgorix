@@ -62,7 +62,7 @@ export function Topbar({
             {scrolledTitle}
           </span>
         ) : (
-          <Link to="/" aria-label="Xalgorix" className="inline-block rounded-md md:hidden">
+          <Link to="/" aria-label="Xalgorix" className="flex w-fit rounded-md md:hidden">
             <img src="/logo.png" alt="" className="size-6 rounded-md" />
           </Link>
         )}
