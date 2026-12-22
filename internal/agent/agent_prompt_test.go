@@ -56,6 +56,48 @@ func TestSystemPromptIncludesCollectableMultiAgentWorkflow(t *testing.T) {
 	}
 }
 
+func TestReportHardeningFindingsPromptToggle(t *testing.T) {
+	registry := tools.NewRegistry()
+
+	build := func(enabled bool) string {
+		a := &Agent{
+			cfg:      &config.Config{RateLimitRPS: 2, ReportHardeningFindings: enabled},
+			registry: registry,
+		}
+		return a.buildSystemPrompt(
+			[]string{"https://example.test"},
+			"",
+			scanctx.RequestRatePolicy{MaxRPS: 2, Source: "test"},
+		)
+	}
+
+	// Flag off: the current behavior. The anchor sentence must be present verbatim
+	// — if the template text drifts, applyHardeningReporting silently no-ops, and
+	// this assertion is what catches it.
+	off := build(false)
+	if !strings.Contains(off, hardeningNotesFallback) {
+		t.Fatalf("flag off: notes-only anchor missing from template (drifted?) — applyHardeningReporting would no-op")
+	}
+	if strings.Contains(off, "surface the security-hardening gaps") {
+		t.Errorf("flag off: hardening-findings instruction must not appear")
+	}
+
+	// Flag on (the default): observed hardening gaps become Informational findings.
+	on := build(true)
+	if strings.Contains(on, hardeningNotesFallback) {
+		t.Errorf("flag on: notes-only guidance should have been replaced")
+	}
+	if !strings.Contains(on, "surface the security-hardening gaps") {
+		t.Errorf("flag on: hardening-findings instruction missing")
+	}
+	if !strings.Contains(on, "severity is ALWAYS 'info'") {
+		t.Errorf("flag on: info-only severity guardrail missing")
+	}
+	if strings.Contains(on, "%!") {
+		t.Errorf("flag on: prompt contains fmt diagnostic, likely a placeholder mismatch")
+	}
+}
+
 func TestBuildDelegatedTaskInstructionEnforcesProfessionalLaneExhaustion(t *testing.T) {
 	got := buildDelegatedTaskInstruction(
 		"Test the assigned injection hypotheses.",

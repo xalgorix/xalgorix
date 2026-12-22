@@ -537,7 +537,33 @@ This target is a reproducible local fixture, but treat it exactly like a remote 
 	prompt += a.batchProbePromptSection()
 	prompt += a.batchExecPromptSection()
 
+	prompt = applyHardeningReporting(prompt, a.cfg != nil && a.cfg.ReportHardeningFindings)
+
 	return prompt
+}
+
+// hardeningNotesFallback is the default guidance that routes non-exploitable
+// observations to notes (so they never become findings). It is the anchor that
+// applyHardeningReporting swaps out, and must stay byte-identical to the
+// sentence in buildSystemPrompt's template — a test builds the real prompt and
+// asserts this string is present so the two cannot silently drift apart.
+const hardeningNotesFallback = "If you cannot exploit it, mark it as INFO in your notes, NOT as a vulnerability."
+
+// hardeningFindingsInstruction replaces hardeningNotesFallback when
+// XALGORIX_REPORT_HARDENING is on: the agent reports observed hardening gaps as
+// separate Informational findings instead of burying them in notes. The
+// guardrails keep this a cheap, non-distracting, non-inflating secondary tier.
+const hardeningFindingsInstruction = "If you cannot exploit it, do NOT report it as an exploitable vulnerability — but you MUST still surface the security-hardening gaps you OBSERVE as separate Informational findings. Call report_vulnerability with severity 'info' for each hardening gap visible in normal responses: missing or weak security headers (HSTS, Content-Security-Policy, X-Content-Type-Options, X-Frame-Options/frame-ancestors, Referrer-Policy, Permissions-Policy), insecure or missing cookie flags (Secure, HttpOnly, SameSite), server/framework version or stack disclosure, verbose errors or stack traces, directory listing without sensitive data, missing cache-control on sensitive responses, weak TLS/cipher configuration, and autocomplete on sensitive inputs. Rules for these Informational findings: (a) severity is ALWAYS 'info' — NEVER inflate a non-exploitable hardening gap to low/medium/high, and no exploitation PoC or verification_method is required; (b) record ONLY what you already see during normal testing — do NOT run extra probes or spend iterations hunting them, and never shorten exploitable-vulnerability testing for them; (c) give each a one-line concrete remediation (if you cannot, use add_note instead); (d) they are a SECONDARY tier — a target with only Informational findings is still a clean result, and they never substitute for finding real exploitable bugs."
+
+// applyHardeningReporting swaps the notes-only guidance for the
+// Informational-findings guidance when enabled. When disabled it returns the
+// prompt unchanged (current behavior). The single replacement is a no-op if the
+// anchor is absent; the guard test prevents that from happening silently.
+func applyHardeningReporting(prompt string, enabled bool) string {
+	if !enabled {
+		return prompt
+	}
+	return strings.Replace(prompt, hardeningNotesFallback, hardeningFindingsInstruction, 1)
 }
 
 // batchExecPromptSection returns the methodology nudge for the batch_exec tool,
