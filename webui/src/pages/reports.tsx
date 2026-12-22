@@ -1,20 +1,26 @@
 import { Link } from "react-router-dom";
-import { useMemo, useState } from "react";
-import { Download, ExternalLink, FileText, Search, Trash2 } from "lucide-react";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { useEffect, useMemo, useState } from "react";
+import { Download, ExternalLink, FileText, SearchX, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { AnimatedNumber } from "@/components/animated-number";
+import { PageHeader, SearchField } from "@/components/page";
+import { DEFAULT_PAGE_SIZE, Pagination } from "@/components/Pagination";
+import { ScanStatusDot } from "@/components/scan-status-pill";
+import { EmptyState, ErrorState, RowsSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/states";
+import { confirmAction } from "@/components/ui/confirm";
+import { MenuItem, MenuSeparator, RowMenu } from "@/components/ui/menu";
 import { useDeleteScan, useScansList } from "@/api/queries";
-import { timeAgo } from "@/lib/utils";
+import { compactNumber, timeAgo } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 
 export default function ReportsPage() {
   const { t } = useI18n();
-  const { data: scans, isLoading } = useScansList();
+  const { data: scans, isLoading, error, refetch } = useScansList();
   const del = useDeleteScan();
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
 
   const list = useMemo(() => {
     const q = query.toLowerCase();
@@ -27,97 +33,147 @@ export default function ReportsPage() {
       );
   }, [scans, query]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [query, pageSize]);
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paged = list.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  async function askToDelete(id: string) {
+    const ok = await confirmAction({
+      title: t("scans.deleteTitle"),
+      description: t("scans.deleteBody"),
+      action: t("common.delete"),
+      destructive: true,
+    });
+    if (!ok) return;
+    del.mutate(id, {
+      onSuccess: () => toast.success(t("scans.deleted")),
+      onError: (err) =>
+        toast.error(t("common.deleteFailed"), {
+          description: err instanceof Error ? err.message : undefined,
+        }),
+    });
+  }
+
   return (
     <div className="space-y-6">
+      <PageHeader title={t("reports.title")} description={t("reports.subtitle")} />
+
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("reports.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("reports.subtitle")}</p>
-      </div>
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder={t("reports.searchPlaceholder")}
+          className="mb-3 sm:max-w-sm"
+        />
 
-      <Card>
-        <CardContent className="p-3">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("reports.searchPlaceholder")}
-              className="pl-8"
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="overflow-hidden">
-        {isLoading ? (
-          <div className="space-y-2 p-4">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-14 w-full" />
-            ))}
+        {error && !scans ? (
+          <ErrorState
+            title={t("scans.loadFailed")}
+            description={error instanceof Error ? error.message : t("common.unknownError")}
+            action={
+              <Button size="sm" variant="outline" onClick={() => refetch()}>
+                {t("common.retry")}
+              </Button>
+            }
+          />
+        ) : isLoading ? (
+          <div className="rounded-xl border border-border bg-card">
+            <RowsSkeleton rows={8} />
           </div>
         ) : list.length === 0 ? (
-          <EmptyState
-            icon={<FileText className="h-6 w-6" />}
-            title={t("reports.emptyTitle")}
-            description={t("reports.emptyDescription")}
-          />
+          query ? (
+            <EmptyState
+              key="filtered"
+              icon={<SearchX />}
+              title={t("reports.noMatch")}
+              description={t("reports.noMatchHint")}
+            />
+          ) : (
+            <EmptyState
+              key="none"
+              icon={<FileText />}
+              title={t("reports.emptyTitle")}
+              description={t("reports.emptyDescription")}
+            />
+          )
         ) : (
-          <ul className="divide-y divide-border">
-            {list.map((s) => (
-              <li
-                key={s.id}
-                className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm"
-              >
-                <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-foreground">
-                    {s.target}
-                  </p>
-                  <p className="mono text-[11px] text-muted-foreground">
-                    {s.id.slice(0, 12)} · {timeAgo(s.started_at)} ·{" "}
-                    <span className="capitalize">{s.status}</span>
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-                  <span className="mono">{s.vuln_count ?? 0} {t("common.findings")}</span>
-                  <span className="mono">
-                    {Math.round((s.total_tokens ?? 0) / 1000)}k {t("common.tokens")}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button asChild size="sm" variant="outline">
-                    <Link to={`/scans/${s.id}`}>
-                      <ExternalLink className="h-3.5 w-3.5" /> {t("common.open")}
-                    </Link>
-                  </Button>
-                  <Button asChild size="sm">
-                    <a
-                      href={`/api/report/${s.id}`}
-                      target="_blank"
-                      rel="noreferrer"
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <ul className="divide-y divide-border">
+              {paged.map((s) => (
+                <li
+                  key={s.id}
+                  className="relative flex items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-surface-hover sm:px-5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      to={`/scans/${s.id}`}
+                      className="block truncate text-sm font-medium after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
                     >
-                      <Download className="h-3.5 w-3.5" /> PDF
-                    </a>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
-                    disabled={del.isPending}
-                    onClick={() => {
-                      if (window.confirm(t("reports.confirmDelete"))) {
-                        del.mutate(s.id);
-                      }
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> {t("common.delete")}
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
+                      {s.target}
+                    </Link>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground">
+                      <span className="font-mono text-xs">{s.id.slice(0, 12)}</span>
+                      <ScanStatusDot status={s.status} />
+                      <span>{timeAgo(s.started_at)}</span>
+                      <span className="sm:hidden">
+                        {s.vuln_count ?? 0}{" "}
+                        {s.vuln_count === 1 ? t("overview.findingWord") : t("common.findings")}
+                      </span>
+                    </span>
+                  </div>
+                  <span className="hidden w-28 text-right text-[13px] text-muted-foreground sm:block">
+                    <AnimatedNumber value={s.vuln_count ?? 0} />{" "}
+                    {s.vuln_count === 1 ? t("overview.findingWord") : t("common.findings")}
+                  </span>
+                  <span className="hidden w-28 text-right text-[13px] tabular-nums text-muted-foreground lg:block">
+                    {compactNumber(s.total_tokens ?? 0)} {t("common.tokens")}
+                  </span>
+                  <span className="relative z-10 flex items-center gap-1 sm:-mr-2">
+                    <Button asChild size="sm" variant="outline">
+                      <a
+                        href={`/api/report/${s.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={t("reports.pdfOf", { name: s.target })}
+                      >
+                        <Download aria-hidden="true" />
+                        PDF
+                      </a>
+                    </Button>
+                    <RowMenu label={t("selection.actions", { name: s.target })}>
+                      <MenuItem asChild>
+                        <Link to={`/scans/${s.id}`}>
+                          <ExternalLink aria-hidden="true" />
+                          {t("scans.open")}
+                        </Link>
+                      </MenuItem>
+                      <MenuSeparator />
+                      <MenuItem
+                        destructive
+                        disabled={del.isPending}
+                        onSelect={() => void askToDelete(s.id)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                        {t("scans.delete")}
+                      </MenuItem>
+                    </RowMenu>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <Pagination
+              totalItems={list.length}
+              page={safePage}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
+          </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

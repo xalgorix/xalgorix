@@ -162,10 +162,10 @@ const en: Dict = {
 
   // Reports page
   "reports.title": "Reports",
-  "reports.subtitle": "PDF reports for every completed scan. Generated on demand by the server.",
-  "reports.searchPlaceholder": "Search reports by target or scan ID…",
+  "reports.subtitle": "A PDF for every scan, made when you open it.",
+  "reports.searchPlaceholder": "Search by target or scan ID",
   "reports.emptyTitle": "No reports yet",
-  "reports.emptyDescription": "Run a scan and a PDF report will be available here.",
+  "reports.emptyDescription": "Run a scan, and its report is ready here.",
   "reports.confirmDelete": "Permanently delete this report and scan record?",
 
   // Overview page
@@ -217,16 +217,16 @@ const en: Dict = {
 
   // Schedules page
   "schedules.title": "Schedules",
-  "schedules.subtitle": "Manage automated recurring scans running on configured intervals.",
+  "schedules.subtitle": "Scans that start by themselves.",
   "schedules.new": "New schedule",
   "schedules.create": "Create schedule",
-  "schedules.emptyTitle": "No scheduled scans",
-  "schedules.emptyDescription": "Automate recurring testing across your target landscape.",
+  "schedules.emptyTitle": "No schedules yet",
+  "schedules.emptyDescription": "Pick a target and how often to test it.",
   "schedules.never": "Never",
-  "schedules.label.name": "Schedule Name *",
-  "schedules.label.interval": "Frequency Interval *",
-  "schedules.label.runAt": "Run at",
-  "schedules.label.timezone": "Timezone",
+  "schedules.label.name": "Name",
+  "schedules.label.interval": "How often",
+  "schedules.label.runAt": "Time",
+  "schedules.label.timezone": "Time zone",
   "schedules.label.targets": "Targets *",
   "schedules.label.scanMode": "Scan Mode",
   "schedules.label.providerProfile": "Provider profile",
@@ -726,6 +726,79 @@ const en: Dict = {
   // scan detail
   "scanDetail.copyTarget": "Copy target",
   "scanDetail.copyId": "Copy scan ID",
+
+  // Findings
+  "findings.subtitle": "Everything {n} scans have found, most severe first.",
+  "findings.subtitleOne": "Everything 1 scan has found, most severe first.",
+  "findings.search": "Search by title, address, CVE or CWE",
+  "findings.filter": "Filter by severity",
+  "findings.all": "All",
+  "findings.updated": "Updated {when}",
+  "findings.refresh": "Refresh",
+  "findings.loadFailed": "Couldn't load the findings",
+  "findings.none": "No findings yet",
+  "findings.noneHint": "They show up here as soon as a scan confirms one.",
+  "findings.noMatch": "No findings match",
+  "findings.noMatchHint": "Try another severity or a shorter search.",
+
+  // Reports
+  "reports.noMatch": "No reports match",
+  "reports.noMatchHint": "Try a shorter search.",
+  "reports.pdfOf": "PDF report of {name}",
+  "reports.report": "Report",
+
+  // Schedules
+  "schedules.search": "Search by name or target",
+  "schedules.loadFailed": "Couldn't load the schedules",
+  "schedules.noMatch": "No schedules match",
+  "schedules.col.when": "When",
+  "schedules.col.last": "Last run",
+  "schedules.col.next": "Next run",
+  "schedules.col.on": "On",
+  "schedules.off": "Off",
+  "schedules.every.hourly": "Every hour",
+  "schedules.every.daily": "Every day",
+  "schedules.every.weekly": "Every week",
+  "schedules.every.monthly": "Every month",
+  "schedules.at.hourly": "Every hour at :{minute}",
+  "schedules.at.daily": "Every day at {time}",
+  "schedules.at.weekly": "Every {day} at {time}",
+  "schedules.at.monthly": "Day {day} of the month at {time}",
+  "schedules.toggle": "Run {name} on schedule",
+  "schedules.toggleFailed": "Couldn't change the schedule",
+  "schedules.runTitle": "Run \"{name}\" now?",
+  "schedules.runBody": "This starts a scan right away. The schedule itself does not change.",
+  "schedules.run": "Run now",
+  "schedules.started": "Scan started",
+  "schedules.runFailed": "Couldn't start the scan",
+  "schedules.deleteTitle": "Delete \"{name}\"?",
+  "schedules.deleteBody": "It stops running on its own. Scans it already started stay.",
+  "schedules.deleted": "Schedule deleted",
+  "schedules.saveFailed": "Couldn't save the schedule",
+  "schedules.editTitle": "Edit schedule",
+  "schedules.formHint": "What to scan, and when.",
+  "schedules.name.placeholder": "For example: weekly check of the shop",
+  "schedules.label.weekday": "Day of the week",
+  "schedules.label.monthday": "Day of the month",
+  "schedules.hint.hourly": "Only the minutes count: it runs at that minute of every hour.",
+  "schedules.hint.monthly": "In a shorter month it runs on the last day.",
+  "schedules.hint.blank": "Without a time, it runs one interval after the last run.",
+  "schedules.section.options": "Options",
+  "schedules.label.discord": "Discord webhook",
+  "schedules.logoSaved": "Uploaded logo",
+
+  // Schedules (more)
+  "schedules.model.description": "Use another model or key for these scans only.",
+  "schedules.section.report": "Report and messages",
+  "schedules.report.description": "The front of the PDF, and where to send news about the scan.",
+
+  // Findings (more)
+  "findings.subtitleNone": "Everything your scans find, most severe first.",
+
+  // schedules
+  "schedules.nextAt": "Next run {when}",
+  "schedules.lastAt": "Last run {when}",
+  "schedules.neverRan": "Has not run yet",
 };
 
 const zhCN: Dict = {
@@ -846,10 +919,10 @@ const zhCN: Dict = {
 
   // Reports page
   "reports.title": "报告",
-  "reports.subtitle": "为每个已完成的扫描生成 PDF 报告，由服务器按需生成。",
-  "reports.searchPlaceholder": "按目标或扫描 ID 搜索报告…",
+  "reports.subtitle": "每个扫描都有一份 PDF，打开时生成。",
+  "reports.searchPlaceholder": "按目标或扫描 ID 搜索",
   "reports.emptyTitle": "暂无报告",
-  "reports.emptyDescription": "运行一次扫描后，PDF 报告将显示在此处。",
+  "reports.emptyDescription": "运行一次扫描后，其报告就会显示在这里。",
   "reports.confirmDelete": "确定要永久删除此报告和扫描记录吗？",
 
   // Overview page
@@ -901,15 +974,15 @@ const zhCN: Dict = {
 
   // Schedules page
   "schedules.title": "计划任务",
-  "schedules.subtitle": "管理按配置的时间间隔运行的自动化周期性扫描。",
+  "schedules.subtitle": "自动启动的扫描。",
   "schedules.new": "新建计划",
   "schedules.create": "创建计划",
-  "schedules.emptyTitle": "暂无计划扫描",
-  "schedules.emptyDescription": "为你的目标范围设置自动化周期性测试。",
+  "schedules.emptyTitle": "暂无计划",
+  "schedules.emptyDescription": "选择目标以及测试频率。",
   "schedules.never": "从未",
-  "schedules.label.name": "计划名称 *",
-  "schedules.label.interval": "频率间隔 *",
-  "schedules.label.runAt": "运行时间",
+  "schedules.label.name": "名称",
+  "schedules.label.interval": "频率",
+  "schedules.label.runAt": "时间",
   "schedules.label.timezone": "时区",
   "schedules.label.targets": "目标 *",
   "schedules.label.scanMode": "扫描模式",
@@ -1410,6 +1483,79 @@ const zhCN: Dict = {
   // scan detail
   "scanDetail.copyTarget": "复制目标",
   "scanDetail.copyId": "复制扫描 ID",
+
+  // Findings
+  "findings.subtitle": "{n} 个扫描发现的全部漏洞，按严重程度排序。",
+  "findings.subtitleOne": "1 个扫描发现的全部漏洞，按严重程度排序。",
+  "findings.search": "按标题、地址、CVE 或 CWE 搜索",
+  "findings.filter": "按严重级别筛选",
+  "findings.all": "全部",
+  "findings.updated": "{when}更新",
+  "findings.refresh": "刷新",
+  "findings.loadFailed": "无法加载漏洞",
+  "findings.none": "暂无漏洞",
+  "findings.noneHint": "扫描确认后会立即显示在这里。",
+  "findings.noMatch": "没有匹配的漏洞",
+  "findings.noMatchHint": "请尝试其他严重级别或更短的搜索词。",
+
+  // Reports
+  "reports.noMatch": "没有匹配的报告",
+  "reports.noMatchHint": "请尝试更短的搜索词。",
+  "reports.pdfOf": "{name} 的 PDF 报告",
+  "reports.report": "报告",
+
+  // Schedules
+  "schedules.search": "按名称或目标搜索",
+  "schedules.loadFailed": "无法加载计划",
+  "schedules.noMatch": "没有匹配的计划",
+  "schedules.col.when": "时间",
+  "schedules.col.last": "上次运行",
+  "schedules.col.next": "下次运行",
+  "schedules.col.on": "启用",
+  "schedules.off": "已关闭",
+  "schedules.every.hourly": "每小时",
+  "schedules.every.daily": "每天",
+  "schedules.every.weekly": "每周",
+  "schedules.every.monthly": "每月",
+  "schedules.at.hourly": "每小时的第 {minute} 分",
+  "schedules.at.daily": "每天 {time}",
+  "schedules.at.weekly": "每{day} {time}",
+  "schedules.at.monthly": "每月 {day} 日 {time}",
+  "schedules.toggle": "按计划运行 {name}",
+  "schedules.toggleFailed": "无法更改计划",
+  "schedules.runTitle": "立即运行“{name}”？",
+  "schedules.runBody": "将立即启动一次扫描，计划本身不变。",
+  "schedules.run": "立即运行",
+  "schedules.started": "扫描已启动",
+  "schedules.runFailed": "无法启动扫描",
+  "schedules.deleteTitle": "删除“{name}”？",
+  "schedules.deleteBody": "它将不再自动运行。已启动的扫描会保留。",
+  "schedules.deleted": "计划已删除",
+  "schedules.saveFailed": "无法保存计划",
+  "schedules.editTitle": "编辑计划",
+  "schedules.formHint": "扫描什么以及何时扫描。",
+  "schedules.name.placeholder": "例如：每周检查商店",
+  "schedules.label.weekday": "星期",
+  "schedules.label.monthday": "日期",
+  "schedules.hint.hourly": "仅使用分钟：在每小时的该分钟运行。",
+  "schedules.hint.monthly": "在天数较少的月份，将在最后一天运行。",
+  "schedules.hint.blank": "若不填写时间，则在上次运行后间隔一个周期再运行。",
+  "schedules.section.options": "选项",
+  "schedules.label.discord": "Discord Webhook",
+  "schedules.logoSaved": "已上传的 Logo",
+
+  // Schedules (more)
+  "schedules.model.description": "仅为这些扫描使用其他模型或密钥。",
+  "schedules.section.report": "报告和消息",
+  "schedules.report.description": "PDF 首页，以及扫描消息的发送位置。",
+
+  // Findings (more)
+  "findings.subtitleNone": "扫描发现的全部漏洞，按严重程度排序。",
+
+  // schedules
+  "schedules.nextAt": "下次运行：{when}",
+  "schedules.lastAt": "上次运行：{when}",
+  "schedules.neverRan": "尚未运行",
 };
 
 export const translations: Record<LanguageCode, Dict> = {
