@@ -846,15 +846,24 @@ func scanTargetDirPath(target string) string {
 	return strings.Join(kept, string(os.PathSeparator))
 }
 
-func (s *Server) findLatestScanDirForTarget(target string) string {
+// findLatestScanDirForTarget returns the newest scan folder on disk for target
+// that belongs to the queue instanceID. A resume adopts only a folder of its
+// own queue: on a server that runs scans for several operators or API tokens,
+// another queue's folder for the same target belongs to someone else, and
+// adopting it would show this scan that scan's events, findings and agent
+// state and let it write into them. With no instance ID there is nothing to
+// match, so no folder is adopted and the caller starts a new one. A wildcard
+// child record shares its parent's instance ID and can share its target too,
+// so only top-level records count.
+func (s *Server) findLatestScanDirForTarget(instanceID, target string) string {
 	cleanTarget := normalizeScanTarget(target)
-	if cleanTarget == "" {
+	if cleanTarget == "" || instanceID == "" {
 		return ""
 	}
 	var latestDir string
 	var latestTime time.Time
 	for _, entry := range s.findAllScans() {
-		if normalizeScanTarget(entry.rec.Target) == cleanTarget {
+		if entry.rec.InstanceID == instanceID && entry.rec.ParentTarget == "" && normalizeScanTarget(entry.rec.Target) == cleanTarget {
 			t, err := time.Parse(time.RFC3339Nano, entry.rec.StartedAt)
 			if err != nil {
 				t, _ = time.Parse(time.RFC3339, entry.rec.StartedAt)
@@ -879,7 +888,7 @@ func (s *Server) scanDirForResume(req ScanRequest, target string) (string, bool)
 			}
 		}
 	}
-	if latestDir := s.findLatestScanDirForTarget(target); latestDir != "" {
+	if latestDir := s.findLatestScanDirForTarget(req.InstanceID, target); latestDir != "" {
 		log.Printf("[AUTO-RESUME] Resuming latest existing scan dir on disk: %s", latestDir)
 		return latestDir, true
 	}

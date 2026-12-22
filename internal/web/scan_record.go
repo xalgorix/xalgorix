@@ -267,7 +267,7 @@ func (s *Server) seedResumeInstanceFromRecord(inst *ScanInstance, req ScanReques
 	}
 	resumeDir := req.ResumeScanDir
 	if resumeDir == "" && len(req.Targets) > 0 {
-		resumeDir = s.findLatestScanDirForTarget(req.Targets[0])
+		resumeDir = s.findLatestScanDirForTarget(inst.ID, req.Targets[0])
 	}
 	if resumeDir == "" {
 		return
