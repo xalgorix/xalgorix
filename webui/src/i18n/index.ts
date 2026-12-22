@@ -84,14 +84,25 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Translate a key for a specific language, with graceful fallback. */
-export function translate(lang: LanguageCode, key: string): string {
-  return translations[lang]?.[key] ?? translations[DEFAULT_LANGUAGE][key] ?? key;
+/**
+ * Translate a key for a specific language, with graceful fallback. `vars` fills
+ * placeholders written as {name} in the string.
+ */
+export function translate(
+  lang: LanguageCode,
+  key: string,
+  vars?: Record<string, string | number>,
+): string {
+  const text = translations[lang]?.[key] ?? translations[DEFAULT_LANGUAGE][key] ?? key;
+  if (!vars) return text;
+  return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    name in vars ? String(vars[name]) : whole,
+  );
 }
 
 export interface I18n {
   lang: LanguageCode;
-  t: (key: string) => string;
+  t: (key: string, vars?: Record<string, string | number>) => string;
   setLanguage: (raw: string | LanguageCode) => void;
 }
 
@@ -100,7 +111,7 @@ export function useI18n(): I18n {
   const lang = useSyncExternalStore(subscribe, getLanguage, () => DEFAULT_LANGUAGE);
   return {
     lang,
-    t: (key: string) => translate(lang, key),
+    t: (key, vars) => translate(lang, key, vars),
     setLanguage,
   };
 }

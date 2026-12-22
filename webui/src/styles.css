@@ -1,124 +1,222 @@
-@import "tailwindcss";
+/* Only read class names from the source, so a build does not depend on what else
+   is in the folder. */
+@import "tailwindcss" source(none);
+@source "./**/*.{ts,tsx}";
+@source "../index.html";
+@import "./motion.css";
 
-/* Class-based dark mode: `dark:` utilities and the token overrides in `.dark`
-   below apply when <html> carries the `dark` class (toggled at runtime by the
-   theme store), instead of the OS `prefers-color-scheme` media query. */
+/* `dark:` utilities and the token overrides below apply when <html> carries
+   the `dark` class, which the theme store toggles, instead of following the
+   operating system. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Geist + Vercel-inspired design tokens for Xalgorix. Values live on :root
-   (light) and .dark (dark); the @theme inline block below maps them to
-   Tailwind color utilities so background, text and border classes resolve
-   against the active theme. The crimson brand accent is intentionally
-   identical to the Xalgorix SaaS tokens so the dashboard and hosted product
-   share one accent — the brand oklch values are the same in both themes;
-   change them together. */
+/* Geist is bundled, so the dashboard looks the same on a machine without
+   internet access. Its licence ships as /geist-font-license.txt. */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+/* A local font with Geist's proportions, so text does not move when Geist
+   arrives. */
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial");
+  ascent-override: 95.94%;
+  descent-override: 28.16%;
+  line-gap-override: 0%;
+  size-adjust: 104.76%;
+}
+
+/* ── Design tokens ────────────────────────────────────────────────────────
+   Grey does the work. Main buttons are black on light and white on dark, links
+   are blue, and red is kept for critical findings, destructive actions and the
+   logo. Each status and severity has a tint (background) and an ink (text)
+   that reach 4.5:1 together, plus a solid for dots and bars. */
 :root {
-  --background: #ffffff;
-  --foreground: #0a0a0a;
+  --background: #fafafa;
+  --foreground: #171717;
 
   --card: #ffffff;
-  --card-foreground: #0a0a0a;
-  --card-hover: #f7f7f8;
-  --card-hover-border: #d4d4d8;
-
+  --card-foreground: #171717;
   --popover: #ffffff;
-  --popover-foreground: #0a0a0a;
+  --popover-foreground: #171717;
 
-  --brand: oklch(0.56 0.22 20);
-  --brand-foreground: oklch(0.985 0 0);
-  --brand-hover: oklch(0.52 0.22 20);
-  --brand-subtle: oklch(0.95 0.03 20);
-  --brand-border: oklch(0.85 0.07 20);
+  --primary: #171717;
+  --primary-foreground: #ffffff;
+  --primary-hover: #383838;
 
-  --primary: var(--brand);
-  --primary-foreground: var(--brand-foreground);
+  --secondary: #f2f2f2;
+  --secondary-foreground: #171717;
+  --muted: #f2f2f2;
+  --muted-foreground: #4d4d4d;
+  --accent: #f2f2f2;
+  --accent-foreground: #171717;
 
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
+  --surface-hover: #f5f5f5;
+  --surface-selected: #ebebeb;
 
-  --muted: #f4f4f5;
-  --muted-foreground: #52525b;
+  --border: #ebebeb;
+  --border-strong: #c9c9c9;
+  --input: #e0e0e0;
+  --ring: #0067d6;
+  --link: #0067d6;
 
-  --accent: var(--brand-subtle);
-  --accent-foreground: oklch(0.45 0.19 20);
+  --brand: #d70f3c;
+  --destructive: #cb2a2f;
+  --destructive-hover: #b3242a;
+  --destructive-foreground: #ffffff;
+  --success: #0f6b2f;
+  --warning: #7d4b00;
 
-  --border: #e4e4e7;
-  --input: #e4e4e7;
-  --ring: oklch(0.65 0.22 20);
+  --severity-critical: #c62f35;
+  --severity-high: #c2550c;
+  --severity-medium: #a8730a;
+  --severity-low: #0f766e;
+  --severity-info: #46677d;
+  --status-ok: #1f8a43;
+  --status-run: #0067d6;
 
-  --destructive: #dc2626;
-  --destructive-foreground: #fafafa;
+  --tint-critical: #ffecee;
+  --ink-critical: #b5141f;
+  --tint-high: #fff1e5;
+  --ink-high: #a33a00;
+  --tint-medium: #fff6de;
+  --ink-medium: #7d4b00;
+  --tint-low: #e2f7f3;
+  --ink-low: #00655a;
+  --tint-info: #eaf3fb;
+  --ink-info: #1f5f8b;
+  --tint-ok: #e9f9ee;
+  --ink-ok: #0f6b2f;
+  --tint-run: #eaf4ff;
+  --ink-run: #0056b3;
+  --tint-neutral: #f2f2f2;
+  --ink-neutral: #4d4d4d;
 
-  --severity-critical: #dc2626;
-  --severity-high: #ea580c;
-  --severity-medium: #ca8a04;
-  --severity-low: #2563eb;
-  --severity-info: #525252;
+  --backdrop: rgb(0 0 0 / 0.4);
+  --float-shadow:
+    0 1px 1px rgb(0 0 0 / 0.02), 0 4px 8px -4px rgb(0 0 0 / 0.04),
+    0 16px 24px -8px rgb(0 0 0 / 0.08);
 
-  --success: #059669;
-  --warning: #d97706;
-
-  --selection-bg: #0a0a0a;
+  --selection-bg: #171717;
   --selection-fg: #ffffff;
-  --scrollbar-thumb: #71717a;
-  --scrollbar-thumb-hover: #52525b;
+  --scrollbar-thumb: #8f8f8f;
+  --scrollbar-thumb-hover: #6b6b6b;
   --scrollbar-track: transparent;
 
   color-scheme: light;
 }
 
 .dark {
-  --background: #050505;
-  --foreground: #fafafa;
+  --background: #000000;
+  --foreground: #ededed;
 
   --card: #0a0a0a;
-  --card-foreground: #fafafa;
-  --card-hover: #0d0d0d;
-  --card-hover-border: #2f2f2f;
-
+  --card-foreground: #ededed;
   --popover: #0a0a0a;
-  --popover-foreground: #fafafa;
+  --popover-foreground: #ededed;
 
-  --brand: oklch(0.56 0.22 20);
-  --brand-foreground: oklch(0.985 0 0);
-  --brand-hover: oklch(0.52 0.22 20);
-  --brand-subtle: oklch(0.2 0.035 20);
-  --brand-border: oklch(0.4 0.12 20);
+  --primary: #ededed;
+  --primary-foreground: #0a0a0a;
+  --primary-hover: #cccccc;
 
-  --primary: var(--brand);
-  --primary-foreground: var(--brand-foreground);
+  --secondary: #1a1a1a;
+  --secondary-foreground: #ededed;
+  --muted: #1a1a1a;
+  --muted-foreground: #a1a1a1;
+  --accent: #1a1a1a;
+  --accent-foreground: #ededed;
 
-  --secondary: #111111;
-  --secondary-foreground: #fafafa;
+  --surface-hover: #141414;
+  --surface-selected: #1f1f1f;
 
-  --muted: #111111;
-  --muted-foreground: #a1a1aa;
+  --border: #1f1f1f;
+  --border-strong: #454545;
+  --input: #2e2e2e;
+  --ring: #52a8ff;
+  --link: #52a8ff;
 
-  --accent: var(--brand-subtle);
-  --accent-foreground: oklch(0.985 0 0);
+  --brand: #e0244a;
+  --destructive: #d93036;
+  --destructive-hover: #c0272d;
+  --destructive-foreground: #ffffff;
+  --success: #62c073;
+  --warning: #f5b83d;
 
-  --border: #262626;
-  --input: #1a1a1a;
-  --ring: oklch(0.65 0.22 20);
+  --severity-critical: #e5484d;
+  --severity-high: #f0883e;
+  --severity-medium: #e2b340;
+  --severity-low: #3fb8a0;
+  --severity-info: #8aa4b8;
+  --status-ok: #62c073;
+  --status-run: #52a8ff;
 
-  --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
+  --tint-critical: #2a0f11;
+  --ink-critical: #ff8a8f;
+  --tint-high: #2b1705;
+  --ink-high: #ffa057;
+  --tint-medium: #271c00;
+  --ink-medium: #f5b83d;
+  --tint-low: #04211d;
+  --ink-low: #4fd1b8;
+  --tint-info: #0d1c29;
+  --ink-info: #8fc4ee;
+  --tint-ok: #0b2212;
+  --ink-ok: #62c073;
+  --tint-run: #06193a;
+  --ink-run: #52a8ff;
+  --tint-neutral: #1f1f1f;
+  --ink-neutral: #a1a1a1;
 
-  --severity-critical: #dc2626;
-  --severity-high: #ea580c;
-  --severity-medium: #ca8a04;
-  --severity-low: #2563eb;
-  --severity-info: #525252;
+  --backdrop: rgb(0 0 0 / 0.7);
+  --float-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.6);
 
-  --success: #10b981;
-  --warning: #f59e0b;
-
-  --selection-bg: #ffffff;
+  --selection-bg: #ededed;
   --selection-fg: #000000;
-  /* #71717a keeps >= 3:1 on the background, card (#0a0a0a) and muted (#111)
-     surfaces that most scroll containers sit on. */
-  --scrollbar-thumb: #71717a;
-  --scrollbar-thumb-hover: #a1a1aa;
+  /* At least 3:1 on the page, on panels and on code blocks. */
+  --scrollbar-thumb: #717171;
+  --scrollbar-thumb-hover: #a1a1a1;
   --scrollbar-track: transparent;
 
   color-scheme: dark;
@@ -126,75 +224,110 @@
 
 @media (prefers-contrast: more) {
   :root {
-    --scrollbar-thumb: #0a0a0a;
+    --border: #8f8f8f;
+    --input: #6b6b6b;
+    --muted-foreground: #383838;
+    --scrollbar-thumb: #000000;
     --scrollbar-thumb-hover: #000000;
     --scrollbar-track: #ffffff;
   }
 
   .dark {
+    --border: #6b6b6b;
+    --input: #8f8f8f;
+    --muted-foreground: #cccccc;
     --scrollbar-thumb: #ffffff;
-    --scrollbar-thumb-hover: #e4e4e7;
-    --scrollbar-track: #050505;
+    --scrollbar-thumb-hover: #ededed;
+    --scrollbar-track: #000000;
   }
 }
 
-/* Map the runtime tokens above to Tailwind color utilities. `inline` keeps the
-   generated utilities as var() references so a `.dark` override takes effect
-   without rebuilding. */
+/* `inline` keeps the generated utilities as var() references, so the `.dark`
+   overrides reach them. */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
-
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
-
-  --color-brand: var(--brand);
-  --color-brand-foreground: var(--brand-foreground);
-  --color-brand-hover: var(--brand-hover);
-  --color-brand-subtle: var(--brand-subtle);
-  --color-brand-border: var(--brand-border);
-
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-
+  --color-primary-hover: var(--primary-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
-
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
-
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-selected: var(--surface-selected);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
-
+  --color-link: var(--link);
+  --color-brand: var(--brand);
   --color-destructive: var(--destructive);
+  --color-destructive-hover: var(--destructive-hover);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-backdrop: var(--backdrop);
 
   --color-severity-critical: var(--severity-critical);
   --color-severity-high: var(--severity-high);
   --color-severity-medium: var(--severity-medium);
   --color-severity-low: var(--severity-low);
   --color-severity-info: var(--severity-info);
+  --color-status-ok: var(--status-ok);
+  --color-status-run: var(--status-run);
 
-  --color-success: var(--success);
-  --color-warning: var(--warning);
+  --color-tint-critical: var(--tint-critical);
+  --color-ink-critical: var(--ink-critical);
+  --color-tint-high: var(--tint-high);
+  --color-ink-high: var(--ink-high);
+  --color-tint-medium: var(--tint-medium);
+  --color-ink-medium: var(--ink-medium);
+  --color-tint-low: var(--tint-low);
+  --color-ink-low: var(--ink-low);
+  --color-tint-info: var(--tint-info);
+  --color-ink-info: var(--ink-info);
+  --color-tint-ok: var(--tint-ok);
+  --color-ink-ok: var(--ink-ok);
+  --color-tint-run: var(--tint-run);
+  --color-ink-run: var(--ink-run);
+  --color-tint-neutral: var(--tint-neutral);
+  --color-ink-neutral: var(--ink-neutral);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  --shadow-float: var(--float-shadow);
+
+  /* Rows and chips, controls, menus, panels. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  /* Registered in lib/utils.ts too, or cn() would read them as colours. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-title--letter-spacing: -0.04em;
+  --text-title--font-weight: 500;
+  --text-metric: 1.75rem;
+  --text-metric--line-height: 2.25rem;
+  --text-metric--letter-spacing: -0.04em;
+  --text-metric--font-weight: 500;
 
   --font-sans:
-    "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    Helvetica, Arial, sans-serif;
+    "Geist", "Geist Fallback", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans SC", "Noto Sans CJK SC", sans-serif;
   --font-mono:
     "Geist Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas,
-    "Liberation Mono", "Courier New", monospace;
+    "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans SC",
+    monospace;
 }
 
 @layer base {
@@ -213,60 +346,28 @@
     overflow: hidden;
   }
 
-  /* Crosshair "radar target" motif in the top-right, mirroring the Xalgorix SaaS
-     backdrop: centre dot, crosshair, conic tick marks and concentric rings, all
-     faded out by a radial mask. Decorative only — pointer-events are disabled
-     and #root sits above it. */
-  body::before {
-    content: "";
-    position: fixed;
-    top: clamp(72px, 12vh, 140px);
-    right: clamp(-120px, -4vw, -36px);
-    width: clamp(280px, 32vw, 440px);
-    aspect-ratio: 1;
-    z-index: 0;
-    pointer-events: none;
-    background:
-      linear-gradient(
-        to right,
-        transparent 49.7%,
-        color-mix(in oklch, var(--color-brand) 10%, transparent) 49.8% 50.2%,
-        transparent 50.3%
-      ),
-      linear-gradient(
-        to bottom,
-        transparent 49.7%,
-        color-mix(in oklch, var(--color-brand) 10%, transparent) 49.8% 50.2%,
-        transparent 50.3%
-      ),
-      repeating-conic-gradient(
-        from 22.5deg at center,
-        color-mix(in oklch, var(--color-brand) 4%, transparent) 0 0.2deg,
-        transparent 0.2deg 45deg
-      ),
-      radial-gradient(
-        circle at center,
-        color-mix(in oklch, var(--color-brand) 10%, transparent) 0 1.5%,
-        transparent 1.8% 18%,
-        color-mix(in oklch, var(--color-brand) 12%, transparent) 18.2% 18.55%,
-        transparent 18.8% 32%,
-        color-mix(in oklch, var(--color-brand) 8%, transparent) 32.2% 32.55%,
-        transparent 32.8% 46%,
-        color-mix(in oklch, var(--color-brand) 5%, transparent) 46.2% 46.45%,
-        transparent 46.7%
-      );
-    mask-image: radial-gradient(circle, black 0 62%, transparent 78%);
-  }
-
   #root {
     position: relative;
-    z-index: 1;
+    isolation: isolate;
   }
 
   *,
   *::before,
   *::after {
     border-color: var(--color-border);
+  }
+
+  /* Keyboard focus looks the same on everything that takes it. Text fields
+     draw their own ring on the border instead. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  summary,
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
   }
 
   ::selection {
@@ -281,9 +382,8 @@
     display: none;
   }
 
-  /* Standard scrollbar styling (Firefox, Chromium, Safari 18.2+/26.2+).
-     `scrollbar-color` inherits from :root; `scrollbar-width` does not inherit,
-     so apply it to common scroll containers as well. */
+  /* `scrollbar-color` inherits from :root; `scrollbar-width` does not, so it
+     is set on the common scroll containers as well. */
   :root {
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     scrollbar-width: thin;
@@ -296,7 +396,7 @@
     scrollbar-width: thin;
   }
 
-  /* Legacy fallback for WebKit/Blink browsers without scrollbar-color */
+  /* WebKit and Blink versions without scrollbar-color. */
   @supports not (scrollbar-color: auto) {
     :root,
     main,
@@ -324,67 +424,84 @@
   }
 }
 
-/* Utility: subtle border + slight hover lift on cards */
-@utility card-hover {
+/* Text fields, text areas and select buttons. */
+@utility field {
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background-color: var(--card);
+  color: var(--foreground);
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-.card-hover:hover {
-  background-color: var(--card-hover);
-  border-color: var(--card-hover-border);
+    border-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+  &:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+  &:is(:focus-visible, [data-state="open"]) {
+    outline: none;
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+  }
+  &[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  &::placeholder {
+    color: var(--muted-foreground);
+    opacity: 0.8;
+  }
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
-/* Animated connection dot */
-@keyframes pulse-dot {
-  0%,
-  100% {
-    opacity: 1;
+/* Gives a small control a 44px touch area without changing how it looks. It
+   needs a position; :where() lets `absolute` on the same element win. */
+@utility tap-target {
+  :where(&) {
+    position: relative;
   }
-  50% {
-    opacity: 0.35;
+  @media (pointer: coarse) {
+    &::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      translate: -50% -50%;
+    }
   }
-}
-.pulse-dot {
-  animation: pulse-dot 1.6s ease-in-out infinite;
 }
 
-/* Mobile navigation drawer slide-in. Written out here because the project does
-   not carry the tailwindcss-animate plugin, so `animate-in` / `slide-in-from-*`
-   utilities do not resolve. */
-@keyframes drawer-in {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-.drawer-in {
-  animation: drawer-in 0.2s ease-out;
-}
-
-/* Mono code block style */
 .mono {
   font-family: var(--font-mono);
 }
 
-/* Respect the OS "reduce motion" setting: WCAG 2.2.2 asks for a way to stop
-   looping animation, and the connection dot pulses indefinitely. Motion is
-   decorative throughout the dashboard, so it is safe to drop entirely rather
-   than substitute a reduced variant. */
+/* "Reduce motion" ends every animation and transition at once: they show the
+   finished state from the start. WCAG 2.2.2 also asks for looping motion to be
+   stoppable, so the loops go away entirely. Scripts that animate check
+   prefersReducedMotion() in lib/motion.ts. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
+  *::after,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 
-  .pulse-dot {
-    animation: none;
-    opacity: 1;
+  ::details-content {
+    transition: none !important;
+  }
+
+  .motion-breathe::after,
+  .motion-working {
+    animation: none !important;
   }
 }

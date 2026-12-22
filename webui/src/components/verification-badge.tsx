@@ -1,5 +1,6 @@
 import { ShieldCheck, ShieldAlert } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import { useI18n } from "@/i18n";
 
 export const TAG_VERIFIED = "verified";
 export const TAG_MANUAL_REVIEW = "needs-manual-verification";
@@ -17,6 +18,7 @@ export function VerificationBadge({
   tags?: string[];
   className?: string;
 }) {
+  const { t } = useI18n();
   // When tags are present they are authoritative (the backend sets exactly one
   // verification tag). Only fall back to the boolean `verified` for legacy
   // records that predate tags — otherwise a first-party-proof finding
@@ -31,32 +33,18 @@ export function VerificationBadge({
 
   if (isVerified) {
     return (
-      <span
-        className={cn(
-          "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide",
-          "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
-          className,
-        )}
-        title="Independently reproduced by the Verifier"
-      >
-        <ShieldCheck className="h-3 w-3" aria-hidden />
-        Verified
-      </span>
+      <Badge variant="success" className={className} title={t("verification.verifiedHint")}>
+        <ShieldCheck aria-hidden="true" />
+        {t("verification.verified")}
+      </Badge>
     );
   }
   if (needsReview) {
     return (
-      <span
-        className={cn(
-          "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide",
-          "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
-          className,
-        )}
-        title="Preserved but not independently confirmed — verify manually before relying on it"
-      >
-        <ShieldAlert className="h-3 w-3" aria-hidden />
-        Manual verification needed
-      </span>
+      <Badge variant="warning" className={className} title={t("verification.manualHint")}>
+        <ShieldAlert aria-hidden="true" />
+        {t("verification.manual")}
+      </Badge>
     );
   }
   return null;

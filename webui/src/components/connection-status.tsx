@@ -1,45 +1,40 @@
 import { useWSStore } from "@/store/ws";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/i18n";
+import { Tooltip } from "@/components/ui/tooltip";
 
-const STATUS_LABEL: Record<string, string> = {
-  idle: "Idle",
-  connecting: "Connecting",
-  connected: "Connected",
-  disconnected: "Disconnected",
-  reconnecting: "Reconnecting",
+const DOT: Record<string, string> = {
+  idle: "bg-muted-foreground",
+  connecting: "bg-severity-medium",
+  connected: "bg-status-ok",
+  disconnected: "bg-severity-critical",
+  reconnecting: "bg-severity-medium",
 };
 
-const STATUS_COLOR: Record<string, string> = {
-  idle: "bg-neutral-500",
-  connecting: "bg-amber-500",
-  connected: "bg-emerald-500",
-  disconnected: "bg-red-500",
-  reconnecting: "bg-amber-500",
-};
-
+/** The live connection. The word is hidden when all is well and space is short. */
 export function ConnectionStatus({ compact }: { compact?: boolean }) {
+  const { t } = useI18n();
   const status = useWSStore((s) => s.status);
+  const label = DOT[status] ? t(`connection.${status}`) : status;
   return (
-    <div
-      className={cn(
-        "inline-flex items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs",
-        compact && "py-0.5",
-      )}
-      title={`WebSocket: ${STATUS_LABEL[status] || status}`}
-    >
-      <span
-        className={cn(
-          "h-1.5 w-1.5 rounded-full",
-          STATUS_COLOR[status] || "bg-neutral-500",
-          status === "connecting" || status === "reconnecting" ? "pulse-dot" : "",
-        )}
-      />
-      <span className="text-muted-foreground">{STATUS_LABEL[status] || status}</span>
-    </div>
+    <Tooltip label={t("connection.tooltip", { status: label })}>
+      <span className="inline-flex items-center gap-2 whitespace-nowrap text-[13px] text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 rounded-full transition-colors duration-300",
+            DOT[status] || "bg-muted-foreground",
+            (status === "connecting" || status === "reconnecting") && "motion-breathe",
+          )}
+        />
+        <span className={cn(compact && "sr-only")}>{label}</span>
+      </span>
+    </Tooltip>
   );
 }
 
 export function ConnectionBanner() {
+  const { t } = useI18n();
   const status = useWSStore((s) => s.status);
   const err = useWSStore((s) => s.lastError);
   const down = !(status === "connected" || status === "idle" || status === "connecting");
@@ -50,12 +45,14 @@ export function ConnectionBanner() {
           flips between "reconnecting" and "disconnected" on every retry, and
           announcing each flip would be noise. */}
       <div role="status" className="sr-only">
-        {down ? "Live updates are paused: the WebSocket is disconnected." : ""}
+        {down ? t("connection.paused") : ""}
       </div>
       {down && (
-        <div className="border-b border-amber-500/30 bg-amber-500/10 px-6 py-2 text-xs text-amber-700 dark:text-amber-200">
-          WebSocket {status === "reconnecting" ? "reconnecting" : "disconnected"}
-          {err ? ` — ${err}` : ". Live updates are paused."}
+        <div className="motion-appear border-b border-border bg-tint-medium px-4 py-2 text-[13px] text-ink-medium sm:px-6">
+          {status === "reconnecting"
+            ? t("connection.bannerReconnecting")
+            : t("connection.bannerDisconnected")}
+          {err ? ` (${err})` : ""}
         </div>
       )}
     </>

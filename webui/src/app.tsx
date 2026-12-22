@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth, type AuthState } from "@/store/auth";
 import { AppShell } from "@/layout/app-shell";
+import { getLanguage, translate } from "@/i18n";
 import { BackendUnreachable } from "@/pages/backend-unreachable";
 
 export function AuthBootstrap({ children }: { children: ReactNode }) {
@@ -12,10 +13,9 @@ export function AuthBootstrap({ children }: { children: ReactNode }) {
   }, [refresh]);
   if (status === "loading") {
     return (
-      <div className="grid min-h-screen place-items-center bg-background">
-        <div className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
-          Loading…
-        </div>
+      <div role="status" className="grid h-dvh place-items-center bg-background">
+        <img src="/logo.png" alt="" className="size-8 animate-pulse rounded-lg" />
+        <span className="sr-only">{translate(getLanguage(), "common.loading")}</span>
       </div>
     );
   }

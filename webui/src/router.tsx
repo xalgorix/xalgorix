@@ -1,9 +1,12 @@
-import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from "react"
+import { Component, lazy, Suspense, useRef, type ComponentType, type ErrorInfo, type ReactNode } from "react"
 import { createBrowserRouter, Navigate, useLocation, type RouteObject } from "react-router-dom"
 import { AuthBootstrap, RequireAuth, RedirectIfAuthed } from "@/app"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { ErrorState } from "@/components/states"
 import { useI18n } from "@/i18n"
+import { useEnterOn } from "@/lib/motion"
+import { registerRoutePreload } from "@/lib/route-preload"
 import OverviewPage from "@/pages/overview"
 import LoginPage from "@/pages/login"
 
@@ -66,7 +69,9 @@ async function serverReachable(): Promise<boolean> {
  */
 function lazyRoute<T extends ComponentType<unknown>>(
   importer: () => Promise<{ default: T }>,
+  path?: string,
 ) {
+  if (path) registerRoutePreload(path, importer)
   return lazy(async () => {
     try {
       const mod = await importer()
@@ -108,18 +113,18 @@ function lazyRoute<T extends ComponentType<unknown>>(
   })
 }
 
-const ScansPage = lazyRoute(() => import("@/pages/scans"))
+const ScansPage = lazyRoute(() => import("@/pages/scans"), "/scans")
 const ScanDetailPage = lazyRoute(() => import("@/pages/scan-detail"))
-const NewScanPage = lazyRoute(() => import("@/pages/new-scan"))
-const FindingsPage = lazyRoute(() => import("@/pages/findings"))
-const ReportsPage = lazyRoute(() => import("@/pages/reports"))
-const IntegrationsPage = lazyRoute(() => import("@/pages/integrations"))
-const LivePage = lazyRoute(() => import("@/pages/live"))
-const InstancesPage = lazyRoute(() => import("@/pages/instances"))
-const EmailTriagePage = lazyRoute(() => import("@/pages/email-triage"))
-const SettingsPage = lazyRoute(() => import("@/pages/settings"))
+const NewScanPage = lazyRoute(() => import("@/pages/new-scan"), "/scans/new")
+const FindingsPage = lazyRoute(() => import("@/pages/findings"), "/findings")
+const ReportsPage = lazyRoute(() => import("@/pages/reports"), "/reports")
+const IntegrationsPage = lazyRoute(() => import("@/pages/integrations"), "/integrations")
+const LivePage = lazyRoute(() => import("@/pages/live"), "/live")
+const InstancesPage = lazyRoute(() => import("@/pages/instances"), "/instances")
+const EmailTriagePage = lazyRoute(() => import("@/pages/email-triage"), "/email")
+const SettingsPage = lazyRoute(() => import("@/pages/settings"), "/settings")
 const NotFoundPage = lazyRoute(() => import("@/pages/not-found"))
-const SchedulesPage = lazyRoute(() => import("@/pages/schedules"))
+const SchedulesPage = lazyRoute(() => import("@/pages/schedules"), "/schedules")
 
 type RouteErrorBoundaryProps = { children: ReactNode; resetKey: string }
 type RouteErrorBoundaryState = { error: Error | null; resetKey: string }
@@ -183,20 +188,30 @@ function RouteLoadError({ error }: { error: Error }) {
 function PageFallback() {
   const { t } = useI18n()
   return (
-    <div
-      role="status"
-      className="py-12 text-center font-mono text-xs uppercase tracking-wider text-muted-foreground"
-    >
-      {t("common.loading")}
+    <div role="status">
+      <span className="sr-only">{t("common.loading")}</span>
+      <Skeleton className="h-7 w-40" />
+      <Skeleton className="mt-3 h-4 w-72 max-w-full" />
+      <Skeleton className="mt-8 h-64 rounded-xl" />
     </div>
   )
+}
+
+/** Settles a page into place when it opens. The shell around it stays still. */
+function PageEnter({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
+  const ref = useRef<HTMLDivElement>(null)
+  useEnterOn(ref, pathname)
+  return <div ref={ref}>{children}</div>
 }
 
 function LazyPage({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   return (
     <RouteErrorBoundary resetKey={pathname}>
-      <Suspense fallback={<PageFallback />}>{children}</Suspense>
+      <Suspense fallback={<PageFallback />}>
+        <PageEnter>{children}</PageEnter>
+      </Suspense>
     </RouteErrorBoundary>
   )
 }
@@ -224,7 +239,7 @@ const routes: RouteObject[] = [
       </Root>
     ),
     children: [
-      { index: true, element: <OverviewPage /> },
+      { index: true, element: <PageEnter><OverviewPage /></PageEnter> },
       { path: "scans", element: <LazyPage><ScansPage /></LazyPage> },
       { path: "scans/new", element: <LazyPage><NewScanPage /></LazyPage> },
       { path: "scans/:scanId", element: <LazyPage><ScanDetailPage /></LazyPage> },

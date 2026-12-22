@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/i18n";
 
 export const PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const;
 export const DEFAULT_PAGE_SIZE = 50;
@@ -75,6 +76,7 @@ export function Pagination({
   className,
 }: PaginationProps) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { t } = useI18n();
 
   // Hydrate from URL once on mount + whenever the URL changes externally.
   useEffect(() => {
@@ -115,7 +117,6 @@ export function Pagination({
   if (totalItems === 0) return null;
 
   const items = buildPageItems(safePage, totalPages);
-  const showPageStrip = totalPages > 1;
 
   function go(p: number) {
     const clamped = Math.min(Math.max(1, p), totalPages);
@@ -132,83 +133,83 @@ export function Pagination({
     }
   }
 
+  const first = (safePage - 1) * pageSize + 1;
+  const last = Math.min(totalItems, safePage * pageSize);
+
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 border-t border-border px-3 py-2 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-border px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5",
         className,
       )}
     >
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span>Rows per page</span>
+      <div className="flex items-center gap-3">
+        <span className="tabular-nums">
+          {t("pagination.range", {
+            first: first.toLocaleString(),
+            last: last.toLocaleString(),
+            total: totalItems.toLocaleString(),
+          })}
+        </span>
         <Select value={String(pageSize)} onValueChange={changeSize}>
-          <SelectTrigger className="h-8 w-20 text-xs" aria-label="Rows per page">
+          <SelectTrigger
+            className="h-8 w-auto gap-1.5 px-2.5 text-[13px]"
+            aria-label={t("pagination.rows")}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {PAGE_SIZE_OPTIONS.map((size) => (
               <SelectItem key={size} value={String(size)}>
-                {size}
+                {t("pagination.perPage", { n: size })}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <span className="ml-2 mono">
-          Page {safePage} of {totalPages} · {totalItems} items
-        </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1">
-        {showPageStrip ? (
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={safePage <= 1}
-              onClick={() => go(safePage - 1)}
-              aria-label="Previous page"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              Prev
-            </Button>
-            {items.map((item, i) =>
-              item === "ellipsis" ? (
-                <span
-                  key={`ellipsis-${i}`}
-                  className="px-2 text-xs text-muted-foreground"
-                  aria-hidden="true"
-                >
-                  …
-                </span>
-              ) : (
-                <Button
-                  key={item}
-                  type="button"
-                  size="sm"
-                  variant={item === safePage ? "default" : "outline"}
-                  onClick={() => go(item)}
-                  aria-current={item === safePage ? "page" : undefined}
-                  aria-label={`Page ${item}`}
-                >
-                  {item}
-                </Button>
-              ),
-            )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={safePage >= totalPages}
-              onClick={() => go(safePage + 1)}
-              aria-label="Next page"
-            >
-              Next
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Button>
-          </>
-        ) : null}
-      </div>
+      {totalPages > 1 && (
+        <nav aria-label={t("pagination.label")} className="flex items-center gap-0.5">
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            disabled={safePage <= 1}
+            onClick={() => go(safePage - 1)}
+            aria-label={t("pagination.previous")}
+          >
+            <ChevronLeft />
+          </Button>
+          {items.map((item, i) =>
+            item === "ellipsis" ? (
+              <span key={`ellipsis-${i}`} className="px-1.5" aria-hidden="true">
+                …
+              </span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                onClick={() => go(item)}
+                aria-current={item === safePage ? "page" : undefined}
+                aria-label={t("pagination.page", { n: item })}
+                className="inline-flex h-8 min-w-8 items-center justify-center rounded-md px-2 tabular-nums transition-colors duration-150 hover:bg-surface-selected hover:text-foreground aria-[current=page]:bg-surface-selected aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+              >
+                {item}
+              </button>
+            ),
+          )}
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            disabled={safePage >= totalPages}
+            onClick={() => go(safePage + 1)}
+            aria-label={t("pagination.next")}
+          >
+            <ChevronRight />
+          </Button>
+        </nav>
+      )}
     </div>
   );
 }

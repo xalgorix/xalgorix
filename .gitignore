@@ -10,6 +10,8 @@ build/
 
 # Scan output / data
 *.txt
+!webui/public/geist-font-license.txt
+!internal/web/static/geist-font-license.txt
 *.json
 !go.sum
 !package.json
