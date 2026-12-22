@@ -145,7 +145,16 @@ export type StatItem = {
   live?: boolean;
   /** Not known yet: a placeholder, as a 0 would be a statement. */
   loading?: boolean;
+  /** How full it is, from 0 to 100, as a bar under the number. */
+  meter?: number;
 };
+
+const METER_TONE = {
+  critical: "bg-severity-critical",
+  high: "bg-severity-high",
+  medium: "bg-severity-medium",
+  run: "bg-status-run",
+} as const;
 
 const STAT_TONE = {
   critical: "text-ink-critical",
@@ -189,6 +198,17 @@ export function StatGrid({ items, className }: { items: StatItem[]; className?: 
                 <AnimatedNumber value={item.value} />
               )}
             </dd>
+            {item.meter !== undefined && (
+              <dd aria-hidden="true" className="my-2 h-1 overflow-hidden rounded-full bg-surface-selected">
+                <span
+                  className={cn(
+                    "motion-meter block h-full rounded-full",
+                    item.tone ? METER_TONE[item.tone] : "bg-foreground",
+                  )}
+                  style={{ transform: `scaleX(${Math.min(100, Math.max(0, item.meter)) / 100})` }}
+                />
+              </dd>
+            )}
             {item.hint != null && (
               <dd className="mt-0.5 text-pretty text-[13px] text-muted-foreground">
                 {item.loading ? "\u00a0" : item.hint}

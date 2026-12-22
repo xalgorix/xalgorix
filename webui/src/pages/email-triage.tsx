@@ -1,20 +1,14 @@
 import { useMemo } from "react";
-import { useI18n } from "@/i18n";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Inbox, Mail, Radio, ShieldAlert } from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Mail } from "lucide-react";
+import { PageHeader, Panel } from "@/components/page";
 import { EmptyState } from "@/components/states";
+import { Button } from "@/components/ui/button";
 import { useAgentMail } from "@/api/queries";
 import { useWSStore, type FeedEvent } from "@/store/ws";
-import { timeAgo } from "@/lib/utils";
+import { useI18n } from "@/i18n";
+import { useArrivals } from "@/lib/motion";
+import { cn, timeAgo } from "@/lib/utils";
 
 const AGENTMAIL_EVENT_TYPES = new Set([
   "agentmail",
@@ -62,132 +56,101 @@ export default function EmailTriagePage() {
   );
 
   const configured = !!mail?.pod && !!mail?.hasApiKey;
+  const shown = emailEvents.slice(0, 60);
+  const arrived = useArrivals(
+    shown.map((e) => e._key),
+    true,
+  );
+
+  const facts = [
+    { label: t("email.status"), value: configured ? t("email.listening") : t("email.setupRequired"), dot: true },
+    { label: t("email.pod"), value: mail?.pod || t("email.notConfigured"), muted: !mail?.pod, mono: !!mail?.pod },
+    { label: t("email.apiKey"), value: mail?.hasApiKey ? t("email.set") : t("email.missing"), muted: !mail?.hasApiKey },
+  ];
 
   return (
     <div className="space-y-6">
-      <header className="space-y-1">
-        <h1 className="font-sans text-2xl font-semibold tracking-tight">
-          {t("email.title")}
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          {t("email.subtitle")}
-        </p>
-      </header>
-
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Inbox className="h-4 w-4" /> {t("email.pod")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-sm text-foreground">
-              {mail?.pod || (
-                <span className="text-muted-foreground">{t("email.notConfigured")}</span>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <ShieldAlert className="h-4 w-4" /> {t("email.apiKey")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {mail?.hasApiKey ? (
-              <Badge variant="success">
-                <CheckCircle2 className="mr-1 h-3 w-3" /> {t("email.set")}
-              </Badge>
-            ) : (
-              <Badge variant="muted">{t("email.missing")}</Badge>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Radio className="h-4 w-4" /> {t("email.status")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {configured ? (
-              <Badge variant="success">{t("email.listening")}</Badge>
-            ) : (
-              <Badge variant="warning">{t("email.setupRequired")}</Badge>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Mail className="h-4 w-4" /> Live events
-            </CardTitle>
-            <CardDescription>
-              AgentMail-only events from the global agent stream. Triage
-              decisions appear here as they happen.
-            </CardDescription>
-          </div>
+      <PageHeader
+        title={t("email.title")}
+        description={t("email.subtitle")}
+        actions={
           <Button asChild size="sm" variant="outline">
-            <Link to="/settings">Configure</Link>
+            <Link to="/settings?tab=email">{t("email.configure")}</Link>
           </Button>
-        </CardHeader>
-        <CardContent className="p-0">
-          {emailEvents.length === 0 ? (
-            <div className="p-6">
-              <EmptyState
-                title="No email events yet"
-                description={
-                  configured
-                    ? "Inbound messages routed through AgentMail will appear here."
-                    : "Add a pod and API key in Settings to begin ingestion."
-                }
-                icon={<Mail className="h-6 w-6" />}
-                action={
-                  !configured ? (
-                    <Button asChild size="sm">
-                      <Link to="/settings">Set up AgentMail</Link>
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          ) : (
-            <ul className="divide-y divide-border">
-              {emailEvents.slice(0, 60).map((evt: FeedEvent) => {
-                const text = evt.content || evt.output || evt.tool_name || "";
-                return (
-                  <li
-                    key={evt._key}
-                    className="flex items-start gap-3 px-4 py-3 text-sm hover:bg-muted/30"
-                  >
-                    <span className="mt-1 inline-flex h-2 w-2 shrink-0 rounded-full bg-success" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {eventTitle(evt)}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground">
-                          {timeAgo(evt.timestamp)}
-                        </span>
-                      </div>
-                      {text && (
-                        <p className="mt-1 truncate font-mono text-xs text-foreground/90">
-                          {text}
-                        </p>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+        }
+      />
+
+      <dl className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-3">
+        {facts.map((fact) => (
+          <div
+            key={fact.label}
+            className="flex items-center justify-between gap-4 bg-card px-4 py-3 sm:block sm:px-5 sm:py-4"
+          >
+            <dt className="text-[13px] text-muted-foreground">{fact.label}</dt>
+            <dd
+              className={cn(
+                "flex min-w-0 items-center gap-2 text-sm sm:mt-1",
+                fact.muted && "text-muted-foreground",
+                fact.mono && "font-mono text-[13px]",
+              )}
+            >
+              {fact.dot && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    configured ? "motion-breathe bg-status-ok" : "bg-severity-medium",
+                  )}
+                />
+              )}
+              <span className="truncate">{fact.value}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      <Panel title={t("email.events")}>
+        {shown.length === 0 ? (
+          <EmptyState
+            flush
+            icon={<Mail />}
+            title={t("email.none")}
+            description={configured ? t("email.noneReady") : t("email.noneSetup")}
+            action={
+              !configured ? (
+                <Button asChild size="sm">
+                  <Link to="/settings?tab=email">{t("email.setUp")}</Link>
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <ul className="divide-y divide-border">
+            {shown.map((evt: FeedEvent) => {
+              const text = evt.content || evt.output || evt.tool_name || "";
+              return (
+                <li
+                  key={evt._key}
+                  className={cn(
+                    "flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5 text-[13px] sm:flex-nowrap sm:px-5",
+                    arrived(evt._key) && "motion-arrive",
+                  )}
+                >
+                  <span className="w-32 shrink-0 font-medium first-letter:uppercase">
+                    {eventTitle(evt)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground max-sm:order-last max-sm:basis-full">
+                    {text}
+                  </span>
+                  <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                    {timeAgo(evt.timestamp)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
     </div>
   );
 }

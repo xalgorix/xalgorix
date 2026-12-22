@@ -1,36 +1,22 @@
 import { Link } from "react-router-dom";
-import { useI18n } from "@/i18n";
-import {
-  CheckCircle2,
-  ExternalLink,
-  Mail,
-  MessageSquare,
-  Plug,
-  Send,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { ArrowUpRight, Cpu, Gauge, Mail, MessageSquare, Send, type LucideIcon } from "lucide-react";
+import { PageHeader } from "@/components/page";
 import { Button } from "@/components/ui/button";
-import {
-  useAgentMail,
-  useEnvironmentSettings,
-  useRateLimit,
-  useVersion,
-} from "@/api/queries";
+import { useAgentMail, useEnvironmentSettings, useRateLimit, useVersion } from "@/api/queries";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 type Integration = {
   key: string;
   name: string;
   description: string;
-  category: "AI" | "Email" | "Notifications" | "Engagement";
-  icon: typeof Plug;
-  configurePath?: string;
-  configureLabel?: string;
+  icon: LucideIcon;
+  configurePath: string;
   external?: string;
-  isConfigured: boolean;
+  /** Undefined while the answer is still on its way. */
+  isConfigured?: boolean;
+  /** Something that is on or off instead of connected. */
+  toggle?: boolean;
   detail?: string;
 };
 
@@ -42,188 +28,172 @@ export default function IntegrationsPage() {
   const environment = useEnvironmentSettings();
   const ai = version.data?.ai;
   const usesVercelGateway = ai?.gateway === "vercel";
-  const discordWebhook = environment.data?.variables.find(
-    (variable) => variable.key === "XALGORIX_DISCORD_WEBHOOK",
-  );
-  const telegramToken = environment.data?.variables.find(
-    (variable) => variable.key === "XALGORIX_TELEGRAM_BOT_TOKEN",
-  );
+  const hasVariable = (key: string) =>
+    environment.data &&
+    Boolean(environment.data.variables.find((variable) => variable.key === key)?.hasValue);
+  const discord = hasVariable("XALGORIX_DISCORD_WEBHOOK");
+  const telegram = hasVariable("XALGORIX_TELEGRAM_BOT_TOKEN");
 
-  const integrations: Integration[] = [
+  const groups: { category: string; items: Integration[] }[] = [
     {
-      key: "llm-provider",
-      name: usesVercelGateway ? "Vercel AI Gateway" : "LLM Provider",
-      description: usesVercelGateway
-        ? "Multi-provider LLM access for the security agent through Vercel AI Gateway."
-        : "Direct model provider used by the security agent for planning, testing, and reporting.",
       category: "AI",
-      icon: Sparkles,
-      configurePath: "/settings?tab=llm",
-      configureLabel: "Open settings",
-      external: usesVercelGateway ? "https://vercel.com/docs/ai-gateway" : undefined,
-      isConfigured: Boolean(ai?.configured),
-      detail: ai
-        ? `${ai.provider}${ai.model ? ` · ${ai.model}` : ""}`
-        : "Loading provider status...",
+      items: [
+        {
+          key: "llm-provider",
+          name: usesVercelGateway ? "Vercel AI Gateway" : t("integrations.llm.name"),
+          description: usesVercelGateway
+            ? t("integrations.gateway.text")
+            : t("integrations.llm.text"),
+          icon: Cpu,
+          configurePath: "/settings?tab=llm",
+          external: usesVercelGateway ? "https://vercel.com/docs/ai-gateway" : undefined,
+          isConfigured: version.data && Boolean(ai?.configured),
+          detail: ai ? [ai.provider, ai.model].filter(Boolean).join(" · ") : undefined,
+        },
+      ],
     },
     {
-      key: "agentmail",
-      name: "AgentMail",
-      description:
-        "Inbound email triage: forward security inboxes and let the agent classify, prioritize, and respond.",
+      category: "Notifications",
+      items: [
+        {
+          key: "discord",
+          name: t("integrations.discord.name"),
+          description: t("integrations.discord.text"),
+          icon: MessageSquare,
+          configurePath: "/settings?tab=notifications",
+          external: "https://discord.com/developers/docs/resources/webhook",
+          isConfigured: discord,
+          detail: discord ? t("integrations.discord.on") : t("integrations.discord.off"),
+        },
+        {
+          key: "telegram",
+          name: t("integrations.telegram.name"),
+          description: t("integrations.telegram.text"),
+          icon: Send,
+          configurePath: "/settings?tab=notifications",
+          external: "https://core.telegram.org/bots/api",
+          isConfigured: telegram,
+          detail: telegram ? t("integrations.telegram.on") : t("integrations.telegram.off"),
+        },
+      ],
+    },
+    {
       category: "Email",
-      icon: Mail,
-      configurePath: "/settings?tab=email",
-      configureLabel: "Configure",
-      external: "https://agentmail.to",
-      isConfigured: Boolean(mail.data?.hasApiKey && mail.data?.pod),
-      detail: mail.data?.pod ? `Pod: ${mail.data.pod}` : "Not connected",
+      items: [
+        {
+          key: "agentmail",
+          name: "AgentMail",
+          description: t("integrations.mail.text"),
+          icon: Mail,
+          configurePath: "/settings?tab=email",
+          external: "https://agentmail.to",
+          isConfigured: mail.data && Boolean(mail.data.hasApiKey && mail.data.pod),
+          detail: mail.data?.pod ? t("integrations.mail.pod", { pod: mail.data.pod }) : undefined,
+        },
+      ],
     },
     {
-      key: "discord",
-      name: "Discord webhook",
-      description:
-        "Stream critical findings and scan summaries to a Discord channel as they happen.",
-      category: "Notifications",
-      icon: MessageSquare,
-      configurePath: "/settings?tab=notifications",
-      configureLabel: "Configure",
-      external: "https://discord.com/developers/docs/resources/webhook",
-      isConfigured: Boolean(discordWebhook?.hasValue),
-      detail: discordWebhook?.hasValue
-        ? "Global webhook configured"
-        : "Global default, with per-scan overrides available.",
-    },
-    {
-      key: "telegram",
-      name: "Telegram bot",
-      description:
-        "Receive scan events, severity-gated findings, and the finished PDF report in a Telegram chat or channel.",
-      category: "Notifications",
-      icon: Send,
-      configurePath: "/settings?tab=notifications",
-      configureLabel: "Configure",
-      external: "https://core.telegram.org/bots/api",
-      isConfigured: Boolean(telegramToken?.hasValue),
-      detail: telegramToken?.hasValue
-        ? "Bot token configured"
-        : "Set a bot token and chat ID to enable Telegram alerts.",
-    },
-    {
-      key: "rate-limit",
-      name: "Outbound rate limiter",
-      description:
-        "Throttle the agent so it stays within target SLAs and bug bounty engagement rules.",
       category: "Engagement",
-      icon: ShieldCheck,
-      configurePath: "/settings?tab=engagement",
-      configureLabel: "Adjust",
-      isConfigured: Boolean(rate.data?.requests),
-      detail: rate.data
-        ? `${rate.data.requests} req / ${rate.data.window}s window`
-        : "Loading…",
+      items: [
+        {
+          key: "rate-limit",
+          name: t("integrations.rate.name"),
+          description: t("integrations.rate.text"),
+          icon: Gauge,
+          configurePath: "/settings?tab=engagement",
+          isConfigured: rate.data && Boolean(rate.data.requests),
+          toggle: true,
+          detail: rate.data
+            ? t("integrations.rate.value", {
+                requests: rate.data.requests,
+                window: rate.data.window,
+              })
+            : undefined,
+        },
+      ],
     },
   ];
 
-  const byCategory = groupBy(integrations, (i) => i.category);
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("integrations.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Services the agent can talk to. Configure once, reuse across every
-          scan.
-        </p>
-      </div>
-
-      {(["AI", "Email", "Notifications", "Engagement"] as const).map((cat) => {
-        const items = byCategory[cat] ?? [];
-        if (!items.length) return null;
-        return (
-          <section key={cat} className="space-y-3">
-            <h2 className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              {t(`integrations.category.${cat}`)}
-            </h2>
-            <div className="grid gap-3 md:grid-cols-2">
-              {items.map((it) => (
-                <IntegrationCard key={it.key} integration={it} />
-              ))}
-            </div>
-          </section>
-        );
-      })}
+    <div className="space-y-8">
+      <PageHeader title={t("integrations.title")} description={t("integrations.subtitle")} />
+      {groups.map(({ category, items }) => (
+        <section key={category}>
+          <h2 className="mb-3 text-sm font-medium">{t(`integrations.category.${category}`)}</h2>
+          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {items.map((item) => (
+              <IntegrationRow key={item.key} integration={item} />
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   );
 }
 
-function IntegrationCard({ integration }: { integration: Integration }) {
+function IntegrationRow({ integration }: { integration: Integration }) {
   const { t } = useI18n();
-  const Icon = integration.icon;
+  const { icon: Icon, name, isConfigured: on, toggle } = integration;
+  const state =
+    on === undefined
+      ? t("integrations.loading")
+      : on
+        ? t(toggle ? "integrations.on" : "integrations.connected")
+        : t(toggle ? "integrations.off" : "integrations.notConnected");
   return (
-    <Card className="overflow-hidden">
-      <CardContent className="space-y-3 p-4">
-        <div className="flex items-start gap-3">
-          <div
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:flex-nowrap sm:px-5">
+      <span
+        aria-hidden="true"
+        className="grid size-9 shrink-0 place-items-center self-start rounded-lg border border-border text-muted-foreground"
+      >
+        <Icon className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1 basis-52">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          <h3 className="text-sm font-medium">{name}</h3>
+          <span
             className={cn(
-              "flex h-10 w-10 shrink-0 items-center justify-center rounded-md border",
-              integration.isConfigured
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "border-border bg-muted text-muted-foreground",
+              "inline-flex items-center gap-1.5 text-[13px] transition-colors duration-300",
+              on ? "text-ink-ok" : "text-muted-foreground",
             )}
           >
-            <Icon className="h-5 w-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">
-                {integration.name}
-              </h3>
-              {integration.isConfigured ? (
-                <Badge className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[10px]">
-                  <CheckCircle2 className="h-3 w-3" /> {t("integrations.connected")}
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                  {t("integrations.notConnected")}
-                </Badge>
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 rounded-full transition-colors duration-300",
+                on ? "bg-status-ok" : "bg-border-strong",
               )}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground text-pretty">
-              {integration.description}
-            </p>
-            {integration.detail && (
-              <p className="mt-2 mono text-[11px] text-muted-foreground">
-                {integration.detail}
-              </p>
-            )}
-          </div>
+            />
+            {state}
+          </span>
         </div>
-        <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-          {integration.external && (
-            <Button asChild size="sm" variant="ghost">
-              <a href={integration.external} target="_blank" rel="noreferrer">
-                Docs <ExternalLink className="h-3 w-3" />
-              </a>
-            </Button>
-          )}
-          {integration.configurePath && (
-            <Button asChild size="sm" variant="outline">
-              <Link to={integration.configurePath}>
-                {integration.configureLabel || "Configure"}
-              </Link>
-            </Button>
-          )}
-        </div>
-      </CardContent>
-    </Card>
+        <p className="mt-0.5 text-pretty text-[13px] text-muted-foreground">
+          {integration.description}
+        </p>
+        {integration.detail && (
+          <p className="mt-1 text-[13px] [overflow-wrap:anywhere]">{integration.detail}</p>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1 max-sm:w-full max-sm:pl-13">
+        {integration.external && (
+          <Button asChild size="sm" variant="ghost" className="max-sm:order-last">
+            <a
+              href={integration.external}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t("integrations.docsOf", { name })}
+            >
+              {t("integrations.docs")}
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          </Button>
+        )}
+        <Button asChild size="sm" variant="outline">
+          <Link to={integration.configurePath} aria-label={t("integrations.configureOf", { name })}>
+            {t("integrations.configure")}
+          </Link>
+        </Button>
+      </div>
+    </li>
   );
-}
-
-function groupBy<T, K extends string>(arr: T[], key: (t: T) => K) {
-  return arr.reduce<Record<string, T[]>>((acc, item) => {
-    const k = key(item);
-    (acc[k] ||= []).push(item);
-    return acc;
-  }, {});
 }
