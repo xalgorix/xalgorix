@@ -53,7 +53,7 @@
 
 | Overview dashboard                                      | Scan detail                                      | Findings                                      |
 | ------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------- |
-| ![Xalgorix self-hosted AI pentesting dashboard: active scans, recent findings and system health](assets/screenshot-1.png) | ![Xalgorix scan detail: 22-phase methodology progress, risk overview and findings](assets/screenshot-2.png) | ![Xalgorix findings: SQL injection, SSRF and RCE ranked by severity with CVSS scores](assets/screenshot-3.png) |
+| ![Xalgorix self-hosted AI pentesting dashboard: running scans with their phase, findings by severity and what needs attention](assets/screenshot-1.png?v=2) | ![Xalgorix scan detail: a running scan in phase 6 of the 22-phase methodology, with its findings by severity](assets/screenshot-2.png?v=2) | ![Xalgorix findings: verified SQL injection, SSRF and code execution ranked by severity with CVSS scores](assets/screenshot-3.png?v=2) |
 
 **☁️ Xalgorix Cloud dashboard** — the managed version at [www.xalgorix.com](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=screenshot_caption)
 
@@ -575,12 +575,12 @@ The dashboard's own listener is **always** protected, even with this enabled.
 
 1. Open the dashboard at `http://127.0.0.1:9137`.
 2. Go to Settings and confirm the LLM provider, API key, rate limits, and optional integrations.
-3. Create a scan from New Scan.
+3. Select **New scan**, in the top bar on every page.
 4. Choose a scan mode.
-5. Select methodology phases when you want a focused run.
+5. Open **Options** when you want a focused run on some methodology phases.
 6. Set severity filters when only certain severities should be reported live. The filter affects the real-time dashboard feed and notifications only; the PDF report and `/api/findings` always include every vulnerability the agent discovered.
 7. Add company name and upload a logo for branded reports.
-8. Monitor progress from Overview, Scan Detail, or Live Feed.
+8. Watch progress on Overview, on the scan's own page, or in Live feed.
 9. Open finding details, download reports, or manage historical scans from Scans and Reports.
 
 ## 🔀 Scan Modes
