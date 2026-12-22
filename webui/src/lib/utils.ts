@@ -27,6 +27,16 @@ export function formatDuration(startISO: string, endISO?: string): string {
   return `${h}h ${m % 60}m`;
 }
 
+/** Saved for later: the record exists, but nothing has run. The server still
+ * reports a start time and phase 1 for it, which would read as progress. */
+export function neverRan(scan: {
+  status?: string;
+  iterations?: number;
+  tool_calls?: number;
+}): boolean {
+  return scan.status === "saved" && !scan.iterations && !scan.tool_calls;
+}
+
 export function timeAgo(iso?: string): string {
   if (!iso) return "—";
   const t = new Date(iso).getTime();
@@ -142,6 +152,13 @@ function legacyCopyToClipboard(text: string): boolean {
       // The previous selection or focus target is gone; nothing to restore.
     }
   }
+}
+
+/** 9,412 · 48K · 13.2M: a count short enough for a row or a stat. */
+export function compactNumber(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+  return n.toLocaleString();
 }
 
 /** Shared Radix DropdownMenu content class (popover panel). */

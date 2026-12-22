@@ -3,7 +3,25 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export const Select = SelectPrimitive.Root;
+/**
+ * Inside a <form>, Radix mirrors the value into a hidden native select. That
+ * select reports "" when a new value arrives before its options do, for example
+ * once saved settings have loaded. No item may have an empty value, so an empty
+ * report is never a choice and must not overwrite the real one.
+ */
+export function Select({
+  onValueChange,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Root>) {
+  return (
+    <SelectPrimitive.Root
+      onValueChange={(value) => {
+        if (value !== "") onValueChange?.(value);
+      }}
+      {...props}
+    />
+  );
+}
 export const SelectValue = SelectPrimitive.Value;
 export const SelectGroup = SelectPrimitive.Group;
 

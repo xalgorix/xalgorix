@@ -239,7 +239,9 @@ const routes: RouteObject[] = [
       </Root>
     ),
     children: [
-      { index: true, element: <PageEnter><OverviewPage /></PageEnter> },
+      // Overview is not loaded on demand, but sharing the boundary lets it stay on
+      // screen until the first other page is ready, instead of a placeholder.
+      { index: true, element: <LazyPage><OverviewPage /></LazyPage> },
       { path: "scans", element: <LazyPage><ScansPage /></LazyPage> },
       { path: "scans/new", element: <LazyPage><NewScanPage /></LazyPage> },
       { path: "scans/:scanId", element: <LazyPage><ScanDetailPage /></LazyPage> },

@@ -38,8 +38,20 @@ function answer(value: boolean) {
   resolve?.(value);
 }
 
+let opener: HTMLElement | null = null;
+
+/** Where the focus goes back to. A menu that asked is gone by then, so its own
+ * button stands in for it. */
+function findOpener(): HTMLElement | null {
+  const active = document.activeElement;
+  const menu = active?.closest<HTMLElement>("[role=menu]");
+  const button = menu?.getAttribute("aria-labelledby");
+  return button ? document.getElementById(button) : (active as HTMLElement | null);
+}
+
 /** Ask before something that can't be undone. Resolves to the answer. */
 export function confirmAction(options: ConfirmOptions): Promise<boolean> {
+  opener = findOpener();
   useConfirmStore.getState().resolve?.(false);
   return new Promise((resolve) => {
     useConfirmStore.setState({ open: true, options, resolve });
@@ -63,6 +75,10 @@ export function ConfirmHost() {
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelRef.current?.focus();
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (opener?.isConnected) opener.focus();
         }}
         onPointerDownOutside={(e) => e.preventDefault()}
       >

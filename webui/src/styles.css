@@ -133,6 +133,15 @@
   --tint-neutral: #f2f2f2;
   --ink-neutral: #4d4d4d;
 
+  /* Lines and bars that tell things apart, always given out in this order.
+     Checked for colour blindness against the panel colour. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+
   --backdrop: rgb(0 0 0 / 0.4);
   --float-shadow:
     0 1px 1px rgb(0 0 0 / 0.02), 0 4px 8px -4px rgb(0 0 0 / 0.04),
@@ -207,6 +216,13 @@
   --ink-run: #52a8ff;
   --tint-neutral: #1f1f1f;
   --ink-neutral: #a1a1a1;
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
 
   --backdrop: rgb(0 0 0 / 0.7);
   --float-shadow:

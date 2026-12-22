@@ -23,8 +23,11 @@ export function PageHeader({
   back,
   meta,
   mono = false,
+  titleAction,
 }: {
   title: string;
+  /** A small button right after the title, such as copy. */
+  titleAction?: ReactNode;
   description?: ReactNode;
   /** Buttons on the right; below the text on phones. */
   actions?: ReactNode;
@@ -53,8 +56,9 @@ export function PageHeader({
   }, [title, setScrolled]);
 
   return (
-    <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0">
+    // The buttons move below the text when both do not fit, at any width.
+    <header className="flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-0 flex-1 basis-88">
         {back && (
           <nav aria-label="Breadcrumb" className="mb-2 flex items-center gap-1 text-[13px]">
             <Link
@@ -66,15 +70,18 @@ export function PageHeader({
             <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
           </nav>
         )}
-        <h1
-          ref={ref}
-          className={cn(
-            "text-title [overflow-wrap:anywhere]",
-            mono && "font-mono text-xl tracking-[-0.02em]",
-          )}
-        >
-          {title}
-        </h1>
+        <div className="flex items-start gap-1.5">
+          <h1
+            ref={ref}
+            className={cn(
+              "min-w-0 text-title [overflow-wrap:anywhere]",
+              mono && "font-mono text-xl tracking-[-0.02em]",
+            )}
+          >
+            {title}
+          </h1>
+          {titleAction}
+        </div>
         {description && (
           <p className="mt-1 max-w-2xl text-pretty text-sm text-muted-foreground">
             {description}
@@ -136,6 +143,8 @@ export type StatItem = {
   tone?: "critical" | "high" | "medium" | "run";
   /** Work in progress. */
   live?: boolean;
+  /** Not known yet: a placeholder, as a 0 would be a statement. */
+  loading?: boolean;
 };
 
 const STAT_TONE = {
@@ -147,6 +156,7 @@ const STAT_TONE = {
 
 /** One panel divided by hairlines, instead of a row of separate boxes. */
 export function StatGrid({ items, className }: { items: StatItem[]; className?: string }) {
+  const { t } = useI18n();
   return (
     <dl
       className={cn(
@@ -159,7 +169,7 @@ export function StatGrid({ items, className }: { items: StatItem[]; className?: 
           <>
             <dt className="flex items-center gap-2 text-[13px] text-muted-foreground">
               {item.label}
-              {item.live && (
+              {item.live && !item.loading && (
                 <span
                   aria-hidden="true"
                   className="motion-breathe size-1.5 rounded-full bg-status-run"
@@ -167,10 +177,22 @@ export function StatGrid({ items, className }: { items: StatItem[]; className?: 
               )}
             </dt>
             <dd className={cn("mt-1.5 text-metric", item.tone && STAT_TONE[item.tone])}>
-              <AnimatedNumber value={item.value} />
+              {item.loading ? (
+                <>
+                  <span className="sr-only">{t("common.loading")}</span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-[0.75em] w-10 animate-pulse rounded bg-muted"
+                  />
+                </>
+              ) : (
+                <AnimatedNumber value={item.value} />
+              )}
             </dd>
             {item.hint != null && (
-              <dd className="mt-0.5 truncate text-[13px] text-muted-foreground">{item.hint}</dd>
+              <dd className="mt-0.5 text-pretty text-[13px] text-muted-foreground">
+                {item.loading ? "\u00a0" : item.hint}
+              </dd>
             )}
           </>
         );

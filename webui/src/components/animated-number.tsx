@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -32,16 +32,26 @@ export function AnimatedNumber({
           // Counted from the right, so 99 → 100 keeps units under units.
           const place = all.length - i;
           return (
-            <span
-              key={`${place}:${char}`}
-              className={cn("inline-block whitespace-pre", before !== null && "motion-digit")}
-              style={falling ? ({ "--digit-y": "-45%" } as React.CSSProperties) : undefined}
-            >
-              {char}
-            </span>
+            <Digit key={`${place}:${char}`} char={char} roll={before !== null} falling={falling} />
           );
         })}
       </span>
+    </span>
+  );
+}
+
+/** Rolls only if it came in after the number was first drawn. This is settled
+ * once, as a later render must not start the motion on a digit that stayed. */
+function Digit({ char, roll, falling }: { char: string; roll: boolean; falling: boolean }) {
+  const [style] = useState<CSSProperties | null>(() =>
+    roll ? (falling ? ({ "--digit-y": "-45%" } as CSSProperties) : {}) : null,
+  );
+  return (
+    <span
+      className={cn("inline-block whitespace-pre", style && "motion-digit")}
+      style={style ?? undefined}
+    >
+      {char}
     </span>
   );
 }
