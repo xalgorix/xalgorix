@@ -48,19 +48,13 @@ const (
 // It builds a restricted, read-only registry and runs a bounded adversarial
 // loop that ends when the model calls submit_verdict (or budget is exhausted).
 func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.VerificationVerdict {
-	// The independent verifier runs on its own client so it can use a different
-	// model than the exploiter (XALGORIX_VERIFIER_MODEL) without sharing its
-	// blind spots. verifierClient equals a.client when no distinct model is set.
-	vc := a.verifierClient
-	if vc == nil {
-		vc = a.client
-	}
+	// The independent verifier re-tests each candidate finding on the main
+	// client (same model as the exploiter). Its independence comes from a
+	// restricted read-only registry and an adversarial re-test prompt, not a
+	// separate model.
+	vc := a.client
 	if vc == nil {
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "no LLM client available for verification"}
-	}
-	if vc != a.client {
-		// Honor scan cancellation on the verifier's own client too.
-		vc.SetContext(a.ctx)
 	}
 	if a.stopped.Load() {
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "scan stopped before verification"}

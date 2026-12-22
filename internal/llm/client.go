@@ -58,11 +58,6 @@ type Client struct {
 	apiModel      string
 	provider      string // "openai", "anthropic", "google", "gemini", "deepseek", etc.
 	promptCaching bool
-	// modelOverride, when non-empty, forces the outbound request model to this
-	// value even when a per-scan resolver supplies its own. CloneWithModel sets
-	// it so the independent verifier can run on a different model while sharing
-	// the parent's resolver, endpoint and credentials.
-	modelOverride string
 	mu            sync.Mutex
 	totalIn       int
 	totalOut      int
@@ -259,34 +254,6 @@ func (c *Client) SetPromptCaching(enabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.promptCaching = enabled
-}
-
-// CloneWithModel returns a client that talks to a different model while sharing
-// this client's HTTP transport, rate limiter and API-key pool, so global rate
-// limits and key rotation still hold across both. Token counters, context and
-// temperature override are independent. The clone keeps this client's provider,
-// endpoint and credentials, so the model must live on the SAME provider. Used by
-// the independent verifier to cross-check a finding on a different model without
-// sharing the exploiter model's blind spots. An empty or unchanged model, or a
-// nil receiver, returns the receiver unchanged.
-func (c *Client) CloneWithModel(model string) *Client {
-	model = strings.TrimSpace(model)
-	if c == nil || model == "" || model == c.apiModel {
-		return c
-	}
-	clone := &Client{
-		cfg:           c.cfg,
-		httpClient:    c.httpClient,
-		apiModel:      model,
-		modelOverride: model, // force this model even when a shared resolver supplies its own
-		provider:      c.provider,
-		promptCaching: c.promptCaching,
-		rateLimiter:   c.rateLimiter,
-		keyRotator:    c.keyRotator,
-		resolver:      c.resolver,
-	}
-	clone.ctx.Store(ctxHolder{ctx: context.Background()})
-	return clone
 }
 
 // IsPromptCachingEnabled reports whether prompt caching hints are enabled.
@@ -872,19 +839,12 @@ func (c *Client) resolveRequestEndpoint(ctx context.Context) (Endpoint, error) {
 		if err != nil {
 			return Endpoint{}, err
 		}
-		m := ep.Model
-		if c.modelOverride != "" {
-			m = c.modelOverride
-		}
-		ep.Model = normalizeEndpointModel(c.cfg.LLMProvider, ep.URL, m)
+		ep.Model = normalizeEndpointModel(c.cfg.LLMProvider, ep.URL, ep.Model)
 		return c.applyKeyRotation(ep), nil
 	}
 	url, model, err := c.resolveEndpoint()
 	if err != nil {
 		return Endpoint{}, err
-	}
-	if c.modelOverride != "" {
-		model = c.modelOverride
 	}
 	providerID := strings.TrimSpace(c.cfg.LLMProvider)
 	if providerID == "" {
