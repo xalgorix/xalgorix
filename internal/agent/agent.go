@@ -206,10 +206,6 @@ type Agent struct {
 	Name   string
 	cfg    *config.Config
 	client *llm.Client
-	// verifierClient runs the report-time independent verifier. It equals client
-	// unless XALGORIX_VERIFIER_MODEL selects a different model, which lets the
-	// verifier cross-check findings without the exploiter model's blind spots.
-	verifierClient *llm.Client
 	// nativeToolCalling selects the OpenAI-style tool channel instead of the
 	// XML-in-text dialect. Resolved once at the start of Run from the operator
 	// flag plus the resolved endpoint, so it is stable for the whole scan.
@@ -535,14 +531,6 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 	// caller-supplied client carrying a per-scan resolver.
 	for _, opt := range opts {
 		opt(a)
-	}
-	// Independent-verifier model (optional, XALGORIX_VERIFIER_MODEL). Set after
-	// options so it clones whatever client ended up on the agent. CloneWithModel
-	// returns the same client when the model is empty or unchanged, so default
-	// behavior is identical; when set, the verifier re-tests findings on a
-	// different model (same provider/credentials) to avoid shared blind spots.
-	if a.client != nil {
-		a.verifierClient = a.client.CloneWithModel(cfg.VerifierModel)
 	}
 	if a.scanBudget == nil {
 		a.scanBudget = newScanBudget()
