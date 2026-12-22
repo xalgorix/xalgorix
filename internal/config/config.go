@@ -30,28 +30,7 @@ type Config struct {
 	DisabledSpecialists []string // XALGORIX_DISABLED_SPECIALISTS — comma-separated lane names to skip
 	Checklist           string   // XALGORIX_CHECKLIST - full or professional
 	LLMProfile          string   // XALGORIX_LLM_PROFILE — active credential pointer "<provider>:<profileId>" (v4.4.22+)
-	// VerifierModel, when set, makes the report-time independent verifier
-	// cross-check each candidate finding on a DIFFERENT model than the exploiter
-	// (same provider and credentials), so it does not share the main model's
-	// blind spots. Empty (default) keeps the verifier on the main model.
-	// XALGORIX_VERIFIER_MODEL.
-	VerifierModel string
-	// ReconMemory enables cross-scan recon reuse: on a re-scan of the same target
-	// host, endpoints discovered in a prior scan (within the TTL) are seeded as a
-	// "Prior Recon (re-verify)" note so the agent re-checks them instead of
-	// rediscovering from scratch. Off by default; prior assets are advisory and
-	// always re-verified, never trusted as findings. XALGORIX_RECON_MEMORY.
-	ReconMemory bool
-	// ReconMemoryTTLHours bounds how old a prior-scan recon record may be and
-	// still be seeded. Default 168 (7 days). XALGORIX_RECON_MEMORY_TTL_HOURS.
-	ReconMemoryTTLHours int
-	// ReconMemoryNamespace isolates recon memory under a per-tenant subdirectory.
-	// Leave empty for self-host / single tenant. In a multi-tenant deployment that
-	// shares one DataDir across tenants, set it per org (e.g. the org id) so one
-	// tenant's discovered endpoints can never seed another tenant's scan.
-	// XALGORIX_RECON_MEMORY_NAMESPACE.
-	ReconMemoryNamespace string
-	ReasoningEffort      string // XALGORIX_REASONING_EFFORT — "none", "low", "medium", "high", or "xhigh"
+	ReasoningEffort     string   // XALGORIX_REASONING_EFFORT — "none", "low", "medium", "high", or "xhigh"
 	// SendChatReasoningEffort also forwards ReasoningEffort on the
 	// OpenAI-compatible chat/completions path. Off by default; enable only for
 	// providers that accept the reasoning_effort field (Ollama endpoints always
@@ -628,10 +607,6 @@ func load() *Config {
 		DisabledSpecialists:      envOrStringSlice("XALGORIX_DISABLED_SPECIALISTS"),
 		Checklist:                NormalizeChecklist(envOr("XALGORIX_CHECKLIST", "full")),
 		LLMProfile:               envOr("XALGORIX_LLM_PROFILE", ""),
-		VerifierModel:            envOr("XALGORIX_VERIFIER_MODEL", ""),
-		ReconMemory:              envOrBool("XALGORIX_RECON_MEMORY", false),
-		ReconMemoryTTLHours:      envOrInt("XALGORIX_RECON_MEMORY_TTL_HOURS", 168),
-		ReconMemoryNamespace:     envOr("XALGORIX_RECON_MEMORY_NAMESPACE", ""),
 		ReasoningEffort:          envOr("XALGORIX_REASONING_EFFORT", "high"),
 		SendChatReasoningEffort:  envOrBool("XALGORIX_SEND_REASONING_EFFORT", false),
 		Language:                 NormalizeLanguage(envOr("XALGORIX_LANGUAGE", DefaultLanguage)),

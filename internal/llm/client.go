@@ -58,11 +58,6 @@ type Client struct {
 	apiModel      string
 	provider      string // "openai", "anthropic", "google", "gemini", "deepseek", etc.
 	promptCaching bool
-	// modelOverride, when non-empty, forces the outbound request model to this
-	// value even when a per-scan resolver supplies its own. CloneWithModel sets
-	// it so the independent verifier can run on a different model while sharing
-	// the parent's resolver, endpoint and credentials.
-	modelOverride string
 	mu            sync.Mutex
 	totalIn       int
 	totalOut      int
@@ -259,34 +254,6 @@ func (c *Client) SetPromptCaching(enabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.promptCaching = enabled
-}
-
-// CloneWithModel returns a client that talks to a different model while sharing
-// this client's HTTP transport, rate limiter and API-key pool, so global rate
-// limits and key rotation still hold across both. Token counters, context and
-// temperature override are independent. The clone keeps this client's provider,
-// endpoint and credentials, so the model must live on the SAME provider. Used by
-// the independent verifier to cross-check a finding on a different model without
-// sharing the exploiter model's blind spots. An empty or unchanged model, or a
-// nil receiver, returns the receiver unchanged.
-func (c *Client) CloneWithModel(model string) *Client {
-	model = strings.TrimSpace(model)
-	if c == nil || model == "" || model == c.apiModel {
-		return c
-	}
-	clone := &Client{
-		cfg:           c.cfg,
-		httpClient:    c.httpClient,
-		apiModel:      model,
-		modelOverride: model, // force this model even when a shared resolver supplies its own
-		provider:      c.provider,
-		promptCaching: c.promptCaching,
-		rateLimiter:   c.rateLimiter,
-		keyRotator:    c.keyRotator,
-		resolver:      c.resolver,
-	}
-	clone.ctx.Store(ctxHolder{ctx: context.Background()})
-	return clone
 }
 
 // IsPromptCachingEnabled reports whether prompt caching hints are enabled.
@@ -806,17 +773,16 @@ type anthropicSystemBlock struct {
 }
 
 type anthropicRequest struct {
-	Model     string `json:"model"`
-	Messages  any    `json:"messages"`         // []Message (string content) or []anthropicReqMessage (block content carrying rolling cache breakpoints)
-	System    any    `json:"system,omitempty"` // string or []anthropicSystemBlock
-	MaxTokens int    `json:"max_tokens"`
-	Stream    bool   `json:"stream"`
+	Model     string    `json:"model"`
+	Messages  []Message `json:"messages"`
+	System    any       `json:"system,omitempty"` // string or []anthropicSystemBlock
+	MaxTokens int       `json:"max_tokens"`
+	Stream    bool      `json:"stream"`
 }
 
 type anthropicContentBlock struct {
-	Type         string                 `json:"type"`
-	Text         string                 `json:"text,omitempty"`
-	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -872,19 +838,12 @@ func (c *Client) resolveRequestEndpoint(ctx context.Context) (Endpoint, error) {
 		if err != nil {
 			return Endpoint{}, err
 		}
-		m := ep.Model
-		if c.modelOverride != "" {
-			m = c.modelOverride
-		}
-		ep.Model = normalizeEndpointModel(c.cfg.LLMProvider, ep.URL, m)
+		ep.Model = normalizeEndpointModel(c.cfg.LLMProvider, ep.URL, ep.Model)
 		return c.applyKeyRotation(ep), nil
 	}
 	url, model, err := c.resolveEndpoint()
 	if err != nil {
 		return Endpoint{}, err
-	}
-	if c.modelOverride != "" {
-		model = c.modelOverride
 	}
 	providerID := strings.TrimSpace(c.cfg.LLMProvider)
 	if providerID == "" {
@@ -1599,65 +1558,6 @@ func (c *Client) buildAnthropicSystem(systemPrompt string) any {
 	return systemPrompt
 }
 
-// anthropicReqMessage carries block-structured content so a cache_control
-// breakpoint can be attached to a specific message.
-type anthropicReqMessage struct {
-	Role    string                  `json:"role"`
-	Content []anthropicContentBlock `json:"content"`
-}
-
-// minMsgsForRollingCache is the conversation length (system message excluded) at
-// or above which rolling message cache breakpoints are added. Below it the
-// conversation is too small for prompt caching to pay off, and the request stays
-// byte-identical to the uncached path.
-const minMsgsForRollingCache = 4
-
-// rollingCacheBreakpoints is how many of the most recent non-empty messages get
-// an ephemeral cache_control marker. Anthropic allows up to four breakpoints
-// total; the system block uses one, leaving headroom. Two moving breakpoints
-// keep the cache-hit prefix as long as possible as the conversation grows turn
-// over turn.
-const rollingCacheBreakpoints = 2
-
-// buildAnthropicMessages returns the value for the request "messages" field.
-// With prompt caching off, or a conversation too short to benefit, it returns
-// the messages unchanged (a []Message with string content, byte-identical to the
-// legacy path). Otherwise it rewrites only the last few non-empty messages into
-// block form with an ephemeral cache_control breakpoint, so the stable
-// conversation prefix is read from cache each turn instead of being reprocessed
-// in full. Anthropic accepts per-message content as either a string or a block
-// array, so the untouched messages stay exactly as before.
-func (c *Client) buildAnthropicMessages(msgs []Message) any {
-	if c == nil || !c.IsPromptCachingEnabled() || len(msgs) < minMsgsForRollingCache {
-		return msgs
-	}
-	mark := make(map[int]bool, rollingCacheBreakpoints)
-	for i := len(msgs) - 1; i >= 0 && len(mark) < rollingCacheBreakpoints; i-- {
-		if strings.TrimSpace(msgs[i].Content) != "" {
-			mark[i] = true
-		}
-	}
-	if len(mark) == 0 {
-		return msgs
-	}
-	out := make([]any, len(msgs))
-	for i, m := range msgs {
-		if mark[i] {
-			out[i] = anthropicReqMessage{
-				Role: m.Role,
-				Content: []anthropicContentBlock{{
-					Type:         "text",
-					Text:         m.Content,
-					CacheControl: &anthropicCacheControl{Type: "ephemeral"},
-				}},
-			}
-			continue
-		}
-		out[i] = m
-	}
-	return out
-}
-
 // chatWithRetry owns the retry/backoff loop around a single chat call.
 //
 // tools carries the native tool definitions (nil on the legacy XML path), and
@@ -1866,7 +1766,7 @@ func (c *Client) ChatStream(messages []Message) <-chan StreamChunk {
 			maxTokens := c.maxOutputTokens()
 			anReq := anthropicRequest{
 				Model:     model,
-				Messages:  c.buildAnthropicMessages(anthropicMsgs),
+				Messages:  anthropicMsgs,
 				System:    c.buildAnthropicSystem(systemPrompt),
 				MaxTokens: maxTokens,
 				Stream:    true,
@@ -2139,7 +2039,7 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 		maxTokens := c.maxOutputTokens()
 		anReq := anthropicRequest{
 			Model:     model,
-			Messages:  c.buildAnthropicMessages(anthropicMsgs),
+			Messages:  anthropicMsgs,
 			System:    c.buildAnthropicSystem(systemPrompt),
 			MaxTokens: maxTokens,
 			Stream:    false,

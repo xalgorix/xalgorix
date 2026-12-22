@@ -48,19 +48,8 @@ const (
 // It builds a restricted, read-only registry and runs a bounded adversarial
 // loop that ends when the model calls submit_verdict (or budget is exhausted).
 func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.VerificationVerdict {
-	// The independent verifier runs on its own client so it can use a different
-	// model than the exploiter (XALGORIX_VERIFIER_MODEL) without sharing its
-	// blind spots. verifierClient equals a.client when no distinct model is set.
-	vc := a.verifierClient
-	if vc == nil {
-		vc = a.client
-	}
-	if vc == nil {
+	if a.client == nil {
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "no LLM client available for verification"}
-	}
-	if vc != a.client {
-		// Honor scan cancellation on the verifier's own client too.
-		vc.SetContext(a.ctx)
 	}
 	if a.stopped.Load() {
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "scan stopped before verification"}
@@ -124,7 +113,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 	}
 
 	a.emit(Event{Type: "message", Content: fmt.Sprintf("🔎 Verifier: independently re-testing candidate %q before it can be reported...", req.Title)})
-	vc.SetTemperature(TempValidator)
+	a.client.SetTemperature(TempValidator)
 
 	deadline := time.Now().Add(verifierDeadline)
 	hasRetest := false
@@ -136,7 +125,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 			return reporting.VerificationVerdict{Inconclusive: true, Reason: "verification exceeded time budget"}
 		}
 
-		resp, usage, err := vc.ChatWithUsage(msgs)
+		resp, usage, err := a.client.ChatWithUsage(msgs)
 		a.recordTokenAttribution(usage, msgs, turn, scanctx.CategoryVerifier, 0)
 		if err != nil {
 			// One retry is enough for a transient transport failure. More retries
@@ -144,7 +133,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 			// report_vulnerability.
 			for retry := 0; retry < 1 && err != nil; retry++ {
 				time.Sleep(500 * time.Millisecond)
-				resp, usage, err = vc.ChatWithUsage(msgs)
+				resp, usage, err = a.client.ChatWithUsage(msgs)
 				a.recordTokenAttribution(usage, msgs, turn, scanctx.CategoryVerifier, retry+1)
 			}
 			if err != nil {
@@ -198,7 +187,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 		// real findings), make the verifier commit to a verdict from what it has
 		// already observed. No tools — decision only.
 		msgs = append(msgs, llm.Message{Role: "user", Content: "Your re-testing budget is exhausted — do NOT run any more tools. Based ONLY on what you have already observed, call submit_verdict NOW: 'confirmed' if you reproduced real impact, 'rejected' only if you positively DISPROVED it, otherwise 'inconclusive'."})
-		if resp, usage, err := vc.ChatWithUsage(msgs); err == nil {
+		if resp, usage, err := a.client.ChatWithUsage(msgs); err == nil {
 			a.recordTokenAttribution(usage, msgs, verifierMaxTurns, scanctx.CategoryVerifier, 0)
 			for _, tc := range llm.ParseToolCalls(stripThink(resp)) {
 				if tc.Name == "submit_verdict" {
