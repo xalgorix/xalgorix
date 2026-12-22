@@ -21,6 +21,22 @@ export const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/** Puts the focus back where it was when the dialog closes. Radix only does
+ * that for dialogs with a trigger inside them. */
+export function useReturnFocus() {
+  const opener = React.useRef<Element | null>(null);
+  return {
+    onOpenAutoFocus: () => {
+      opener.current = document.activeElement;
+    },
+    onCloseAutoFocus: (event: Event) => {
+      event.preventDefault();
+      const el = opener.current;
+      if (el instanceof HTMLElement && el.isConnected) el.focus();
+    },
+  };
+}
+
 export const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
@@ -29,6 +45,7 @@ export const DialogContent = React.forwardRef<
   }
 >(({ className, children, hideClose = false, ...props }, ref) => {
   const { t } = useI18n();
+  const returnFocus = useReturnFocus();
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -38,6 +55,7 @@ export const DialogContent = React.forwardRef<
           "motion-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-5 overflow-y-auto rounded-xl border border-border bg-popover p-6 text-popover-foreground shadow-float outline-none",
           className,
         )}
+        {...returnFocus}
         {...props}
       >
         {children}

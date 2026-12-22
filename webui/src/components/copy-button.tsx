@@ -10,11 +10,14 @@ export function CopyButton({
   className,
   size = "icon",
   label,
+  name,
 }: {
   value: string;
   className?: string;
   size?: "icon" | "sm";
   label?: string;
+  /** What is copied, for the accessible name of an icon. */
+  name?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const { t } = useI18n();
@@ -24,7 +27,7 @@ export function CopyButton({
       size={size === "icon" ? "icon-sm" : size}
       variant="ghost"
       className={className}
-      aria-label={label ? undefined : copied ? t("common.copied") : t("common.copy")}
+      aria-label={label ? undefined : copied ? t("common.copied") : (name ?? t("common.copy"))}
       onClick={async (e) => {
         e.stopPropagation();
         const ok = await copyToClipboard(value);

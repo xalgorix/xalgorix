@@ -1,6 +1,6 @@
 // The few things CSS can't do alone. The rest of the motion is in motion.css.
 
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 
 /** The arriving curve from motion.css, for element.animate(). */
 export const EASE_ENTER = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -28,4 +28,16 @@ export function useEnterOn(ref: RefObject<HTMLElement | null>, key: unknown) {
     );
     return () => animation.cancel();
   }, [ref, key]);
+}
+
+/**
+ * Tells which rows of a live list came in while it was open, so only those get
+ * the arriving motion and not the whole list on its first draw.
+ */
+export function useArrivals(keys: string[], ready = true): (key: string) => boolean {
+  const [first, setFirst] = useState<ReadonlySet<string> | null>(() =>
+    ready ? new Set(keys) : null,
+  );
+  if (ready && !first) setFirst(new Set(keys));
+  return (key) => first !== null && !first.has(key);
 }

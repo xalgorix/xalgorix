@@ -261,7 +261,8 @@ export function useDeleteVuln() {
   return useMutation({
     mutationFn: ({ scanId, vulnId }: { scanId: string; vulnId: string }) =>
       api.deleteVuln(scanId, vulnId),
-    onSuccess: () => {
+    onSuccess: (_res, { scanId }) => {
+      qc.invalidateQueries({ queryKey: qk.scan(scanId) });
       qc.invalidateQueries({ queryKey: qk.scans });
       qc.invalidateQueries({ queryKey: qk.instances });
     },

@@ -65,12 +65,12 @@
 }
 @keyframes panel-in {
   from {
-    transform: translate3d(-100%, 0, 0);
+    transform: translate3d(var(--panel-x, -100%), 0, 0);
   }
 }
 @keyframes panel-out {
   to {
-    transform: translate3d(-100%, 0, 0);
+    transform: translate3d(var(--panel-x, -100%), 0, 0);
   }
 }
 
@@ -107,7 +107,8 @@
   }
 }
 
-/* The navigation drawer on small screens. */
+/* The navigation drawer on small screens, and panels from the right with
+   --panel-x: 100%. */
 @utility motion-panel {
   animation: panel-in 360ms var(--ease-enter);
   &[data-state="closed"] {

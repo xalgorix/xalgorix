@@ -13,7 +13,8 @@ import { Plus, ShieldCheck, Target } from "lucide-react";
 import { AnimatedNumber } from "@/components/animated-number";
 import { PageHeader, Panel, StatGrid } from "@/components/page";
 import { PHASES, PhaseProgress } from "@/components/phase-progress";
-import { SEVERITIES, SEVERITY_SOLID, SeverityBadge } from "@/components/severity-badge";
+import { SeverityBadge } from "@/components/severity-badge";
+import { SeverityMix } from "@/components/severity-mix";
 import { ScanStatusDot } from "@/components/scan-status-pill";
 import { EmptyState, ErrorState, RowsSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -40,8 +41,8 @@ export default function OverviewPage() {
   const { t } = useI18n();
   const { data: instances, isLoading: instancesLoading, error: instancesError } =
     useInstances();
-  const { data: scanList } = useScansList();
-  const { data: queue } = useQueueStatus();
+  const { data: scanList, isLoading: scansLoading } = useScansList();
+  const { data: queue, isLoading: queueLoading } = useQueueStatus();
   const events = useWSStore((s) => s.events);
   const scanDetailIds = useMemo(
     () => (scanList ?? []).map((s) => s.id),
@@ -174,6 +175,7 @@ export default function OverviewPage() {
     }
     return counts;
   }, [aggregateVulns, summary.data]);
+  const findingsLoading = scansLoading || summary.isLoading;
   const severityLoading =
     totalFindings > 0 &&
     aggregateVulns.length === 0 &&
@@ -233,6 +235,7 @@ export default function OverviewPage() {
           {
             label: t("overview.stat.running"),
             value: runningInstances.length,
+            loading: instancesLoading,
             live: runningInstances.length > 0,
             hint: activeInstance ? scanName(activeInstance) : t("overview.stat.runningNone"),
             to: activeInstance ? `/scans/${activeInstance.id}` : "/scans",
@@ -240,22 +243,24 @@ export default function OverviewPage() {
           {
             label: t("overview.stat.scans"),
             value: scanList?.length ?? allInstances.length,
+            loading: scansLoading,
             hint: t("overview.stat.scansHint", { done: completedCount, stopped: stoppedCount }),
             to: "/scans",
           },
           {
             label: t("overview.stat.findings"),
             value: totalFindings,
+            loading: findingsLoading,
             hint: t("overview.stat.findingsHint", { n: scanList?.length ?? 0 }),
             to: "/findings",
           },
           {
             label: t("overview.stat.critical"),
-            value: severityLoading ? "…" : criticalHigh,
+            value: criticalHigh,
+            loading: findingsLoading || severityLoading,
             tone: criticalHigh > 0 ? "critical" : undefined,
-            hint: severityLoading
-              ? t("overview.stat.criticalChecking")
-              : criticalHigh > 0
+            hint:
+              criticalHigh > 0
                 ? t("overview.stat.criticalSome")
                 : t("overview.stat.criticalNone"),
             to: "/findings",
@@ -263,12 +268,14 @@ export default function OverviewPage() {
           {
             label: t("overview.stat.targets"),
             value: targetsScanned,
+            loading: instancesLoading,
             hint: t("overview.stat.targetsHint"),
             to: "/scans",
           },
           {
             label: t("overview.stat.queue"),
             value: queueCount,
+            loading: queueLoading,
             hint: queueHint,
             to: queue?.available ? "/scans" : undefined,
           },
@@ -361,14 +368,17 @@ export default function OverviewPage() {
 
         <div className="min-w-0 space-y-6">
           <Panel title={t("overview.findingMix")} bodyClassName="p-4 sm:p-5">
-            <SeverityMix counts={severityCounts} loading={severityLoading} />
+            <SeverityMix counts={severityCounts} loading={findingsLoading || severityLoading} />
           </Panel>
 
           <Panel
             title={t("overview.criticalFindings")}
             actions={<PanelLink to="/findings">{t("overview.viewAll")}</PanelLink>}
           >
-            {recentCritical.length === 0 ? (
+            {recentCritical.length === 0 &&
+            (findingsLoading || (criticalHigh > 0 && scanDetailQueries.some((q) => q.isLoading))) ? (
+              <RowsSkeleton rows={3} />
+            ) : recentCritical.length === 0 ? (
               <EmptyState
                 flush
                 className="py-10"
@@ -469,57 +479,6 @@ function RunningScan({ scan }: { scan: ScanInstance }) {
         </span>
       </Link>
     </li>
-  );
-}
-
-function SeverityMix({
-  counts,
-  loading,
-}: {
-  counts: Record<Severity, number>;
-  loading: boolean;
-}) {
-  const { t } = useI18n();
-  const total = SEVERITIES.reduce((sum, s) => sum + counts[s], 0);
-  return (
-    <>
-      <div
-        aria-hidden="true"
-        className={cn(
-          "flex h-2 gap-0.5 overflow-hidden rounded-full",
-          total === 0 && "bg-surface-selected",
-        )}
-      >
-        {SEVERITIES.map((s) => (
-          <span
-            key={s}
-            className={cn(
-              "transition-[flex-grow] duration-500 ease-enter",
-              SEVERITY_SOLID[s],
-              counts[s] > 0 && "min-w-1",
-            )}
-            style={{ flexGrow: counts[s], flexBasis: 0 }}
-          />
-        ))}
-      </div>
-      {total === 0 ? (
-        <p className="mt-3 text-[13px] text-muted-foreground">
-          {loading ? t("overview.mixLoading") : t("overview.mixEmpty")}
-        </p>
-      ) : (
-        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[13px]">
-          {SEVERITIES.map((s) => (
-            <div key={s} className="flex items-center gap-2">
-              <span aria-hidden="true" className={cn("size-1.5 rounded-full", SEVERITY_SOLID[s])} />
-              <dt className="flex-1 text-muted-foreground">{t(`severity.${s}`)}</dt>
-              <dd>
-                <AnimatedNumber value={counts[s]} />
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Dialog,
   DialogContent,
@@ -8,19 +8,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ActivityFields, Field, ScanModeField, type ActivityMode } from "@/components/scan-form";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useStartScan } from "@/api/queries";
-
-type ActivityMode = "active" | "passive";
+import { useI18n } from "@/i18n";
 
 export default function NewScanDialog({
   open,
@@ -38,16 +31,17 @@ export default function NewScanDialog({
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const mutation = useStartScan();
+  const { t } = useI18n();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     const list = targets
       .split(/[\n,]/)
-      .map((t) => t.trim())
+      .map((entry) => entry.trim())
       .filter(Boolean);
     if (list.length === 0) {
-      setError("Provide at least one target.");
+      setError(t("newScan.error.noTarget"));
       return;
     }
     try {
@@ -67,128 +61,78 @@ export default function NewScanDialog({
       setScanIntensity("active");
       if (res?.instance_id) navigate(`/instances`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start scan");
+      setError(err instanceof Error ? err.message : t("newScan.error.start"));
     }
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>New scan</DialogTitle>
-          <DialogDescription>
-            Authorize one or more targets and choose a scan profile.
-          </DialogDescription>
+          <DialogTitle>{t("newScan.heading")}</DialogTitle>
+          <DialogDescription>{t("newScan.subtitle")}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={onSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="targets">Targets</Label>
-            <textarea
+        <form onSubmit={onSubmit} className="space-y-5">
+          <Field
+            label={t("newScan.label.targets")}
+            htmlFor="targets"
+            hint={t("newScan.targets.hint")}
+          >
+            <Textarea
               id="targets"
               value={targets}
               onChange={(e) => setTargets(e.target.value)}
-              placeholder="example.com&#10;10.0.0.0/24&#10;https://api.example.com"
+              placeholder={"example.com\n10.0.0.0/24\nhttps://api.example.com"}
               required
-              rows={4}
-              className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              spellCheck={false}
+              autoCapitalize="none"
+              rows={3}
+              className="font-mono sm:text-[13px]"
             />
-            <p className="text-xs text-muted-foreground">
-              One per line or comma-separated. Only test assets you are
-              authorized to scan.
-            </p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label>Mode</Label>
-              <Select value={scanMode} onValueChange={setScanMode}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="single">Single target</SelectItem>
-                  <SelectItem value="wildcard">Wildcard / multi</SelectItem>
-                  <SelectItem value="dast">DAST</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="name">Name (optional)</Label>
-              <Input
-                id="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="prod-edge sweep"
-              />
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label>Recon access</Label>
-              <Select
-                value={reconMode}
-                onValueChange={(v) => setReconMode(v as ActivityMode)}
-                disabled={scanIntensity === "passive"}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="active">Active allowed</SelectItem>
-                  <SelectItem value="passive">Passive only</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label>Testing access</Label>
-              <Select
-                value={scanIntensity}
-                onValueChange={(v) => {
-                  const next = v as ActivityMode;
-                  setScanIntensity(next);
-                  if (next === "passive") setReconMode("passive");
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="active">Active allowed</SelectItem>
-                  <SelectItem value="passive">Passive only</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="instruction">Instruction (optional)</Label>
-            <textarea
+          </Field>
+          <ScanModeField value={scanMode} onChange={setScanMode} />
+          <Field label={t("newScan.label.displayName")} htmlFor="name">
+            <Input
+              id="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("newScan.name.placeholder")}
+            />
+          </Field>
+          <ActivityFields
+            recon={reconMode}
+            intensity={scanIntensity}
+            onChange={(next) => {
+              setReconMode(next.recon);
+              setScanIntensity(next.intensity);
+            }}
+          />
+          <Field label={t("newScan.label.customInstruction")} htmlFor="instruction">
+            <Textarea
               id="instruction"
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
-              rows={4}
-              placeholder={
-                "Multiple lines are supported — e.g.\nFocus on auth + injection; skip noisy enumeration.\nCreds: admin@example.com / hunter2 (role: admin)\nSecond account: user@example.com / pass123 (role: member)"
-              }
-              className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              rows={3}
+              placeholder={t("newScan.instruction.placeholder")}
             />
-          </div>
+          </Field>
           {error && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <p
+              role="alert"
+              className="motion-swap rounded-lg border border-ink-critical/25 bg-tint-critical px-3 py-2.5 text-[13px]"
+            >
               {error}
-            </div>
+            </p>
           )}
           <DialogFooter>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
+            <Button asChild variant="ghost" className="sm:mr-auto">
+              <Link to="/scans/new">{t("newScan.allOptions")}</Link>
             </Button>
-            <Button
-              type="submit"
-              disabled={mutation.isPending || !targets.trim()}
-            >
-              {mutation.isPending ? "Starting…" : "Start scan"}
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" disabled={mutation.isPending || !targets.trim()}>
+              {mutation.isPending ? t("newScan.btn.starting") : t("newScan.btn.startScan")}
             </Button>
           </DialogFooter>
         </form>

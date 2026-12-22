@@ -18,14 +18,14 @@ function renderInline(text: string): React.ReactNode[] {
       parts.push(
         <code
           key={key++}
-          className="rounded bg-muted px-1 py-0.5 mono text-[11px] text-foreground break-all"
+          className="break-all rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.86em] text-foreground"
         >
           {tok.slice(1, -1)}
         </code>,
       );
     } else if (tok.startsWith("**")) {
       parts.push(
-        <strong key={key++} className="font-semibold text-foreground">
+        <strong key={key++} className="font-medium text-foreground">
           {tok.slice(2, -2)}
         </strong>,
       );
@@ -36,7 +36,7 @@ function renderInline(text: string): React.ReactNode[] {
           href={tok}
           target="_blank"
           rel="noreferrer"
-          className="break-all underline underline-offset-2 hover:text-foreground"
+          className="break-all rounded-sm text-link underline-offset-4 hover:underline"
         >
           {tok}
         </a>,
@@ -85,11 +85,9 @@ function parseSegments(src: string): Segment[] {
 }
 
 function headingClass(level: number): string {
-  return level <= 1
-    ? "mt-1 text-sm font-semibold text-foreground"
-    : level === 2
-      ? "mt-1 text-[13px] font-semibold text-foreground"
-      : "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
+  return level <= 2
+    ? "pt-1 text-sm font-medium text-foreground"
+    : "pt-1 text-[13px] font-medium text-foreground";
 }
 
 function renderBlock(raw: string, key: string): React.ReactNode[] {
@@ -145,13 +143,13 @@ export function Markdown({ source }: { source?: string | null }) {
   if (!source || !source.trim()) return null;
   const segments = parseSegments(source);
   return (
-    <div className="min-w-0 max-w-full space-y-2 text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
+    <div className="min-w-0 max-w-full space-y-3 text-pretty text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
       {segments.flatMap((seg, i): React.ReactNode[] => {
         if (seg.type === "code") {
           return [
             <pre
               key={`c${i}`}
-              className="max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-3 mono text-[11px] leading-relaxed [overflow-wrap:anywhere]"
+              className="max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-background p-3 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]"
             >
               <code>{seg.content}</code>
             </pre>,
