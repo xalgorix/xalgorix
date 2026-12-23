@@ -46,9 +46,7 @@ Most scanners detect. Xalgorix proves. An autonomous AI penetration testing agen
 
 ## Quick start
 
-Run the three commands below, or watch the whole setup in under four minutes, from an empty terminal to a first report:
-
-<a href="https://youtu.be/PSk2xDJ3BsQ"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/button-watch-setup-dark.svg" /><img src="assets/button-watch-setup-light.svg" alt="Watch the setup guide on YouTube" height="40" /></picture></a>
+Run the three commands below, or [watch the whole setup](#setup-video) in under four minutes.
 
 Install the latest release on Linux or macOS:
 
@@ -67,6 +65,16 @@ Start the dashboard, then open `http://127.0.0.1:9137`:
 ```bash
 xalgorix --web
 ```
+
+<a name="setup-video"></a>
+
+The same setup on video, from an empty terminal to a first report. It has captions and starts muted, so turn the sound on for the voice:
+
+https://github.com/user-attachments/assets/fb8d69e8-9eaf-41a5-911e-403af34e1f06
+
+[Watch it on YouTube](https://youtu.be/PSk2xDJ3BsQ) in full quality, with chapters.
+
+<sub>Music: ["Teaser Background Music"](https://freesound.org/s/560738/) by Migfus20, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), shortened and rearranged.</sub>
 
 Setup stores the key in `~/.xalgorix.env`, readable only by you, and can start the dashboard for you. You can change the provider at any time under **Settings → LLM**, or run setup again.
 
