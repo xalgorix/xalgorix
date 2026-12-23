@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
+	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
+	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -203,6 +205,86 @@ func TestCollectSubdomains_EmptyRootYieldsNothing(t *testing.T) {
 	s := newTestServer(t, nil)
 	if got := s.collectSubdomains(t.TempDir(), "", ""); got != nil {
 		t.Fatalf("empty discovery root must fail closed, got %v", got)
+	}
+}
+
+// scanctx.Default() is never the discovery scan whose results are being
+// collected (its context is deactivated by then): it is another running scan
+// or a cli-default context. A subdomain list in that other scan's work
+// directory must not join this scan's inventory.
+func TestCollectSubdomains_IgnoresTheDefaultContextsWorkDir(t *testing.T) {
+	s := newTestServer(t, nil)
+	other := scanctx.New("collect-other-"+t.Name(), t.TempDir())
+	scanctx.Activate(other)
+	t.Cleanup(func() { scanctx.Deactivate(other.ID) })
+
+	// Whichever context is the process default (other, or one an earlier
+	// test left behind), point its terminal work dir at a directory that
+	// holds another scan's discovery output.
+	def := scanctx.Default()
+	otherDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(otherDir, "all_subdomains.txt"), []byte("leak.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := terminal.GetWorkDirForContext(def.ID)
+	terminal.SetWorkDirForContext(def.ID, otherDir)
+	t.Cleanup(func() { terminal.SetWorkDirForContext(def.ID, prev) })
+
+	own := t.TempDir()
+	if err := os.WriteFile(filepath.Join(own, "all_subdomains.txt"), []byte("api.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := s.collectSubdomains(own, "example.com", "")
+	if strings.Join(got, ",") != "api.example.com" {
+		t.Fatalf("collected %v, want only this scan's api.example.com", got)
+	}
+}
+
+// A resume passes no context ID: no discovery session runs in this process.
+// The notes fallback must read the notes the discovery saved in its scan
+// folder, not the process-default context's notes (another scan's).
+func TestCollectSubdomains_ResumeReadsTheScanFoldersNotes(t *testing.T) {
+	// Layer 3 runs only when no file layer found anything: keep the home-dir
+	// fallback away from the machine's own files, and use a root domain that
+	// no stray /tmp list (Layer 2.5) will name.
+	t.Setenv("HOME", t.TempDir())
+	const root = "resume-notes.example"
+	s := newTestServer(t, nil)
+	other := scanctx.New("collect-notes-other-"+t.Name(), t.TempDir())
+	scanctx.Activate(other)
+	t.Cleanup(func() { scanctx.Deactivate(other.ID) })
+
+	writeNotes := func(dir string, entries map[string]string) {
+		t.Helper()
+		data, err := json.Marshal(entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Give the process-default context (other, or one an earlier test left
+	// behind) a note that lists a host of the same root domain.
+	def := scanctx.Default()
+	foreign := t.TempDir()
+	writeNotes(foreign, map[string]string{"subdomains": "leak." + root})
+	notes.SetPersistPathForContext(def.ID, foreign)
+	if _, err := notes.LoadFromDiskForContext(def.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		notes.ResetNotesForContext(def.ID)
+		notes.SetPersistPathForContext(def.ID, "")
+	})
+
+	own := t.TempDir()
+	writeNotes(own, map[string]string{"discovered subdomains": "Found api." + root + " and www." + root})
+	got := s.collectSubdomains(own, root, "")
+	sort.Strings(got)
+	if want := "api." + root + ",www." + root; strings.Join(got, ",") != want {
+		t.Fatalf("collected %v, want this scan's %s", got, want)
 	}
 }
 

@@ -24,7 +24,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
-	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // ────────────────────────────────────────────────────────
@@ -1959,15 +1958,14 @@ DO NOT resolve hosts. DO NOT verify liveness. DO NOT scan for vulnerabilities. C
 	return instruction
 }
 
-// collectSubdomains reads discovered subdomains from all known file locations and agent notes.
-// contextID is used for context-aware notes lookup; if empty, falls back to global notes.
 // collectSubdomains reads discovered subdomains from all known file locations
 // and agent notes, AGGREGATING every source instead of letting one preferred
 // file mask the others: a dnsx "live" list can be a strict subset of the
 // passive lists when resolution flakes, so stopping at the first non-empty
 // file silently dropped candidates. root is the registrable discovery domain
 // (public-suffix aware, from parseWildcardTarget); contextID is used for
-// context-aware notes lookup, falling back to global notes when empty.
+// context-aware notes lookup, falling back to the notes saved in scanDir
+// when empty (resume).
 func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 	seen := make(map[string]bool)
 	var subdomains []string
@@ -2131,24 +2129,19 @@ func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 		}
 	}
 
-	// Layer 1.25: workspace and terminal workdir — agents run commands here,
-	// so ./passive_subfinder.txt etc. land in these directories, NOT scanDir.
-	// Aggregated in addition to Layer 1 (never masked by it).
-	{
-		checkDirs := []string{}
-		if wd := terminal.GetWorkDir(); wd != "" && wd != scanDir {
-			checkDirs = append(checkDirs, wd)
-		}
-		if s.cfg.Workspace != "" && s.cfg.Workspace != scanDir {
-			checkDirs = append(checkDirs, s.cfg.Workspace)
-		}
-		for _, dir := range checkDirs {
-			for _, name := range subdomainFileNames {
-				path := filepath.Join(dir, name)
-				if found := extractFromFile(path); len(found) > 0 {
-					log.Printf("[INFO] Found %d subdomains from %s/%s (agent workdir)", len(found), dir, name)
-					subdomains = append(subdomains, found...)
-				}
+	// Layer 1.25: the legacy shared workspace root, aggregated in addition to
+	// Layer 1 (never masked by it). The discovery session's own commands run
+	// in scanDir (scan_session.go sets its terminal work dir to scanDir), so
+	// Layers 1 and 2 already cover them. Do not read terminal.GetWorkDir()
+	// here: it resolves scanctx.Default(), and by the time this runs the
+	// discovery context has been deactivated, so that is another running
+	// scan's context or a freshly created cli-default one.
+	if dir := s.cfg.Workspace; dir != "" && dir != scanDir {
+		for _, name := range subdomainFileNames {
+			path := filepath.Join(dir, name)
+			if found := extractFromFile(path); len(found) > 0 {
+				log.Printf("[INFO] Found %d subdomains from %s/%s (shared workspace)", len(found), dir, name)
+				subdomains = append(subdomains, found...)
 			}
 		}
 	}
@@ -2204,7 +2197,11 @@ func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 		if contextID != "" {
 			allNotes = notes.GetAllNotesForContext(contextID)
 		} else {
-			allNotes = notes.GetAllNotes()
+			// Resume: no discovery session runs in this process, so read the
+			// notes it saved in its scan folder (scan_session.go persists
+			// them to scanDir/notes.json). notes.GetAllNotes() would resolve
+			// scanctx.Default(): another scan's notes, or a new cli-default.
+			allNotes = readNotesSnapshot(filepath.Join(scanDir, "notes.json"))
 		}
 		for key, value := range allNotes {
 			lowerKey := strings.ToLower(key)
@@ -2233,6 +2230,22 @@ func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 	})
 
 	return subdomains
+}
+
+// readNotesSnapshot reads a notes.json written by the notes tool's disk
+// persistence (a JSON object of note key to text). A missing or unreadable
+// file yields no notes.
+func readNotesSnapshot(path string) map[string]string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var snapshot map[string]string
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		log.Printf("[wildcard] ignoring unreadable notes snapshot %s: %v", path, err)
+		return nil
+	}
+	return snapshot
 }
 
 // cleanTmpSubdomainFiles removes stale subdomain-related files from /tmp
