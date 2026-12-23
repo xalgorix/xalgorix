@@ -73,6 +73,21 @@ func DisplayText(value string, fallback string, max int) string {
 	return value
 }
 
+// PDFText replaces the characters a report cannot hold. PDF fonts end at
+// U+FFFF, and fpdf panics on anything above, such as emoji.
+func PDFText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r > 0xFFFF {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// MaxItemLines is how many lines an item of a report list may take. URLs that
+// carry a payload can be thousands of characters long.
+const MaxItemLines = 6
+
 // FitText shortens s with an ellipsis until measure reports that it is at
 // most width wide. Character limits alone cannot keep a table cell inside its
 // column, because characters differ in width.

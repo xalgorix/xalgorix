@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -515,8 +516,45 @@ var methodologyPhaseNames = func() map[int]string {
 	return m
 }()
 
+// cleanScanForPDF returns a copy of scan in which every text the report draws
+// is safe for the PDF fonts. It leaves the caller's record as it is.
+func cleanScanForPDF(scan *ScanRecord) *ScanRecord {
+	clean := func(fields ...*string) {
+		for _, field := range fields {
+			*field = reporting.PDFText(*field)
+		}
+	}
+	cleanMap := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for key, value := range m {
+			out[key] = reporting.PDFText(value)
+		}
+		return out
+	}
+
+	c := *scan
+	clean(&c.ID, &c.Name, &c.Target, &c.StartedAt, &c.FinishedAt, &c.Status, &c.CompanyName)
+	c.PhaseReasons = cleanMap(scan.PhaseReasons)
+	c.Vulns = slices.Clone(scan.Vulns)
+	for i := range c.Vulns {
+		v := &c.Vulns[i]
+		clean(&v.Title, &v.Severity, &v.Target, &v.Endpoint, &v.CVSSVector, &v.Description, &v.Impact,
+			&v.Method, &v.CVE, &v.CWE, &v.OWASP, &v.TechnicalAnalysis, &v.PoCDescription, &v.PoCScript,
+			&v.Remediation, &v.Fix, &v.ExploitationProof, &v.VerificationMethod)
+	}
+	c.Events = slices.Clone(scan.Events)
+	for i := range c.Events {
+		e := &c.Events[i]
+		clean(&e.Content, &e.Output, &e.Error)
+		e.ToolArgs = cleanMap(e.ToolArgs)
+	}
+	return &c
+}
+
 // generateReport creates a professional PDF pentest report for a scan.
 func (s *Server) generateReport(scan *ScanRecord) (string, error) {
+	scan = cleanScanForPDF(scan)
+
 	language := ""
 	if s.cfg != nil {
 		language = s.cfg.Language
@@ -1409,8 +1447,8 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			if v.PoCScript != "" {
 				sections = append(sections, section{"POC SCRIPT", v.PoCScript})
 			}
-			if v.ExploitationProof != "" {
-				sections = append(sections, section{"EXPLOITATION PROOF", v.ExploitationProof})
+			if proof := reporting.EvidenceText(v.ExploitationProof); proof != "" {
+				sections = append(sections, section{"EXPLOITATION PROOF", proof})
 			}
 			if v.Remediation != "" {
 				sections = append(sections, section{"REMEDIATION", v.Remediation})
@@ -1443,7 +1481,12 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 				if sec.label == "POC SCRIPT" || sec.label == "ENDPOINT" || sec.label == "EXPLOITATION PROOF" {
 					// Code-style content with dynamic height
 					codeY := pdf.GetY()
-					content := prepareReportCodeBlock(sec.content, 34, 96)
+					pdf.SetFont("Courier", "", 7)
+					content, cols := sec.content, 96
+					if pdf.cjkFamily != "" { // characters differ in width, so count lines after wrapping
+						content, cols = strings.Join(pdf.wrap(content, 175), "\n"), math.MaxInt
+					}
+					content = prepareReportCodeBlock(content, 34, cols)
 					// Calculate dynamic height based on content
 					lines := strings.Count(content, "\n") + 1
 					blockHeight := float64(lines)*4 + 6 // 4mm per line + padding
@@ -1538,7 +1581,9 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			}
 			pdf.SetFont("Courier", "", 8)
 			setColor(cyan)
-			pdf.CellFormat(190, 5, "- "+ep, "", 1, "L", false, 0, "")
+			for _, line := range reporting.WrapText(pdf.GetStringWidth, "- "+ep, 190-2*pdf.GetCellMargin(), reporting.MaxItemLines) {
+				pdf.CellFormat(190, 5, line, "", 1, "L", false, 0, "")
+			}
 		}
 		if len(endpoints) > 30 {
 			pdf.Ln(2)

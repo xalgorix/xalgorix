@@ -136,3 +136,72 @@ func TestLayoutProseIndentsWrappedListItems(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceText(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"fence", "```\nuid=0(root)\n```", "uid=0(root)"},
+		{"fence with a language", "Run:\n```HTTP\nGET / HTTP/1.1\n\n```\nDone", "Run:\nGET / HTTP/1.1\n\nDone"},
+		{"indented fence", "1. Run\n   ```bash\n   id\n   ```", "1. Run\n   id"},
+		{"line endings", "```\r\na\r\n```\r\nb", "a\r\nb"},
+		{"open fence", "```json\n{}", "{}"},
+		{"label", "**Response:**\n**Status**: 200\n- **Body:** x", "Response:\nStatus: 200\n- Body: x"},
+		{"heading", "**Step 1 - log in**", "Step 1 - log in"},
+
+		// Everything else may be evidence and stays.
+		{"code on the opening line", "```GET /admin HTTP/1.1\nHost: a\n```", "GET /admin HTTP/1.1\nHost: a"},
+		{"unknown word on the opening line", "```whoami\nroot\n```", "whoami\nroot"},
+		{"labels inside a fence", "```\n**a:** b\n**c d**\n```", "**a:** b\n**c d**"},
+		{"fence inside a longer fence", "````\n```\na\n```\n````", "```\na\n```"},
+		{"code span", "`id` returned ```x```", "`id` returned ```x```"},
+		{"bold word on its own", "**admin**", "**admin**"},
+		{"bold inside a line", "role=**admin user** ok", "role=**admin user** ok"},
+		{"bold at the start of a sentence", "**admin user** logged in", "**admin user** logged in"},
+		{"payloads", "1/**/OR/**/1\nf(**a: **b)\n**/x: **/y\npassword=****", "1/**/OR/**/1\nf(**a: **b)\n**/x: **/y\npassword=****"},
+		{"banner", "** WARNING: **\n*****\n***a:***", "** WARNING: **\n*****\n***a:***"},
+		{"headings and comments", "# id\n## b", "# id\n## b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EvidenceText(tt.in); got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	// Every character is 1 wide, and a Chinese one 2.
+	measure := func(s string) float64 {
+		w := 0.0
+		for _, r := range s {
+			if w++; isCJK(r) {
+				w++
+			}
+		}
+		return w
+	}
+	tests := []struct {
+		name, in string
+		width    float64
+		maxLines int
+		want     string
+	}{
+		{"words", "one two three", 8, 0, "one two|three"},
+		{"line breaks", "a\r\n\nb", 8, 0, "a||b"},
+		{"long word", "abcdefghij", 4, 0, "abcd|efgh|ij"},
+		{"Chinese", "全面的安全覆盖", 6, 0, "全面的|安全覆|盖"},
+		{"Chinese and Latin", "使用 Burp 测试", 9, 0, "使用 Burp|测试"},
+		{"list marker stays with its item", "- abcdefgh", 6, 0, "- abcd|efgh"},
+		{"indent stays with its line", "  abcdefgh", 6, 0, "  abcd|efgh"},
+		{"line limit", "abcdefghijklm", 5, 2, "abcde|fg..."},
+		{"line limit reached exactly", "abcdefghij", 5, 2, "abcde|fghij"},
+		{"asterisks are not Markdown", "**a** `b`", 20, 0, "**a** `b`"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := strings.Join(WrapText(measure, tt.in, tt.width, tt.maxLines), "|"); got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}

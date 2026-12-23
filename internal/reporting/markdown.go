@@ -125,14 +125,7 @@ var (
 
 func parseProse(text string) []sourceLine {
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(text)
-	text = strings.Trim(text, "\n")
-	// PDF fonts end at U+FFFF, and fpdf panics on anything above, such as emoji.
-	text = strings.Map(func(r rune) rune {
-		if r > 0xFFFF {
-			return '?'
-		}
-		return r
-	}, text)
+	text = PDFText(strings.Trim(text, "\n"))
 
 	var out []sourceLine
 	var paragraph []string
@@ -167,7 +160,7 @@ func parseProse(text string) []sourceLine {
 	fence := ""
 	for _, line := range strings.Split(text, "\n") {
 		if fence != "" {
-			if closing := strings.TrimSpace(line); len(closing) >= len(fence) && strings.Trim(closing, "`") == "" {
+			if closesFence(line, fence) {
 				fence = ""
 				continue
 			}
@@ -201,6 +194,64 @@ func parseProse(text string) []sourceLine {
 	}
 	endParagraph()
 	return out
+}
+
+// evidenceLangs are the languages named on the opening line of a fenced block.
+// Any other word there may be part of the evidence.
+var evidenceLangs = func() map[string]bool {
+	langs := map[string]bool{"": true}
+	for _, lang := range strings.Fields(`bash c c++ cmd console cpp cs csharp css csv diff go golang
+		graphql html http https ini java javascript js json jsx log markdown md perl php plain plaintext
+		powershell ps1 py python python3 rb ruby rust sh shell sql text toml ts tsx txt typescript xml
+		yaml yml zsh`) {
+		langs[lang] = true
+	}
+	return langs
+}()
+
+// evidenceLabelRe matches a line that starts with bold text.
+var evidenceLabelRe = regexp.MustCompile(`^( *(?:(?:[-*+]|\d{1,3}[.)]) +)?)\*\*([^\s*](?:[^*]*[^\s*])?)\*\*(.*)$`)
+
+// EvidenceText removes the Markdown that agents put around verbatim evidence:
+// the lines that open and close a fenced block, and the asterisks of a label
+// such as **Response:**. Evidence must stay exactly as it was recorded, so
+// nothing inside a fenced block changes, and neither do other asterisks and
+// backticks, which may belong to a payload or a response.
+func EvidenceText(text string) string {
+	var out []string
+	fence := ""
+	for _, line := range strings.Split(text, "\n") {
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			} else {
+				out = append(out, line)
+			}
+			continue
+		}
+		if m := proseFenceRe.FindStringSubmatch(line); m != nil {
+			fence = m[1]
+			if !evidenceLangs[strings.ToLower(strings.TrimSpace(m[2]))] {
+				out = append(out, m[2])
+			}
+			continue
+		}
+		if m := evidenceLabelRe.FindStringSubmatch(line); m != nil {
+			label, rest := m[2], strings.TrimSpace(m[3])
+			heading := rest == "" && strings.Contains(label, " ")
+			if heading || strings.HasSuffix(label, ":") || strings.HasPrefix(rest, ":") {
+				line = m[1] + label + m[3]
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// closesFence reports whether line ends the block that fence opened.
+func closesFence(line, fence string) bool {
+	line = strings.TrimSpace(line)
+	return len(line) >= len(fence) && strings.Trim(line, "`") == ""
 }
 
 // parseInline removes the markers of bold and code spans and styles the text
@@ -314,16 +365,52 @@ func boldSpanEnd(text []rune, i int) int {
 // wrapProse breaks one source line into lines no wider than avail. Wrapped
 // text lines up with the text after a list marker.
 func wrapProse(line sourceLine, avail float64, measure func(styledRune) float64) []proseLine {
-	text := line.text
 	prefix, hang := 0, 0.0
 	if !line.verbatim {
-		prefix = len(proseMarkerRe.FindString(runeText(text)))
-		for _, c := range text[:prefix] {
+		prefix = len(proseMarkerRe.FindString(runeText(line.text)))
+		for _, c := range line.text[:prefix] {
 			hang += measure(c)
 		}
 		hang = min(hang, avail/3)
 	}
+	return breakLine(line, prefix, hang, avail, measure)
+}
 
+// WrapText breaks plain text into lines no wider than width. It keeps the line
+// breaks of the text. If one line of the text takes more than maxLines, the
+// rest of it is left out and an ellipsis marks the place; 0 means no limit.
+func WrapText(measure func(string) float64, text string, width float64, maxLines int) []string {
+	var out []string
+	for _, source := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		line := sourceLine{}
+		for _, r := range source {
+			line.text = append(line.text, styledRune{r: r})
+		}
+		prefix := len(proseMarkerRe.FindString(source))
+		wrapped := breakLine(line, prefix, 0, width, func(c styledRune) float64 { return measure(string(c.r)) })
+		cut := maxLines > 0 && len(wrapped) > maxLines
+		if cut {
+			wrapped = wrapped[:maxLines]
+		}
+		for i, l := range wrapped {
+			part := ""
+			if len(l.runs) > 0 {
+				part = l.runs[0].text // plain text has one style
+			}
+			if cut && i == maxLines-1 {
+				part = FitText(measure, part+"...", width)
+			}
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// breakLine breaks one source line into lines no wider than avail, but not
+// inside its first prefix characters. Every line after the first is indented
+// by hang.
+func breakLine(line sourceLine, prefix int, hang, avail float64, measure func(styledRune) float64) []proseLine {
+	text := line.text
 	var out []proseLine
 	emit := func(part []styledRune) {
 		l := proseLine{}
