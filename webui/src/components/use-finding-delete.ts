@@ -5,15 +5,16 @@ import { useI18n } from "@/i18n";
 
 type FindingRef = { scanId: string; vulnId: string };
 
-/** Ask, delete one after the other, and say how it went. Resolves to the
- * items that are gone (the same objects it was given): all of them, none
- * when the user cancels, or those deleted before one failed. */
+/** Ask, delete one after the other, and say how it went. Resolves to null
+ * when nothing was attempted (no items, or the user cancelled). Otherwise it
+ * resolves to the items that are gone (the same objects it was given): all
+ * of them, or those deleted before one failed, which can be none. */
 export function useFindingDelete() {
   const { t } = useI18n();
   const del = useDeleteVuln();
 
-  async function remove<T extends FindingRef>(items: T[]): Promise<T[]> {
-    if (!items.length) return [];
+  async function remove<T extends FindingRef>(items: T[]): Promise<T[] | null> {
+    if (!items.length) return null;
     const many = items.length > 1;
     const ok = await confirmAction({
       title: many
@@ -23,7 +24,7 @@ export function useFindingDelete() {
       action: t("common.delete"),
       destructive: true,
     });
-    if (!ok) return [];
+    if (!ok) return null;
     const deleted: T[] = [];
     try {
       for (const item of items) {

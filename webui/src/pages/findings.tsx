@@ -154,8 +154,10 @@ export default function FindingsPage() {
       .filter((item) => item.scanId && item.vulnId);
     // A bulk delete that fails partway has still removed the findings before
     // the failure: unselect those and refresh, so a retry starts at the rest.
-    const deleted = new Set((await remove(items)).map((item) => item.key));
-    if (!deleted.size) return;
+    // Refresh after any failure too: the finding may already be gone.
+    const result = await remove(items);
+    if (result === null) return;
+    const deleted = new Set(result.map((item) => item.key));
     const failed = new Set(items.map((item) => item.key).filter((k) => !deleted.has(k)));
     setSelectedIds((current) => {
       const next = new Set(current);

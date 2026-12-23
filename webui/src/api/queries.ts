@@ -266,8 +266,11 @@ export function useDeleteVuln() {
       qc.invalidateQueries({ queryKey: qk.scans });
       qc.invalidateQueries({ queryKey: qk.instances });
     },
-    onError: (err) => {
+    onError: (err, { scanId }) => {
       console.error("Failed to delete vulnerability:", err);
+      // The finding may already be gone (deleted in another tab): refresh
+      // the scan so a stale row does not stay until the next poll.
+      qc.invalidateQueries({ queryKey: qk.scan(scanId) });
     },
   });
 }

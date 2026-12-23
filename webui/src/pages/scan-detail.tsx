@@ -817,7 +817,7 @@ function FindingsTab({
     }
     // A bulk delete that fails partway has still removed the findings before
     // the failure: unselect those and keep the rest selected for a retry.
-    const deleted = new Set(await remove([...unique.values()]));
+    const deleted = new Set((await remove([...unique.values()])) ?? []);
     if (!deleted.size) return;
     setSelectedKeys((current) => {
       const next = new Set(current);
