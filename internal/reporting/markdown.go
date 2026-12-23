@@ -117,7 +117,8 @@ type sourceLine struct {
 }
 
 var (
-	proseFenceRe   = regexp.MustCompile("^[ ]*(`{3,})[^`]*$")
+	proseFenceRe   = regexp.MustCompile("^[ ]*(`{3,})([^`]*)$")
+	proseLangRe    = regexp.MustCompile(`^[A-Za-z][\w+#-]*$`)
 	proseHeadingRe = regexp.MustCompile(`^ {0,3}#{2,6} +(.*?)(?: +#+)? *$`)
 	proseMarkerRe  = regexp.MustCompile(`^ *(?:(?:[-*+]|\d{1,3}[.)]) +)?`)
 )
@@ -147,6 +148,13 @@ func parseProse(text string) []sourceLine {
 		}
 		out = append(out, sourceLine{text: line})
 	}
+	addCode := func(text string) {
+		line := make([]styledRune, 0, len(text))
+		for _, r := range text {
+			line = append(line, styledRune{r, proseCode})
+		}
+		out = append(out, sourceLine{text: line, verbatim: true})
+	}
 	// A bold or code span may continue on the next line of its paragraph, so
 	// inline Markdown is parsed one paragraph at a time.
 	endParagraph := func() {
@@ -163,16 +171,17 @@ func parseProse(text string) []sourceLine {
 				fence = ""
 				continue
 			}
-			code := make([]styledRune, 0, len(line))
-			for _, r := range line {
-				code = append(code, styledRune{r, proseCode})
-			}
-			out = append(out, sourceLine{text: code, verbatim: true})
+			addCode(line)
 			continue
 		}
 		if m := proseFenceRe.FindStringSubmatch(line); m != nil {
 			endParagraph()
 			fence = m[1]
+			// The opening line may name the language. Anything else on it, such
+			// as the first line of a request, belongs to the code.
+			if info := strings.TrimSpace(m[2]); info != "" && !proseLangRe.MatchString(info) {
+				addCode(info)
+			}
 			continue
 		}
 		if strings.TrimSpace(line) == "" {
