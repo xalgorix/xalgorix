@@ -24,7 +24,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
-	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // ────────────────────────────────────────────────────────
@@ -2131,14 +2130,15 @@ func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 		}
 	}
 
-	// Layer 1.25: workspace and terminal workdir — agents run commands here,
-	// so ./passive_subfinder.txt etc. land in these directories, NOT scanDir.
-	// Aggregated in addition to Layer 1 (never masked by it).
+	// Layer 1.25: the legacy shared workspace root, aggregated in addition to
+	// Layer 1 (never masked by it). The discovery session's own commands run
+	// in scanDir (scan_session.go sets its terminal work dir to scanDir), so
+	// Layers 1 and 2 already cover them. Do not read terminal.GetWorkDir()
+	// here: in web mode it resolves scanctx.Default(), which is whichever
+	// scan was activated first (or a freshly created cli-default context when
+	// none is), not this discovery scan.
 	{
 		checkDirs := []string{}
-		if wd := terminal.GetWorkDir(); wd != "" && wd != scanDir {
-			checkDirs = append(checkDirs, wd)
-		}
 		if s.cfg.Workspace != "" && s.cfg.Workspace != scanDir {
 			checkDirs = append(checkDirs, s.cfg.Workspace)
 		}

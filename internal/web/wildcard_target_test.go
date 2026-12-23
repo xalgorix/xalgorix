@@ -10,6 +10,7 @@ import (
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
+	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -203,6 +204,37 @@ func TestCollectSubdomains_EmptyRootYieldsNothing(t *testing.T) {
 	s := newTestServer(t, nil)
 	if got := s.collectSubdomains(t.TempDir(), "", ""); got != nil {
 		t.Fatalf("empty discovery root must fail closed, got %v", got)
+	}
+}
+
+// In web mode scanctx.Default() is whichever scan was activated first, not
+// the discovery scan whose results are being collected. A subdomain list in
+// that other scan's work directory must not join this scan's inventory.
+func TestCollectSubdomains_IgnoresTheDefaultContextsWorkDir(t *testing.T) {
+	s := newTestServer(t, nil)
+	other := scanctx.New("collect-other-"+t.Name(), t.TempDir())
+	scanctx.Activate(other)
+	t.Cleanup(func() { scanctx.Deactivate(other.ID) })
+
+	// Whichever context is the process default (other, or one an earlier
+	// test left behind), point its terminal work dir at a directory that
+	// holds another scan's discovery output.
+	def := scanctx.Default()
+	otherDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(otherDir, "all_subdomains.txt"), []byte("leak.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := terminal.GetWorkDirForContext(def.ID)
+	terminal.SetWorkDirForContext(def.ID, otherDir)
+	t.Cleanup(func() { terminal.SetWorkDirForContext(def.ID, prev) })
+
+	own := t.TempDir()
+	if err := os.WriteFile(filepath.Join(own, "all_subdomains.txt"), []byte("api.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := s.collectSubdomains(own, "example.com", "")
+	if strings.Join(got, ",") != "api.example.com" {
+		t.Fatalf("collected %v, want only this scan's api.example.com", got)
 	}
 }
 
