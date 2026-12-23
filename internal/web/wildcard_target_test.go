@@ -244,6 +244,11 @@ func TestCollectSubdomains_IgnoresTheDefaultContextsWorkDir(t *testing.T) {
 // The notes fallback must read the notes the discovery saved in its scan
 // folder, not the process-default context's notes (another scan's).
 func TestCollectSubdomains_ResumeReadsTheScanFoldersNotes(t *testing.T) {
+	// Layer 3 runs only when no file layer found anything: keep the home-dir
+	// fallback away from the machine's own files, and use a root domain that
+	// no stray /tmp list (Layer 2.5) will name.
+	t.Setenv("HOME", t.TempDir())
+	const root = "resume-notes.example"
 	s := newTestServer(t, nil)
 	other := scanctx.New("collect-notes-other-"+t.Name(), t.TempDir())
 	scanctx.Activate(other)
@@ -264,7 +269,7 @@ func TestCollectSubdomains_ResumeReadsTheScanFoldersNotes(t *testing.T) {
 	// behind) a note that lists a host of the same root domain.
 	def := scanctx.Default()
 	foreign := t.TempDir()
-	writeNotes(foreign, map[string]string{"subdomains": "leak.example.com"})
+	writeNotes(foreign, map[string]string{"subdomains": "leak." + root})
 	notes.SetPersistPathForContext(def.ID, foreign)
 	if _, err := notes.LoadFromDiskForContext(def.ID); err != nil {
 		t.Fatal(err)
@@ -275,11 +280,11 @@ func TestCollectSubdomains_ResumeReadsTheScanFoldersNotes(t *testing.T) {
 	})
 
 	own := t.TempDir()
-	writeNotes(own, map[string]string{"discovered subdomains": "Found api.example.com and www.example.com"})
-	got := s.collectSubdomains(own, "example.com", "")
+	writeNotes(own, map[string]string{"discovered subdomains": "Found api." + root + " and www." + root})
+	got := s.collectSubdomains(own, root, "")
 	sort.Strings(got)
-	if strings.Join(got, ",") != "api.example.com,www.example.com" {
-		t.Fatalf("collected %v, want this scan's api.example.com,www.example.com", got)
+	if want := "api." + root + ",www." + root; strings.Join(got, ",") != want {
+		t.Fatalf("collected %v, want this scan's %s", got, want)
 	}
 }
 
