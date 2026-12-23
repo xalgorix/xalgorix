@@ -2,7 +2,9 @@ package reporting
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -75,22 +77,17 @@ func CollectReconSummary(events []Event) ReconSummary {
 		"GraphQL":    {"graphql"},
 	}
 
+	var texts []string
 	for _, evt := range events {
 		// Skip agent prose — only parse structured tool output to avoid
 		// false positives from natural language descriptions.
 		if agentProseTypes[evt.Type] {
 			continue
 		}
+		texts = append(texts, EventTexts(evt.Output, evt.Error, evt.ToolArgs, evt.Content)...)
+	}
 
-		text := evt.Output + "\n" + evt.Error
-		for _, value := range evt.ToolArgs {
-			text += "\n" + value
-		}
-		// Include Content only for non-prose events (e.g., tool_call Content
-		// may contain a command summary). Agent messages are already filtered.
-		if evt.Content != "" {
-			text += "\n" + evt.Content
-		}
+	for _, text := range texts {
 		lower := strings.ToLower(text)
 
 		for _, ip := range ipv4Re.FindAllString(text, -1) {
@@ -141,6 +138,19 @@ func CollectReconSummary(events []Event) ReconSummary {
 	sort.Strings(summary.Technologies)
 	sort.Strings(summary.URLs)
 	return summary
+}
+
+// EventTexts returns the texts of an event that can hold recon data: output,
+// error, arguments in the order of their names, and content. Callers search
+// each text on its own, because a match that starts in one and ends in the
+// next is not an observation. The fixed order keeps the lists the same in
+// every report of a scan, as they stop at a number of rows.
+func EventTexts(output, errText string, args map[string]string, content string) []string {
+	texts := []string{output, errText}
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		texts = append(texts, args[name])
+	}
+	return append(texts, content)
 }
 
 func addUnique(values *[]string, seen map[string]bool, value string, max int) {

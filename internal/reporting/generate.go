@@ -84,6 +84,10 @@ func sanitizeScanForPDF(s *Scan) *Scan {
 	c.Target = sanitizeForPDF(s.Target)
 	c.CompanyName = sanitizeForPDF(s.CompanyName)
 	c.Status = sanitizeForPDF(s.Status)
+	c.PhaseReasons = make(map[string]string, len(s.PhaseReasons))
+	for phase, reason := range s.PhaseReasons {
+		c.PhaseReasons[phase] = sanitizeForPDF(reason)
+	}
 
 	c.Vulns = make([]Vuln, len(s.Vulns))
 	for i, v := range s.Vulns {
@@ -977,6 +981,7 @@ func Generate(scan *Scan, opts Options) (string, error) {
 			return border, white
 		}
 	}
+	const statusW = 27.0 // fits the longest status, NOT APPLICABLE
 	paginatedRows(8.4, len(rows), border, func(ry float64, i int) {
 		p := rows[i]
 		col, textCol := statusColor(p.Status)
@@ -990,12 +995,13 @@ func Generate(scan *Scan, opts Options) (string, error) {
 		setColor(textCol)
 		label := fmt.Sprintf("Phase %d: %s", p.Num, p.Name)
 		if p.Reason != "" {
-			label += " — " + p.Reason
+			label += " - " + p.Reason
 		}
-		pdf.CellFormat(textW-9-4-52, 5, DisplayText(label, naText, 100), "", 0, "L", false, 0, "")
+		label = FitText(pdf.GetStringWidth, DisplayText(label, naText, 100), textW-9-4-statusW)
+		pdf.CellFormat(textW-9-4-statusW, 5, label, "", 0, "L", false, 0, "")
 		pdf.SetFont("Helvetica", "B", 7.3)
 		setColor(col)
-		pdf.CellFormat(52, 5, p.Status, "", 0, "R", false, 0, "")
+		pdf.CellFormat(statusW, 5, p.Status, "", 0, "R", false, 0, "")
 	})
 
 	pdf.SetFont("Helvetica", "", 7.5)

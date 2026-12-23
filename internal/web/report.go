@@ -409,22 +409,17 @@ func collectReconReportSummary(events []WSEvent) reconReportSummary {
 		"GraphQL":    {"graphql"},
 	}
 
+	var texts []string
 	for _, evt := range events {
 		// Skip agent prose — only parse structured tool output to avoid
 		// false positives from natural language descriptions.
 		if agentProseTypes[evt.Type] {
 			continue
 		}
+		texts = append(texts, reporting.EventTexts(evt.Output, evt.Error, evt.ToolArgs, evt.Content)...)
+	}
 
-		text := evt.Output + "\n" + evt.Error
-		for _, value := range evt.ToolArgs {
-			text += "\n" + value
-		}
-		// Include Content only for non-prose events (e.g., tool_call Content
-		// may contain a command summary). Agent messages are already filtered.
-		if evt.Content != "" {
-			text += "\n" + evt.Content
-		}
+	for _, text := range texts {
 		lower := strings.ToLower(text)
 
 		for _, ip := range ipv4Re.FindAllString(text, -1) {
@@ -953,7 +948,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 		if p.Reason != "" && !settled {
 			label += " — " + p.Reason
 		}
-		pdf.CellFormat(145, 7, label, "", 0, "L", false, 0, "")
+		pdf.CellFormat(145, 7, fitCell(label, 145), "", 0, "L", false, 0, "")
 		pdf.SetFont("Helvetica", "B", 7)
 		switch {
 		case executed:
