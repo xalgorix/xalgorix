@@ -29,7 +29,6 @@ Most scanners detect. Xalgorix proves. An autonomous AI penetration testing agen
 - [How it works](#how-it-works)
 - [Why Xalgorix](#why-xalgorix) and [how it compares](#how-it-compares)
 - [Use cases](#use-cases) and [features](#features)
-- [Free pull request reviews](#free-pull-request-reviews)
 - [Self-hosted or Xalgorix Cloud](#self-host-or-cloud)
 - [Installation](#installation): one line, Go, Docker, Kubernetes, source
 - [Configuration](#configuration): models, gateways, integrations, login
@@ -162,14 +161,6 @@ This is a directional comparison. Nuclei and ZAP are excellent at what they do; 
 | Integrations | Discord and Telegram notifications, AgentMail test inboxes for verification emails and one-time codes |
 | Configuration | Model, notifications, proxy, runtime, browser, login, rate limits and resources, all from the dashboard |
 | Safe defaults | Local only until you set a login, and a limit on parallel scans that follows the machine's resources |
-
-## Free pull request reviews
-
-The **[Xalgorix GitHub App](https://github.com/apps/xalgorix)** reads the diff of every pull request and comments a security review on it: injection, broken auth and IDOR, SSRF, secrets and unsafe patterns. It updates its comment on new commits, and `@xalgorix review` runs it again. It is free, with no workflow file, API key or account.
-
-<a href="https://github.com/apps/xalgorix/installations/new"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/button-github-app-dark.svg" /><img src="assets/button-github-app-light.svg" alt="Add it to GitHub" height="40" /></picture></a>
-
-Need merge gating, or a full pentest of the running app? Start a [Cloud scan from your CI](https://www.xalgorix.com/docs/api?utm_source=github&utm_medium=readme&utm_campaign=gh_app_to_cloud&utm_content=app_block_ci) with the REST API and gate on verified findings at the severity you choose.
 
 <a name="self-host-or-cloud"></a>
 
@@ -808,7 +799,7 @@ Yes. `xalgorix --source ./my-app --code-scan review` audits the code and traces 
 
 ### Can I run Xalgorix in CI or on a schedule?
 
-Yes. Run it as a service with `xalgorix --start`, schedule scans from the dashboard, and send findings to Discord or Telegram. Automation can call the [REST API](#api) with a machine token (`XALGORIX_API_TOKEN`). For a security review on every pull request, install the free [Xalgorix GitHub App](https://github.com/apps/xalgorix).
+Yes. Run it as a service with `xalgorix --start`, schedule scans from the dashboard, and send findings to Discord or Telegram. Automation can call the [REST API](#api) with a machine token (`XALGORIX_API_TOKEN`). To scan a deployed URL from a workflow, use the [Xalgorix scan action](https://github.com/xalgorix/scan-action) with Xalgorix Cloud.
 
 ### Is it legal to use Xalgorix?
 
@@ -822,7 +813,6 @@ Xalgorix is released under the Apache License 2.0. See [LICENSE](LICENSE).
 
 - [Documentation](https://docs.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_docs&utm_content=links_table)
 - [Xalgorix Cloud](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table), [pricing](https://www.xalgorix.com/pricing?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table_pricing) and a [sample report](https://www.xalgorix.com/sample?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table_sample)
-- [GitHub App](https://github.com/apps/xalgorix) for free pull request reviews
 - [Discussions](https://github.com/xalgorix/xalgorix/discussions) for questions, [issues](https://github.com/xalgorix/xalgorix/issues) for bugs
 - [Security policy](SECURITY.md) and [disclosure program](https://www.xalgorix.com/vdp)
 - [Buy us a coffee](https://buymeacoffee.com/xalgord)

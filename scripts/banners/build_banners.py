@@ -269,7 +269,6 @@ BUTTONS = {
     "quick-start": ("Quick start", True),
     "docs": ("Read the docs", False),
     "cloud": ("Try it in the cloud", False),
-    "github-app": ("Add it to GitHub", True),
     "cloud-scan": ("Start a cloud scan", True),
     "sample-report": ("See a sample report", False),
 }
