@@ -73,6 +73,23 @@ func DisplayText(value string, fallback string, max int) string {
 	return value
 }
 
+// FitText shortens s with an ellipsis until measure reports that it is at
+// most width wide. Character limits alone cannot keep a table cell inside its
+// column, because characters differ in width.
+func FitText(measure func(string) float64, s string, width float64) string {
+	if measure(s) <= width {
+		return s
+	}
+	runes := []rune(strings.TrimSuffix(s, "..."))
+	for len(runes) > 0 {
+		runes = runes[:len(runes)-1]
+		if short := strings.TrimRight(string(runes), " ") + "..."; measure(short) <= width {
+			return short
+		}
+	}
+	return ""
+}
+
 // HostLabel extracts a hostname from a target string. It tolerates targets
 // without a scheme (re-parses with https:// prepended) and ultimately
 // falls back to a slash-trimmed copy of the original target.

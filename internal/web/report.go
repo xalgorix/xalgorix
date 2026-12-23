@@ -563,6 +563,11 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 		pdf.Rect(x, y, w, h, "F")
 	}
 
+	// Helper: shorten table text to the width of its cell
+	fitCell := func(text string, w float64) string {
+		return reporting.FitText(pdf.GetStringWidth, text, w-2*pdf.GetCellMargin())
+	}
+
 	drawStrokeRect := func(x, y, w, h float64, c [3]int) {
 		pdf.SetDrawColor(c[0], c[1], c[2])
 		pdf.Rect(x, y, w, h, "D")
@@ -1115,16 +1120,28 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 
 	// ─── FINDINGS SUMMARY TABLE ──────────────────────────
 	if len(scan.Vulns) > 0 {
-		pdf.AddPage()
-		drawRect(0, 0, 210, 297, darkBg)
-		drawRect(0, 0, 210, 1.5, coral)
+		// The timestamps above often fill only part of their page. Continue
+		// there when the heading and the first rows fit.
+		summaryH := 50 + 7*float64(min(len(scan.Vulns), 5))
+		if pdf.GetY()+summaryH > 275 {
+			pdf.AddPage()
+			drawRect(0, 0, 210, 297, darkBg)
+			drawRect(0, 0, 210, 1.5, coral)
 
-		pdf.SetY(15)
-		pdf.SetFont("Helvetica", "B", 22)
-		setColor(coral)
-		pdf.CellFormat(190, 12, tr("Findings Summary"), "", 1, "L", false, 0, "")
-		drawRect(10, pdf.GetY()+2, 50, 0.8, coral)
-		pdf.Ln(8)
+			pdf.SetY(15)
+			pdf.SetFont("Helvetica", "B", 22)
+			setColor(coral)
+			pdf.CellFormat(190, 12, tr("Findings Summary"), "", 1, "L", false, 0, "")
+			drawRect(10, pdf.GetY()+2, 50, 0.8, coral)
+			pdf.Ln(8)
+		} else {
+			pdf.Ln(10)
+			pdf.SetFont("Helvetica", "B", 16)
+			setColor(coral)
+			pdf.CellFormat(190, 10, tr("Findings Summary"), "", 1, "L", false, 0, "")
+			drawRect(10, pdf.GetY()+1, 50, 0.8, teal)
+			pdf.Ln(6)
+		}
 
 		pdf.SetFont("Helvetica", "", 8)
 		setColor(white)
@@ -1142,7 +1159,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 		pdf.CellFormat(68, 6, tr("FINDING"), "", 0, "L", false, 0, "")
 		pdf.CellFormat(20, 6, tr("SEVERITY"), "", 0, "C", false, 0, "")
 		pdf.CellFormat(14, 6, "CVSS", "", 0, "C", false, 0, "")
-		pdf.CellFormat(40, 6, "CVE", "", 0, "L", false, 0, "")
+		pdf.CellFormat(38, 6, "CVE", "", 0, "L", false, 0, "")
 		pdf.CellFormat(18, 6, "CWE", "", 0, "L", false, 0, "")
 		pdf.CellFormat(20, 6, "OWASP", "", 0, "L", false, 0, "")
 		pdf.Ln(8)
@@ -1179,7 +1196,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			if titleRunes := []rune(titleStr); len(titleRunes) > 40 {
 				titleStr = string(titleRunes[:37]) + "..."
 			}
-			pdf.CellFormat(68, 7, titleStr, "", 0, "L", false, 0, "")
+			pdf.CellFormat(68, 7, fitCell(titleStr, 68), "", 0, "L", false, 0, "")
 
 			pdf.SetFont("Helvetica", "B", 7)
 			pdf.SetTextColor(sc[0], sc[1], sc[2])
@@ -1201,20 +1218,20 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			if cveStr == "" {
 				cveStr = "—"
 			}
-			pdf.CellFormat(40, 7, cveStr, "", 0, "L", false, 0, "")
+			pdf.CellFormat(38, 7, fitCell(cveStr, 38), "", 0, "L", false, 0, "")
 
 			setColor(teal)
 			cweStr := mappings.CWEID
 			if cweStr == "" {
 				cweStr = "—"
 			}
-			pdf.CellFormat(18, 7, cweStr, "", 0, "L", false, 0, "")
+			pdf.CellFormat(18, 7, fitCell(cweStr, 18), "", 0, "L", false, 0, "")
 
 			owaspStr := mappings.OWASP
 			if owaspStr == "" {
 				owaspStr = "—"
 			}
-			pdf.CellFormat(20, 7, owaspStr, "", 1, "L", false, 0, "")
+			pdf.CellFormat(20, 7, fitCell(owaspStr, 20), "", 1, "L", false, 0, "")
 		}
 
 		// ─── VULNERABILITY DETAILS ─────────────────────────────
@@ -1454,9 +1471,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					}
 					pdf.MultiCell(175, 4, content, "", "L", false)
 				} else {
-					setColor(white)
-					pdf.SetX(14)
-					pdf.MultiCell(182, 5, sec.content, "", "L", false)
+					reporting.LayoutProse(pdf, sec.content, 182, 9).Draw(pdf, 14, 5, white, cyan)
 				}
 				pdf.Ln(4)
 			}
@@ -1611,7 +1626,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			if cweStr == "" {
 				cweStr = "—"
 			}
-			pdf.CellFormat(22, 7, cweStr, "", 0, "L", false, 0, "")
+			pdf.CellFormat(22, 7, fitCell(cweStr, 22), "", 0, "L", false, 0, "")
 
 			setColor(white)
 			pdf.SetFont("Helvetica", "", 7)
@@ -1622,14 +1637,14 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			if cweRunes := []rune(cweName); len(cweRunes) > 48 {
 				cweName = string(cweRunes[:45]) + "..."
 			}
-			pdf.CellFormat(80, 7, cweName, "", 0, "L", false, 0, "")
+			pdf.CellFormat(80, 7, fitCell(cweName, 80), "", 0, "L", false, 0, "")
 
 			setColor(gray)
 			titleStr := v.Title
 			if titleRunes := []rune(titleStr); len(titleRunes) > 38 {
 				titleStr = string(titleRunes[:35]) + "..."
 			}
-			pdf.CellFormat(63, 7, titleStr, "", 1, "L", false, 0, "")
+			pdf.CellFormat(63, 7, fitCell(titleStr, 63), "", 1, "L", false, 0, "")
 		}
 
 		pdf.Ln(8)
