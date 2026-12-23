@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+- **The self-hosted dashboard has a new design.** Every page is rebuilt on one set of components: black or near-white surfaces, thin borders, compact rows, and red only for critical findings and destructive actions. It works from phone to wide desktop, in dark and light, with the keyboard, and in English and Chinese.
+  - New events, findings and numbers move into place once and then stay still. With reduced motion switched on in the operating system, nothing moves.
+  - A finding opens in a side panel, with the previous and next one in reach. New scan and schedules show what is required first and fold the options away with their current value showing.
+  - Stopping, deleting and running a schedule by hand now ask first. A setting that could not be saved says why.
+  - Fonts and icons ship with the scanner, so the dashboard still loads nothing from outside.
+  - Addresses, API calls, settings and scan behavior are unchanged.
+
 ### Fixed
 - **Hour-long terminal hangs and endless scans against dead targets.** Two engine reliability failure modes could silently burn an entire scan session with zero progress:
   1. **Wedged exec channel:** the tool-lease launch wait blocked unboundedly while launch capacity stayed saturated. Commands queued pre-launch sit outside the per-command timeout (which starts only after launch), so every `terminal_execute`/`python_action` call hung until the agent-level hard-timeout force-return — repeatedly, even for trivial commands. Lease acquisition is now bounded (10 minutes) and returns a typed `[THROTTLE]` result; an exec-channel circuit breaker caps `terminal_execute`/`python_action` at 3 minutes per call after two consecutive hard-timeouts until one succeeds, so a wedged execution backend costs minutes per attempt instead of hours. `ensureVenv()`'s un-timed `python3 -m venv` (executed pre-launch on every command) is bounded at 2 minutes.
