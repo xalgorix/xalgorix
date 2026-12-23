@@ -1,10 +1,10 @@
-"""Rebuild every README banner in assets/ from build_banners.py.
+"""Rebuild every README picture that build_banners.py draws.
 
     pip install fonttools brotli pillow playwright && playwright install chromium
     python3 scripts/banners/render.py
 
-Writes assets/hero.svg (dark), assets/hero-light.svg, assets/divider.svg,
-assets/social-preview.png (1280x640) and assets/banner.png (2172x724).
+Writes to assets/: the README headers (hero*.svg), the link buttons
+(button-*.svg), social-preview.png (1280x640) and banner.png (2172x724).
 After changing social-preview.png, upload it again in the repo's
 Settings -> General -> Social preview.
 """
@@ -30,10 +30,7 @@ async def shoot(svg, png, w, h, scale):
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(png))
         await browser.close()
-    # a 256-colour palette keeps the grain and halves the file size
-    Image.open(png).convert("RGB").quantize(
-        colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG
-    ).save(png)
+    Image.open(png).convert("RGB").quantize(colors=128, dither=Image.Dither.NONE).save(png, optimize=True)
 
 
 def main():
@@ -43,9 +40,8 @@ def main():
             [sys.executable, str(HERE / "build_banners.py"), str(HERE / "fonts"), str(HERE / "mark.path"), str(out)],
             check=True,
         )
-        shutil.copy(out / "hero-dark.svg", ASSETS / "hero.svg")
-        shutil.copy(out / "hero-light.svg", ASSETS / "hero-light.svg")
-        shutil.copy(out / "divider.svg", ASSETS / "divider.svg")
+        for svg in [*out.glob("hero*.svg"), *out.glob("button-*.svg")]:
+            shutil.copy(svg, ASSETS / svg.name)
         asyncio.run(shoot(out / "social-preview.svg", ASSETS / "social-preview.png", 1280, 640, 1))
         asyncio.run(shoot(out / "banner.svg", ASSETS / "banner.png", 1086, 362, 2))
     print("assets updated")
