@@ -1,9 +1,11 @@
+<p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/hero-phone-dark.svg" />
   <source media="(max-width: 600px)" srcset="assets/hero-phone-light.svg" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg" />
   <img src="assets/hero-light.svg" alt="Find what matters. Prove what breaks. Example: signed in as Alice, a request for invoice 1043 returns Bob's. Xalgorix finds it, exploits it, has a separate verifier repeat it, and reports it as critical and verified." width="100%" />
 </picture>
+</p>
 
 # Xalgorix, the open-source AI pentester that proves vulnerabilities
 
@@ -76,10 +78,14 @@ Prefer Docker, Go, Kubernetes or a source build? See [Installation](#installatio
 
 Start scans, watch them work, read findings and download reports from one local page. It works in dark and light, on a phone, and in English and Chinese.
 
+<p>
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/dashboard-phone-dark.webp" />
+  <source media="(max-width: 600px)" srcset="assets/dashboard-phone-light.webp" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.webp" />
   <img src="assets/dashboard-light.webp" alt="Xalgorix self-hosted AI pentesting dashboard: running scans with their current phase, findings by severity and what needs attention" width="100%" />
 </picture>
+</p>
 
 The targets and findings in these pictures are examples.
 
@@ -90,17 +96,25 @@ The targets and findings in these pictures are examples.
 3. **Re-test.** A separate verifier repeats each finding on its own. What it can't settle is marked for review and never presented as confirmed.
 4. **Report.** You get severity, CVSS score, evidence, steps to reproduce and a fix, in the dashboard and as a branded PDF.
 
+<p>
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/scan-phone-dark.webp" />
+  <source media="(max-width: 600px)" srcset="assets/scan-phone-light.webp" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/scan-dark.webp" />
   <img src="assets/scan-light.webp" alt="A running Xalgorix scan in phase 6 of 22: finished phases are ticked, active ones are marked, and one that does not apply is skipped" width="100%" />
 </picture>
+</p>
 
 Every finding shows where it is, how bad it is and how it was verified:
 
+<p>
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/finding-phone-dark.webp" />
+  <source media="(max-width: 600px)" srcset="assets/finding-phone-light.webp" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/finding-dark.webp" />
-  <img src="assets/finding-light.webp" alt="A verified Xalgorix finding: critical SQL injection with CVSS 9.8, its endpoint, CWE and OWASP class, how it was verified, and a plain description" width="100%" />
+  <img src="assets/finding-light.webp" alt="A verified Xalgorix finding: critical SQL injection with CVSS 9.8, its endpoint, CWE and OWASP class, how it was verified, and a plain description" width="672" />
 </picture>
+</p>
 
 <a name="-why-xalgorix"></a>
 
@@ -163,10 +177,14 @@ Need merge gating, or a full pentest of the running app? Start a [Cloud scan fro
 
 Xalgorix is free and open source, and you can self-host it forever. [Xalgorix Cloud](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=compare_intro) runs the same engine for people who would rather not manage LLM keys, token bills, a large privileged container or their own callback server.
 
+<p>
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/cloud-phone-dark.webp" />
+  <source media="(max-width: 600px)" srcset="assets/cloud-phone-light.webp" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/cloud-dark.webp" />
   <img src="assets/cloud-light.webp" alt="Xalgorix Cloud dashboard: a running scan, open issues, a security score, and the issues that need attention with their proof" width="100%" />
 </picture>
+</p>
 
 | | **Self-hosted**, this repo | **[Xalgorix Cloud](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=compare_table_header)** |
 | --- | --- | --- |
