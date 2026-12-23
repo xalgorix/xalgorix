@@ -1,6 +1,10 @@
 package web
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/xalgord/xalgorix/v4/internal/reporting"
+)
 
 // VulnMappings holds inferred security framework references for a vulnerability.
 type VulnMappings struct {
@@ -193,10 +197,10 @@ func InferVulnMappings(v VulnSummary) VulnMappings {
 		m.CWEName = cweIDToName[v.CWE] // empty string if unknown — fine
 	}
 
-	// If agent already provided OWASP, use it with direct name lookup
-	if v.OWASP != "" {
-		m.OWASP = v.OWASP
-		m.OWASPName = owaspIDToName[v.OWASP]
+	// If agent already provided OWASP, use its category
+	if id := reporting.OWASPCategoryID(v.OWASP); id != "" {
+		m.OWASP = id
+		m.OWASPName = owaspIDToName[id]
 	}
 
 	// Infer from keywords if not already set
@@ -225,6 +229,11 @@ func InferVulnMappings(v VulnSummary) VulnMappings {
 			m.OWASP = owasp.ID
 			m.OWASPName = owasp.Name
 		}
+	}
+
+	// Not a 2021 category and nothing to infer one from: show it as given
+	if m.OWASP == "" {
+		m.OWASP = strings.TrimSpace(v.OWASP)
 	}
 
 	return m

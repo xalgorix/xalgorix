@@ -1,6 +1,11 @@
 package reporting
 
-import "strings"
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
 
 // Mappings holds inferred security framework references for a single
 // vulnerability — CWE id and name, OWASP Top 10 (2021) category id and
@@ -184,6 +189,36 @@ func inferVulnType(title, description string) string {
 	return ""
 }
 
+// owaspIDRe matches an OWASP Top 10 category ID and, if one follows, the
+// year of the edition it belongs to: "A03", "A03:2021", "A3-2017".
+var owaspIDRe = regexp.MustCompile(`(?i)\bA0?(10|[1-9])\b(?:\W{0,3}(20\d\d)\b)?`)
+
+// OWASPCategoryID returns the OWASP Top 10 (2021) category ID, such as "A03",
+// for an agent-provided category like "A03:2021 - Injection". Other editions
+// number the categories differently, so an ID from one of them only counts
+// when the category name is also given. Returns "" if value names no 2021
+// category.
+func OWASPCategoryID(value string) string {
+	id, year := "", ""
+	if m := owaspIDRe.FindStringSubmatch(value); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		id, year = fmt.Sprintf("A%02d", n), m[2]
+	}
+	if id != "" && year == "2021" {
+		return id
+	}
+	lower := strings.ToLower(value)
+	for _, cat := range OWASPCategories {
+		if strings.Contains(lower, strings.ToLower(owaspIDToName[cat.ID])) {
+			return cat.ID
+		}
+	}
+	if year == "" {
+		return id
+	}
+	return ""
+}
+
 // InferMappings derives CWE, OWASP, and PTES mappings for a vulnerability.
 // If the Vuln already has CWE/OWASP populated (agent-provided), those
 // values take priority. Otherwise, keyword-based inference is used.
@@ -196,10 +231,10 @@ func InferMappings(v Vuln) Mappings {
 		m.CWEName = cweIDToName[v.CWE] // empty string if unknown — fine
 	}
 
-	// If agent already provided OWASP, use it with direct name lookup
-	if v.OWASP != "" {
-		m.OWASP = v.OWASP
-		m.OWASPName = owaspIDToName[v.OWASP]
+	// If agent already provided OWASP, use its category
+	if id := OWASPCategoryID(v.OWASP); id != "" {
+		m.OWASP = id
+		m.OWASPName = owaspIDToName[id]
 	}
 
 	// Infer from keywords if not already set
@@ -228,6 +263,11 @@ func InferMappings(v Vuln) Mappings {
 			m.OWASP = owasp.ID
 			m.OWASPName = owasp.Name
 		}
+	}
+
+	// Not a 2021 category and nothing to infer one from: show it as given
+	if m.OWASP == "" {
+		m.OWASP = strings.TrimSpace(v.OWASP)
 	}
 
 	return m
