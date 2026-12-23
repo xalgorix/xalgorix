@@ -8,10 +8,10 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,11 +363,10 @@ func TestReportFindingsSummaryStartsOnPageWithRoom(t *testing.T) {
 // boxes, but they get the width they have in a Chinese font, one em.
 func useTestCJKFont(t *testing.T) {
 	t.Helper()
-	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/go-pdf/fpdf").Output()
-	if err != nil {
-		t.Fatalf("finding the fpdf module: %v", err)
-	}
-	font, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "font", "DejaVuSansCondensed.ttf"))
+	// Ask the binary where fpdf's source is. The go command cannot tell: it
+	// looks for modules below HOME, which TestMain moves.
+	source, _ := runtime.FuncForPC(reflect.ValueOf(fpdf.New).Pointer()).FileLine(0)
+	font, err := os.ReadFile(filepath.Join(filepath.Dir(source), "font", "DejaVuSansCondensed.ttf"))
 	if err != nil {
 		t.Fatal(err)
 	}
