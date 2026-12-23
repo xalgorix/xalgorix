@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-pdf/fpdf"
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
 // reportPDF wraps *fpdf.Fpdf so the report generator can transparently render
@@ -36,6 +37,21 @@ func (p *reportPDF) SetFont(family, style string, size float64) {
 		return
 	}
 	p.Fpdf.SetFont(family, style, size)
+}
+
+// MultiCell shadows (*fpdf.Fpdf).MultiCell, which breaks lines at Chinese
+// characters as if they were spaces and so drops one at every break. In CJK
+// mode the text is broken into lines before fpdf sees it.
+func (p *reportPDF) MultiCell(w, h float64, txtStr, borderStr, alignStr string, fill bool) {
+	if p.cjkFamily != "" {
+		txtStr = strings.Join(p.wrap(txtStr, w), "\n")
+	}
+	p.Fpdf.MultiCell(w, h, txtStr, borderStr, alignStr, fill)
+}
+
+// wrap breaks text into the lines of a cell of width w, in the current font.
+func (p *reportPDF) wrap(text string, w float64) []string {
+	return reporting.WrapText(p.GetStringWidth, text, w-2*p.GetCellMargin(), 0)
 }
 
 // reportCJKFontFamily is the internal family name used for the embedded font.

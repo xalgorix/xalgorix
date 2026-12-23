@@ -622,7 +622,9 @@ func Generate(scan *Scan, opts Options) (string, error) {
 	// right. cols > 1 lays the items out in a short-word grid (used for
 	// the technology list) instead of one item per line. Long lists
 	// split across multiple page-chunk cards (mirrors paginatedRows)
-	// instead of overflowing past a single card's bottom edge.
+	// instead of overflowing past a single card's bottom edge. Items too
+	// long for one line, such as URLs, wrap; only their first line gets a
+	// bullet.
 	listCard := func(kind, title string, items []string, cols int, accentColor [3]int) {
 		if len(items) == 0 {
 			return
@@ -633,7 +635,24 @@ func Generate(scan *Scan, opts Options) (string, error) {
 		lineH := 5.6
 		headerH := 11.0
 		colW := (cardW - 40) / float64(cols)
-		totalRows := (len(items) + cols - 1) / cols
+
+		type listLine struct {
+			text   string
+			bullet bool
+		}
+		var lines []listLine
+		pdf.SetFont("Helvetica", "", 8)
+		itemW := colW - 6 - 2*pdf.GetCellMargin()
+		for _, item := range items {
+			wrapped := []string{item}
+			if cols == 1 { // the grid holds short names, one per cell
+				wrapped = WrapText(pdf.GetStringWidth, item, itemW, MaxItemLines)
+			}
+			for i, text := range wrapped {
+				lines = append(lines, listLine{text, i == 0})
+			}
+		}
+		totalRows := (len(lines) + cols - 1) / cols
 
 		row := 0
 		first := true
@@ -654,6 +673,10 @@ func Generate(scan *Scan, opts Options) (string, error) {
 			if rows > totalRows-row {
 				rows = totalRows - row
 			}
+			// Do not split a wrapped item across two cards.
+			for rows > 1 && row+rows < totalRows && !lines[(row+rows)*cols].bullet {
+				rows--
+			}
 			bodyH := float64(rows)*lineH + 6
 			total := topPad + bodyH
 			card(marginX, y, cardW, total, border)
@@ -669,15 +692,17 @@ func Generate(scan *Scan, opts Options) (string, error) {
 			for r := 0; r < rows; r++ {
 				for c := 0; c < cols; c++ {
 					i := (row+r)*cols + c
-					if i >= len(items) {
+					if i >= len(lines) {
 						break
 					}
 					ix := marginX + 30 + float64(c)*colW
 					iy := y + topPad + float64(r)*lineH
-					drawRect(ix, iy+1.8, 1.3, 1.3, accentColor)
+					if lines[i].bullet {
+						drawRect(ix, iy+1.8, 1.3, 1.3, accentColor)
+					}
 					setColor(softWhite)
 					pdf.SetXY(ix+4, iy)
-					pdf.CellFormat(colW-6, lineH, items[i], "", 0, "L", false, 0, "")
+					pdf.CellFormat(colW-6, lineH, lines[i].text, "", 0, "L", false, 0, "")
 				}
 			}
 			row += rows
@@ -1175,7 +1200,7 @@ func Generate(scan *Scan, opts Options) (string, error) {
 			add("Technical Analysis", "chip", v.TechnicalAnalysis, false)
 			add("Proof of Concept", "search", v.PoCDescription, false)
 			add("PoC Script", "terminal", v.PoCScript, true)
-			add("Exploitation Proof", "target", v.ExploitationProof, true)
+			add("Exploitation Proof", "target", EvidenceText(v.ExploitationProof), true)
 			add("Remediation", "check", v.Remediation, false)
 			add("Suggested Fix", "check", v.Fix, false)
 

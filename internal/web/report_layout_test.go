@@ -3,13 +3,20 @@ package web
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/go-pdf/fpdf"
 
@@ -37,11 +44,30 @@ var (
 	pdfFontRe   = regexp.MustCompile(`/F([0-9a-f]{40}) (\d+) 0 R`)
 	pdfBaseRe   = regexp.MustCompile(`(\d+) 0 obj\n<</Type /Font\n/BaseFont /([A-Za-z-]+)`)
 	pdfOpRe     = regexp.MustCompile(`(?s)BT /F([0-9a-f]{40}) ([0-9.]+) Tf ET|BT ([0-9.-]+) ([0-9.-]+) Td \(((?:[^\\)]|\\.)*)\)\s*Tj ET`)
-	pdfEscapeRe = regexp.MustCompile(`(?s)\\(.)`)
+	pdfEscapeRe = regexp.MustCompile(`(?s)\\.`)
 )
 
-// readPDFText returns every string of a core-font PDF with its position,
-// width and font, in drawing order.
+// pdfUnescape decodes a string of a page: raw bytes for the core fonts, UTF-16
+// for an embedded one.
+func pdfUnescape(s string, embedded bool) string {
+	s = pdfEscapeRe.ReplaceAllStringFunc(s, func(e string) string {
+		if e == `\r` {
+			return "\r"
+		}
+		return e[1:]
+	})
+	if !embedded {
+		return s
+	}
+	units := make([]uint16, len(s)/2)
+	for i := range units {
+		units[i] = uint16(s[2*i])<<8 | uint16(s[2*i+1])
+	}
+	return string(utf16.Decode(units))
+}
+
+// readPDFText returns every string of a report with its position, width and
+// font, in drawing order. The font is empty for the embedded CJK font.
 func readPDFText(t *testing.T, path string) []pdfText {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -57,7 +83,7 @@ func readPDFText(t *testing.T, path string) []pdfText {
 		nameByID[m[1]] = nameByObject[m[2]]
 	}
 
-	measure := fpdf.New("P", "mm", "A4", "")
+	core, cjk := fpdf.New("P", "mm", "A4", ""), newReportPDF("zh-CN")
 	const ptPerMM = 72.0 / 25.4
 	num := func(s string) float64 {
 		f, err := strconv.ParseFloat(s, 64)
@@ -75,28 +101,36 @@ func readPDFText(t *testing.T, path string) []pdfText {
 			continue // not a compressed stream
 		}
 		content, err := io.ReadAll(zr)
-		if err != nil || !bytes.Contains(content, []byte("BT ")) {
+		if err != nil || !bytes.Contains(content, []byte(" Tf ET")) {
 			continue // not a page
 		}
 		page++
 		font := ""
+		measure := core
 		for _, op := range pdfOpRe.FindAllStringSubmatch(string(content), -1) {
 			if op[1] != "" {
-				font = nameByID[op[1]]
+				if font = nameByID[op[1]]; font == "" {
+					measure = cjk.Fpdf
+					cjk.SetFont("", "", num(op[2]))
+					continue
+				}
+				measure = core
 				family, style, _ := strings.Cut(font, "-")
 				style = strings.NewReplacer("Bold", "B", "Oblique", "I").Replace(style)
 				measure.SetFont(family, style, num(op[2]))
 				continue
 			}
-			text := pdfEscapeRe.ReplaceAllString(op[5], "$1")
+			text := pdfUnescape(op[5], font == "")
 			out = append(out, pdfText{
 				page: page, x: num(op[3]) / ptPerMM, y: 297 - num(op[4])/ptPerMM,
 				w: measure.GetStringWidth(text), font: font, text: text,
 			})
 		}
 	}
-	if err := measure.Error(); err != nil {
-		t.Fatalf("measuring report text: %v", err)
+	for _, measure := range []*fpdf.Fpdf{core, cjk.Fpdf} {
+		if err := measure.Error(); err != nil {
+			t.Fatalf("measuring report text: %v", err)
+		}
 	}
 	if len(out) == 0 {
 		t.Fatal("no text found in the report")
@@ -136,15 +170,7 @@ func pdfRow(texts []pdfText, p pdfText) []pdfText {
 // whatever fonts the machine has.
 func forEachReportRenderer(t *testing.T, scan *ScanRecord, fn func(t *testing.T, texts []pdfText)) {
 	t.Helper()
-	t.Run("english", func(t *testing.T) {
-		dir := t.TempDir()
-		s := &Server{dataDir: dir, cfg: &config.Config{Language: config.DefaultLanguage}}
-		path, err := s.generateReportAt(scan, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fn(t, readPDFText(t, path))
-	})
+	t.Run("english", func(t *testing.T) { fn(t, englishReport(t, scan)) })
 	t.Run("localized", func(t *testing.T) {
 		s := &Server{dataDir: t.TempDir()}
 		path, err := s.generateReport(scan)
@@ -330,4 +356,260 @@ func TestReportFindingsSummaryStartsOnPageWithRoom(t *testing.T) {
 			})
 		})
 	}
+}
+
+// useTestCJKFont makes Chinese reports use a font that is always available:
+// one that ships with fpdf. It has no Chinese characters, so it draws them as
+// boxes, but they get the width they have in a Chinese font, one em.
+func useTestCJKFont(t *testing.T) {
+	t.Helper()
+	// Ask the binary where fpdf's source is. The go command cannot tell: it
+	// looks for modules below HOME, which TestMain moves.
+	source, _ := runtime.FuncForPC(reflect.ValueOf(fpdf.New).Pointer()).FileLine(0)
+	font, err := os.ReadFile(filepath.Join(filepath.Dir(source), "font", "DejaVuSansCondensed.ttf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := func(name string) []byte {
+		for i := range int(binary.BigEndian.Uint16(font[4:])) {
+			if entry := font[12+16*i:]; string(entry[:4]) == name {
+				return font[binary.BigEndian.Uint32(entry[8:]):]
+			}
+		}
+		t.Fatalf("the test font has no %s table", name)
+		return nil
+	}
+	// The first glyph stands for every missing one. Its width becomes the em size.
+	copy(table("hmtx")[:2], table("head")[18:20])
+
+	path := filepath.Join(t.TempDir(), "font.ttf")
+	if err := os.WriteFile(path, font, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XALGORIX_PDF_CJK_FONT", path)
+	resetFont := func() { cjkFontOnce, cjkFontBytes = sync.Once{}, nil }
+	resetFont()
+	t.Cleanup(resetFont)
+
+	pdf := newReportPDF("zh-CN")
+	pdf.SetFont("Helvetica", "", 10)
+	if got, want := pdf.GetStringWidth("安全"), 2*10*25.4/72; math.Abs(got-want) > 0.01 {
+		t.Fatalf("two Chinese characters are %.2f mm wide in the test font, want %.2f mm", got, want)
+	}
+}
+
+func englishReport(t *testing.T, scan *ScanRecord) []pdfText {
+	t.Helper()
+	return reportText(t, scan, config.DefaultLanguage)
+}
+
+func chineseReport(t *testing.T, scan *ScanRecord) []pdfText {
+	t.Helper()
+	useTestCJKFont(t)
+	return reportText(t, scan, "zh-CN")
+}
+
+// reportText renders the report that a download returns, and reads its text.
+func reportText(t *testing.T, scan *ScanRecord, language string) []pdfText {
+	t.Helper()
+	dir := t.TempDir()
+	s := &Server{dataDir: dir, cfg: &config.Config{Language: language}}
+	path, err := s.generateReportAt(scan, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return readPDFText(t, path)
+}
+
+// setStrings sets every string that v holds, at any depth.
+func setStrings(v reflect.Value, text string) {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(text)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			setStrings(v.Field(i), text)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			setStrings(v.Index(i), text)
+		}
+	case reflect.Map:
+		for _, key := range v.MapKeys() {
+			if v.Type().Elem().Kind() == reflect.String {
+				v.SetMapIndex(key, reflect.ValueOf(text))
+			}
+		}
+	}
+}
+
+// PDF fonts end at U+FFFF, and fpdf panics on anything above, such as emoji.
+func TestChineseReportAcceptsEmoji(t *testing.T) {
+	const emoji = "https://a.example/🔥"
+	count := func(texts []pdfText) int {
+		n := 0
+		for _, p := range texts {
+			n += strings.Count(p.text, "https://a.example/?")
+		}
+		return n
+	}
+
+	t.Run("title", func(t *testing.T) {
+		scan := layoutScan(VulnSummary{Title: emoji, Severity: "high", CVSS: 8.1})
+		// Timestamps, Findings Summary, Vulnerability Details and CWE table.
+		if got := count(chineseReport(t, scan)); got != 4 {
+			t.Errorf("the title is drawn %d times, want 4", got)
+		}
+		if got := scan.Vulns[0].Title; got != emoji {
+			t.Errorf("the report changed the title in the scan record to %q", got)
+		}
+	})
+	t.Run("every field", func(t *testing.T) {
+		scan := layoutScan(VulnSummary{CVSS: 9.8}, VulnSummary{Verified: true})
+		scan.PhaseStatus = map[string]string{"1": ""}
+		scan.PhaseReasons = map[string]string{"1": ""}
+		scan.Events = []WSEvent{{ToolArgs: map[string]string{"command": ""}}}
+		setStrings(reflect.ValueOf(scan).Elem(), emoji)
+		scan.ID = "emoji"
+		scan.PhaseStatus["1"] = "blocked"
+		scan.Events[0].Type, scan.Events[0].ToolName = "tool_call", "terminal_execute"
+		if got := count(chineseReport(t, scan)); got < 30 {
+			t.Errorf("the text around the emoji is drawn %d times, want it in every field", got)
+		}
+	})
+}
+
+// fpdf's MultiCell drops the Chinese character at which it breaks a line.
+func TestChineseReportKeepsEveryCharacter(t *testing.T) {
+	long := strings.Repeat("攻击者无需登录即可读取其他用户的订单与地址信息", 8)
+	scan := layoutScan(VulnSummary{Title: "越权访问", Severity: "high", CVSS: 8.1, PoCScript: long, ExploitationProof: long})
+	scan.CompanyName = "示例电子商务科技有限公司华东区域安全运营中心"
+	scan.Target = "https://shop.acme.example/订单查询"
+	scan.Events = []WSEvent{{Type: "tool_result", Output: "acme.example. 300 IN TXT " + long[:len("攻")*50]}}
+
+	texts := chineseReport(t, scan)
+	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	var all strings.Builder
+	for _, p := range texts {
+		all.WriteString(squeeze(p.text))
+	}
+	want := map[string]string{
+		"company name": scan.CompanyName,
+		"narrative":    "The automated penetration test of " + scan.Target + " identified 1 vulnerabilities",
+		"DNS record":   "- acme.example. TXT " + long[:len("攻")*50],
+		"proof":        long,
+	}
+	for english, chinese := range reportTranslations["zh-CN"] {
+		if len(english) > 100 {
+			want[english[:40]] = chinese
+		}
+	}
+	for name, text := range want {
+		if !strings.Contains(all.String(), squeeze(text)) {
+			t.Errorf("%s: the report lost part of %q", name, text)
+		}
+	}
+	for _, p := range texts {
+		if p.right() > reportRightEdge {
+			t.Errorf("page %d: %q ends at %.1f mm, past the right edge at %.0f mm", p.page, p.text, p.right(), reportRightEdge)
+		}
+	}
+}
+
+// The box behind a code block is as tall as its text and never leaves the page,
+// so the limit on its lines must count them after Chinese text wraps.
+func TestChineseReportCodeFitsItsBox(t *testing.T) {
+	line := strings.Repeat("打印返回的订单数量并与正常请求比较", 5) + "\n"
+	scan := layoutScan(VulnSummary{Title: "越权访问", Severity: "high", CVSS: 8.1,
+		PoCScript: strings.Repeat(line, 40), ExploitationProof: "id"})
+	texts := chineseReport(t, scan)
+	first, last := findPDFText(t, texts, "POC SCRIPT"), findPDFText(t, texts, "... (truncated)")
+	if height := last.y - first.y; last.page != first.page || height > 150 {
+		t.Errorf("the code runs from page %d at %.0f mm to page %d at %.0f mm, want one box of at most 150 mm", first.page, first.y, last.page, last.y)
+	}
+}
+
+// A URL that takes two lines must not start on one page and end on the next.
+func TestReportKeepsWrappedURLTogether(t *testing.T) {
+	var command strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&command, "curl https://shop.acme.example/%02d?q=%s\n", i, strings.Repeat("a", 100))
+	}
+	for skip := range 2 { // whichever line of a URL the page ends on
+		scan := layoutScan()
+		scan.Events = []WSEvent{{Type: "tool_call", ToolName: "terminal_execute",
+			ToolArgs: map[string]string{"command": strings.Repeat("curl http://a.example\n", skip) + command.String()}}}
+		texts := englishReport(t, scan)
+		pages := 0
+		for i, p := range texts[1:] {
+			if p.page != texts[i].page && strings.Contains(p.text, "aaaa") {
+				pages++
+				if !strings.HasPrefix(p.text, "https://") {
+					t.Errorf("page %d starts with the end of a URL: %q", p.page, p.text)
+				}
+			}
+		}
+		if pages == 0 {
+			t.Error("no URL list continues on another page")
+		}
+	}
+}
+
+func TestReportURLListsStayOnThePage(t *testing.T) {
+	long := "https://shop.acme.example/api/v2/orders?filter=" + strings.Repeat("status%3Dopen%26", 18) + "end"
+	huge := "https://shop.acme.example/search?q=" + strings.Repeat("A", 5000)
+	short := "https://shop.acme.example/login"
+	scan := layoutScan()
+	scan.Events = []WSEvent{{
+		Type: "tool_call", ToolName: "terminal_execute",
+		ToolArgs: map[string]string{"command": "curl " + long + "\ncurl " + huge + "\ncurl " + short},
+	}}
+	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+		var all strings.Builder
+		for _, p := range texts {
+			all.WriteString(p.text)
+			if p.right() > reportRightEdge {
+				t.Errorf("page %d: text ends at %.1f mm, past the right edge at %.0f mm: %.60q", p.page, p.right(), reportRightEdge, p.text)
+			}
+		}
+		// Each URL is in "Observed URLs & Endpoints" and in "Tested Endpoints & URLs".
+		for _, u := range []string{long, short} {
+			if got := strings.Count(all.String(), u); got != 2 {
+				t.Errorf("%.60q is printed in full %d times, want 2", u, got)
+			}
+		}
+	})
+}
+
+func TestReportExploitationProofHasNoMarkdown(t *testing.T) {
+	proof := "**SQL injection in the search field:**\n" +
+		"```http\nGET /products?q=1/**/OR/**/1 HTTP/1.1\n```\n" +
+		"**Vulnerable code:**\n" +
+		"```python\n**not a label:** kept\nrun(**kwargs)\n```\n" +
+		"password=**** role=**admin**"
+	scan := layoutScan(VulnSummary{Title: "Search injection", Severity: "critical", CVSS: 9.8, ExploitationProof: proof})
+	want := []string{
+		"SQL injection in the search field:",
+		"GET /products?q=1/**/OR/**/1 HTTP/1.1",
+		"Vulnerable code:",
+		"**not a label:** kept",
+		"run(**kwargs)",
+		"password=**** role=**admin**",
+	}
+	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+		var got []string
+		for i, p := range texts {
+			if p.text == "EXPLOITATION PROOF" {
+				for _, line := range texts[i+1:] {
+					if line.font != "Courier" {
+						break
+					}
+					got = append(got, line.text)
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("the box prints\n%q\nwant\n%q", got, want)
+		}
+	})
 }
