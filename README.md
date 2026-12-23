@@ -425,11 +425,19 @@ xalgorix --source https://github.com/org/app.git --code-scan provision
 
 ### As a service
 
-Install and start it as a system service:
+The service runs as root and reads its settings from `/root/.xalgorix.env`, not from your own home folder. Run the setup once with `sudo`, and answer `n` when it offers to start the web UI:
+
+```bash
+sudo xalgorix --setup
+```
+
+Then install and start the service:
 
 ```bash
 sudo xalgorix --start
 ```
+
+The service comes back after a reboot. If `/root/.xalgorix.env` is missing, it can't start, and `--start` runs a plain background process instead, which ends at the next reboot.
 
 Follow the log:
 
@@ -799,7 +807,7 @@ Yes. `xalgorix --source ./my-app --code-scan review` audits the code and traces 
 
 ### Can I run Xalgorix in CI or on a schedule?
 
-Yes. Run it as a service with `xalgorix --start`, schedule scans from the dashboard, and send findings to Discord or Telegram. Automation can call the [REST API](#api) with a machine token (`XALGORIX_API_TOKEN`). To scan a deployed URL from a workflow, use the [Xalgorix scan action](https://github.com/xalgorix/scan-action) with Xalgorix Cloud.
+Yes. Run it [as a service](#as-a-service), schedule scans from the dashboard, and send findings to Discord or Telegram. Automation can call the [REST API](#api) with a machine token (`XALGORIX_API_TOKEN`). To scan a deployed URL from a workflow, use the [Xalgorix scan action](https://github.com/xalgorix/scan-action) with Xalgorix Cloud.
 
 ### Is it legal to use Xalgorix?
 
