@@ -66,10 +66,14 @@ func TestSanitizeScanForPDFDoesNotMutateOriginal(t *testing.T) {
 			Title:             "SQLi \u2014 dump",
 			ExploitationProof: "proof \u2192 done",
 		}},
+		PhaseReasons: map[string]string{"1": "stopped \u2014 kept"},
 	}
 	_ = sanitizeScanForPDF(orig)
 	if orig.Vulns[0].Title != "SQLi \u2014 dump" {
 		t.Fatalf("original Vuln.Title was mutated: %q", orig.Vulns[0].Title)
+	}
+	if orig.PhaseReasons["1"] != "stopped \u2014 kept" {
+		t.Fatalf("original phase reason was mutated: %q", orig.PhaseReasons["1"])
 	}
 	if !strings.Contains(orig.Target, "\u2014") {
 		t.Fatalf("original Target was mutated: %q", orig.Target)
