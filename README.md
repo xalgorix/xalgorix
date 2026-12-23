@@ -46,6 +46,10 @@ Most scanners detect. Xalgorix proves. An autonomous AI penetration testing agen
 
 ## Quick start
 
+Run the three commands below, or watch the whole setup in under four minutes, from an empty terminal to a first report:
+
+<a href="https://youtu.be/PSk2xDJ3BsQ"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/button-watch-setup-dark.svg" /><img src="assets/button-watch-setup-light.svg" alt="Watch the setup guide on YouTube" height="40" /></picture></a>
+
 Install the latest release on Linux or macOS:
 
 ```bash
@@ -820,6 +824,7 @@ Xalgorix is released under the Apache License 2.0. See [LICENSE](LICENSE).
 ## Links
 
 - [Documentation](https://docs.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_docs&utm_content=links_table)
+- [Setup guide video](https://youtu.be/PSk2xDJ3BsQ), 3:44, with chapters and subtitles
 - [Xalgorix Cloud](https://www.xalgorix.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table), [pricing](https://www.xalgorix.com/pricing?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table_pricing) and a [sample report](https://www.xalgorix.com/sample?utm_source=github&utm_medium=readme&utm_campaign=oss_to_cloud&utm_content=links_table_sample)
 - [Discussions](https://github.com/xalgorix/xalgorix/discussions) for questions, [issues](https://github.com/xalgorix/xalgorix/issues) for bugs
 - [Security policy](SECURITY.md) and [disclosure program](https://www.xalgorix.com/vdp)

@@ -271,6 +271,7 @@ BUTTONS = {
     "cloud": ("Try it in the cloud", False),
     "cloud-scan": ("Start a cloud scan", True),
     "sample-report": ("See a sample report", False),
+    "watch-setup": ("Watch the setup guide", False),
 }
 
 
