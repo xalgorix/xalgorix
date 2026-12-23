@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
+	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
@@ -207,9 +208,10 @@ func TestCollectSubdomains_EmptyRootYieldsNothing(t *testing.T) {
 	}
 }
 
-// In web mode scanctx.Default() is whichever scan was activated first, not
-// the discovery scan whose results are being collected. A subdomain list in
-// that other scan's work directory must not join this scan's inventory.
+// scanctx.Default() is never the discovery scan whose results are being
+// collected (its context is deactivated by then): it is another running scan
+// or a cli-default context. A subdomain list in that other scan's work
+// directory must not join this scan's inventory.
 func TestCollectSubdomains_IgnoresTheDefaultContextsWorkDir(t *testing.T) {
 	s := newTestServer(t, nil)
 	other := scanctx.New("collect-other-"+t.Name(), t.TempDir())
@@ -235,6 +237,49 @@ func TestCollectSubdomains_IgnoresTheDefaultContextsWorkDir(t *testing.T) {
 	got := s.collectSubdomains(own, "example.com", "")
 	if strings.Join(got, ",") != "api.example.com" {
 		t.Fatalf("collected %v, want only this scan's api.example.com", got)
+	}
+}
+
+// A resume passes no context ID: no discovery session runs in this process.
+// The notes fallback must read the notes the discovery saved in its scan
+// folder, not the process-default context's notes (another scan's).
+func TestCollectSubdomains_ResumeReadsTheScanFoldersNotes(t *testing.T) {
+	s := newTestServer(t, nil)
+	other := scanctx.New("collect-notes-other-"+t.Name(), t.TempDir())
+	scanctx.Activate(other)
+	t.Cleanup(func() { scanctx.Deactivate(other.ID) })
+
+	writeNotes := func(dir string, entries map[string]string) {
+		t.Helper()
+		data, err := json.Marshal(entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Give the process-default context (other, or one an earlier test left
+	// behind) a note that lists a host of the same root domain.
+	def := scanctx.Default()
+	foreign := t.TempDir()
+	writeNotes(foreign, map[string]string{"subdomains": "leak.example.com"})
+	notes.SetPersistPathForContext(def.ID, foreign)
+	if _, err := notes.LoadFromDiskForContext(def.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		notes.ResetNotesForContext(def.ID)
+		notes.SetPersistPathForContext(def.ID, "")
+	})
+
+	own := t.TempDir()
+	writeNotes(own, map[string]string{"discovered subdomains": "Found api.example.com and www.example.com"})
+	got := s.collectSubdomains(own, "example.com", "")
+	sort.Strings(got)
+	if strings.Join(got, ",") != "api.example.com,www.example.com" {
+		t.Fatalf("collected %v, want this scan's api.example.com,www.example.com", got)
 	}
 }
 
