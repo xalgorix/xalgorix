@@ -146,6 +146,7 @@ func TestEvidenceText(t *testing.T) {
 		{"open fence", "```json\n{}", "{}"},
 		{"label", "**Response:**\n**Status**: 200\n- **Body:** x", "Response:\nStatus: 200\n- Body: x"},
 		{"heading", "**Step 1 - log in**", "Step 1 - log in"},
+		{"Chinese label", "**响应：**\n**状态**：200", "响应：\n状态：200"},
 
 		// Everything else may be evidence and stays.
 		{"code on the opening line", "```GET /admin HTTP/1.1\nHost: a\n```", "GET /admin HTTP/1.1\nHost: a"},

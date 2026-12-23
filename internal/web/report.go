@@ -365,9 +365,8 @@ func (s reconReportSummary) hasData() bool {
 }
 
 var (
-	ipv4Re      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	dnsRecordRe = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\.?)\s+(?:\d+\s+)?(?:in\s+)?(a|aaaa|cname|mx|ns|txt|soa)\s+(\S[^\r\n]{0,159})`)
-	openPortRe  = regexp.MustCompile(`(?im)\b([0-9]{1,5})/(tcp|udp)\s+open\s+([^\s]+)?([^\r\n]{0,100})`)
+	ipv4Re     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	openPortRe = regexp.MustCompile(`(?im)\b([0-9]{1,5})/(tcp|udp)\s+open\s+([^\s]+)?([^\r\n]{0,100})`)
 )
 
 // agentProseTypes are event types that contain natural language from the agent
@@ -429,11 +428,8 @@ func collectReconReportSummary(events []WSEvent) reconReportSummary {
 			}
 		}
 
-		for _, match := range dnsRecordRe.FindAllStringSubmatch(text, -1) {
-			if len(match) == 4 {
-				record := fmt.Sprintf("%s %s %s", strings.TrimSpace(match[1]), strings.ToUpper(match[2]), strings.TrimSpace(match[3]))
-				addUnique(&summary.DNSRecords, seenDNS, record, 40)
-			}
+		for _, record := range reporting.DNSRecords(text) {
+			addUnique(&summary.DNSRecords, seenDNS, record, 40)
 		}
 
 		for _, match := range openPortRe.FindAllStringSubmatch(text, -1) {

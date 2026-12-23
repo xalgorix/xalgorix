@@ -239,7 +239,9 @@ func EvidenceText(text string) string {
 		if m := evidenceLabelRe.FindStringSubmatch(line); m != nil {
 			label, rest := m[2], strings.TrimSpace(m[3])
 			heading := rest == "" && strings.Contains(label, " ")
-			if heading || strings.HasSuffix(label, ":") || strings.HasPrefix(rest, ":") {
+			colon := strings.HasSuffix(label, ":") || strings.HasPrefix(rest, ":") ||
+				strings.HasSuffix(label, "：") || strings.HasPrefix(rest, "：") // the Chinese colon
+			if heading || colon {
 				line = m[1] + label + m[3]
 			}
 		}
