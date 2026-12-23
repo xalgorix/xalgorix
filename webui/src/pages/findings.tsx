@@ -149,13 +149,17 @@ export default function FindingsPage() {
     const items = unique
       .map((key) => {
         const [scanId, vulnId] = key.split(":");
-        return { scanId, vulnId };
+        return { key, scanId, vulnId };
       })
       .filter((item) => item.scanId && item.vulnId);
-    if (!(await remove(items))) return;
+    // A bulk delete that fails partway has still removed the findings before
+    // the failure: unselect those and refresh, so a retry starts at the rest.
+    const deleted = new Set((await remove(items)).map((item) => item.key));
+    if (!deleted.size) return;
+    const failed = new Set(items.map((item) => item.key).filter((k) => !deleted.has(k)));
     setSelectedIds((current) => {
       const next = new Set(current);
-      for (const k of unique) next.delete(k);
+      for (const k of unique) if (!failed.has(k)) next.delete(k);
       return next;
     });
     refreshAll();

@@ -48,6 +48,18 @@ export default function ScansPage() {
   const scans = data?.items ?? [];
   const totalItems = data?.total ?? 0;
 
+  // A delete can empty the page being shown while other pages still have
+  // scans: the server returns no rows for it but a total above zero. The
+  // table and its pager stay on screen then (not the "No scans yet" screen,
+  // which has no pager), and the page steps back to the last one with rows.
+  // The pager must stay mounted meanwhile: it syncs ?page= in the URL, and a
+  // remount would restore the old page from there.
+  const lastPage = Math.max(1, Math.ceil(totalItems / Math.max(1, pageSize)));
+  const pageEmptied = !!data && scans.length === 0 && page > 1;
+  useEffect(() => {
+    if (pageEmptied && !isPlaceholderData) setPage(Math.min(lastPage, page - 1));
+  }, [pageEmptied, isPlaceholderData, lastPage, page]);
+
   const visibleIds = useMemo(() => scans.map((s) => s.id), [scans]);
   const selectedVisibleCount = visibleIds.filter((id) =>
     selectedIds.has(id),
@@ -142,7 +154,7 @@ export default function ScansPage() {
           <div className="rounded-xl border border-border bg-card">
             <RowsSkeleton rows={8} />
           </div>
-        ) : scans.length === 0 ? (
+        ) : scans.length === 0 && totalItems === 0 ? (
           filtered ? (
             <EmptyState
               key="filtered"

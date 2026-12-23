@@ -3,14 +3,17 @@ import { useDeleteVuln } from "@/api/queries";
 import { confirmAction } from "@/components/ui/confirm";
 import { useI18n } from "@/i18n";
 
-/** Ask, delete one after the other, and say how it went. Resolves to whether
- * they are gone. */
+type FindingRef = { scanId: string; vulnId: string };
+
+/** Ask, delete one after the other, and say how it went. Resolves to the
+ * items that are gone (the same objects it was given): all of them, none
+ * when the user cancels, or those deleted before one failed. */
 export function useFindingDelete() {
   const { t } = useI18n();
   const del = useDeleteVuln();
 
-  async function remove(items: { scanId: string; vulnId: string }[]): Promise<boolean> {
-    if (!items.length) return false;
+  async function remove<T extends FindingRef>(items: T[]): Promise<T[]> {
+    if (!items.length) return [];
     const many = items.length > 1;
     const ok = await confirmAction({
       title: many
@@ -20,19 +23,23 @@ export function useFindingDelete() {
       action: t("common.delete"),
       destructive: true,
     });
-    if (!ok) return false;
+    if (!ok) return [];
+    const deleted: T[] = [];
     try {
-      for (const item of items) await del.mutateAsync(item);
+      for (const item of items) {
+        await del.mutateAsync(item);
+        deleted.push(item);
+      }
     } catch (err) {
       toast.error(t("common.deleteFailed"), {
         description: err instanceof Error ? err.message : undefined,
       });
-      return false;
+      return deleted;
     }
     toast.success(
       many ? t("finding.deletedMany", { n: items.length }) : t("finding.deleted"),
     );
-    return true;
+    return deleted;
   }
 
   return { remove, pending: del.isPending };

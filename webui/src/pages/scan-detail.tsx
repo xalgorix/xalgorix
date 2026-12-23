@@ -806,19 +806,26 @@ function FindingsTab({
 
   async function deleteVulns(keys: string[]) {
     const unique = new Map<string, { scanId: string; vulnId: string }>();
+    const itemOf = new Map<string, string>(); // selection key -> unique key
     for (const key of keys) {
       const finding = findingsByKey.get(key);
       if (!finding) continue;
       const sourceScanId = findingSourceScanId(scanId, finding);
-      unique.set(JSON.stringify([sourceScanId, finding.id]), {
-        scanId: sourceScanId,
-        vulnId: finding.id,
-      });
+      const id = JSON.stringify([sourceScanId, finding.id]);
+      unique.set(id, { scanId: sourceScanId, vulnId: finding.id });
+      itemOf.set(key, id);
     }
-    if (!(await remove([...unique.values()]))) return;
+    // A bulk delete that fails partway has still removed the findings before
+    // the failure: unselect those and keep the rest selected for a retry.
+    const deleted = new Set(await remove([...unique.values()]));
+    if (!deleted.size) return;
     setSelectedKeys((current) => {
       const next = new Set(current);
-      for (const key of keys) next.delete(key);
+      for (const key of keys) {
+        const id = itemOf.get(key);
+        const item = id === undefined ? undefined : unique.get(id);
+        if (!item || deleted.has(item)) next.delete(key);
+      }
       return next;
     });
   }
