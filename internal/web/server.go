@@ -1805,6 +1805,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitJSONBody(w, r)
 	var req ScanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
@@ -3460,6 +3461,7 @@ func (s *Server) handleRateLimit(w http.ResponseWriter, r *http.Request) {
 
 	case "POST":
 		// Update rate limit settings
+		limitJSONBody(w, r)
 		var req struct {
 			Requests int `json:"requests"`
 			Window   int `json:"window"`
@@ -3532,6 +3534,7 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 
 	case "POST":
 		// Update AgentMail settings
+		limitJSONBody(w, r)
 		var req struct {
 			Pod    string `json:"pod"`
 			APIKey string `json:"apiKey"`

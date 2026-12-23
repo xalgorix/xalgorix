@@ -17,6 +17,15 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/attacksurface"
 )
 
+// Upload body caps. ParseMultipartForm's argument only bounds in-memory
+// buffering (the rest spools to disk), so every handler that parses a
+// multipart body also caps the total request body with http.MaxBytesReader.
+const (
+	maxTargetsUpload      = 10 << 20 // 10MB
+	maxInstructionsUpload = 5 << 20  // 5MB
+	maxLogoUpload         = 5 << 20  // 5MB
+)
+
 // handleUploadTargets parses a text file with one target per line.
 func (s *Server) handleUploadTargets(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -24,6 +33,11 @@ func (s *Server) handleUploadTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ParseMultipartForm's argument only bounds in-memory buffering; the rest
+	// spools to disk. Cap the whole request body so a client cannot stream an
+	// arbitrarily large upload and fill the data dir (same guard as
+	// handleUploadContext).
+	r.Body = http.MaxBytesReader(w, r.Body, maxTargetsUpload)
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 		return
@@ -61,6 +75,7 @@ func (s *Server) handleUploadInstructions(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxInstructionsUpload)
 	if err := r.ParseMultipartForm(5 << 20); err != nil {
 		http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 		return
@@ -91,6 +106,7 @@ func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxLogoUpload)
 	if err := r.ParseMultipartForm(5 << 20); err != nil { // 5MB max
 		http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 		return

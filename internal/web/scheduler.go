@@ -303,6 +303,32 @@ func (s *Server) startScheduler() {
 	}
 }
 
+// scanRequestForSchedule builds the ScanRequest for a run of sch. The run is
+// machine-origin when the schedule is, and also whenever a machine API token
+// triggers it: a trigger starts a new scan from a client that never saw the
+// operator's dashboard, so it must get the same machine-origin limits as a
+// scan the token posts itself (no operator global target credentials, context
+// or source repo; see withoutOperatorScanDefaults). Without the caller term a
+// token could trigger an operator-created schedule and have the run inherit
+// the operator's global defaults.
+func scanRequestForSchedule(sch *ScanSchedule, machineCaller bool) ScanRequest {
+	return ScanRequest{
+		Targets:        append([]string(nil), sch.Targets...),
+		Instruction:    sch.Instruction,
+		ScanMode:       sch.ScanMode,
+		SeverityFilter: append([]string(nil), sch.SeverityFilter...),
+		Phases:         append([]int(nil), sch.Phases...),
+		ReconMode:      sch.ReconMode,
+		ScanIntensity:  sch.ScanIntensity,
+		CompanyName:    sch.CompanyName,
+		LogoPath:       sch.LogoPath,
+		DiscordWebhook: sch.DiscordWebhook,
+		Name:           sch.Name + " (Scheduled)",
+		Model:          sch.Model,
+		MachineOrigin:  sch.MachineOrigin || machineCaller,
+	}
+}
+
 // checkAndRunSchedules evaluates all schedules and launches due scans.
 func (s *Server) checkAndRunSchedules() {
 	defer safe.Recover("scheduler.tick", "")
@@ -319,21 +345,7 @@ func (s *Server) checkAndRunSchedules() {
 			if now.After(sch.NextRun) || now.Equal(sch.NextRun) {
 				log.Printf("[SCHEDULER] Triggering scheduled scan: %s (Targets: %v)", sch.Name, sch.Targets)
 
-				req := ScanRequest{
-					Targets:        sch.Targets,
-					Instruction:    sch.Instruction,
-					ScanMode:       sch.ScanMode,
-					SeverityFilter: sch.SeverityFilter,
-					Phases:         sch.Phases,
-					ReconMode:      sch.ReconMode,
-					ScanIntensity:  sch.ScanIntensity,
-					CompanyName:    sch.CompanyName,
-					LogoPath:       sch.LogoPath,
-					DiscordWebhook: sch.DiscordWebhook,
-					Name:           sch.Name + " (Scheduled)",
-					Model:          sch.Model,
-					MachineOrigin:  sch.MachineOrigin,
-				}
+				req := scanRequestForSchedule(sch, false)
 
 				scanCfg := *s.cfg
 				if sch.Model != "" {

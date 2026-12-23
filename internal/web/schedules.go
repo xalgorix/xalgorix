@@ -44,6 +44,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(list)
 		return
 	case http.MethodPost:
+		limitJSONBody(w, r)
 		var req ScanSchedule
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -120,22 +121,9 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Manually trigger the scan
-		req := ScanRequest{
-			Targets:        sch.Targets,
-			Instruction:    sch.Instruction,
-			ScanMode:       sch.ScanMode,
-			SeverityFilter: sch.SeverityFilter,
-			Phases:         sch.Phases,
-			ReconMode:      sch.ReconMode,
-			ScanIntensity:  sch.ScanIntensity,
-			CompanyName:    sch.CompanyName,
-			LogoPath:       sch.LogoPath,
-			DiscordWebhook: sch.DiscordWebhook,
-			Name:           sch.Name + " (Scheduled)",
-			Model:          sch.Model,
-			MachineOrigin:  sch.MachineOrigin,
-		}
+		// Manually trigger the scan. A machine-token trigger is machine-origin
+		// even for an operator-created schedule (see scanRequestForSchedule).
+		req := scanRequestForSchedule(sch, isMachineCaller(r.Context()))
 
 		scanCfg := *s.cfg
 		if sch.Model != "" {
@@ -167,6 +155,7 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPut:
 		machine := isMachineCaller(r.Context())
+		limitJSONBody(w, r)
 		var req ScanSchedule
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid request body", http.StatusBadRequest)

@@ -417,3 +417,26 @@ func TestScanSessionAgentMarksMachineTokenSourceUntrusted(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduleTriggerByMachineTokenIsMachineOrigin(t *testing.T) {
+	sch := &ScanSchedule{ID: "sched1", Name: "nightly", Targets: []string{"https://example.com"}}
+	if req := scanRequestForSchedule(sch, false); req.MachineOrigin {
+		t.Fatal("an operator-triggered operator schedule must not be machine-origin")
+	}
+	// A machine token triggering an operator-created schedule starts a new
+	// scan, so the run must carry the machine-origin limits: it must not
+	// inherit the operator's global target credentials, context or source.
+	if req := scanRequestForSchedule(sch, true); !req.MachineOrigin {
+		t.Fatal("a machine-token trigger of an operator schedule must be machine-origin")
+	}
+	sch.MachineOrigin = true
+	if req := scanRequestForSchedule(sch, false); !req.MachineOrigin {
+		t.Fatal("a machine-created schedule stays machine-origin when the scheduler fires it")
+	}
+	// The request must not alias the schedule's slices.
+	req := scanRequestForSchedule(sch, false)
+	req.Targets[0] = "https://mutated.example"
+	if sch.Targets[0] != "https://example.com" {
+		t.Fatal("scanRequestForSchedule must copy the schedule's slices")
+	}
+}

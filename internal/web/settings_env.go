@@ -266,6 +266,7 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		_ = json.NewEncoder(w).Encode(s.llmSettings(r.Context()))
 	case http.MethodPost:
+		limitJSONBody(w, r)
 		var req llmSettingsRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
@@ -583,6 +584,7 @@ func (s *Server) handleEnvironmentSettings(w http.ResponseWriter, r *http.Reques
 	case http.MethodGet:
 		_ = json.NewEncoder(w).Encode(s.environmentSettings(false))
 	case http.MethodPost:
+		limitJSONBody(w, r)
 		var req struct {
 			Values map[string]string `json:"values"`
 		}

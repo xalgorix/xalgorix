@@ -113,6 +113,7 @@ func (s *Server) handleKeyPool(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusOK, s.currentKeyPool())
 		return
 	case http.MethodPost:
+		limitJSONBody(w, r)
 		var body struct {
 			Keys []string `json:"keys"`
 		}

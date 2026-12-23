@@ -98,6 +98,7 @@ type saveKeyEntry struct {
 }
 
 func (s *Server) handleSaveProviderKeys(w http.ResponseWriter, r *http.Request) {
+	limitJSONBody(w, r)
 	var req saveProviderKeysRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
@@ -179,6 +180,7 @@ func (s *Server) handleSaveProviderKeys(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteProviderKey(w http.ResponseWriter, r *http.Request) {
+	limitJSONBody(w, r)
 	var req struct {
 		ProviderID string `json:"provider_id"`
 	}
@@ -217,6 +219,7 @@ func (s *Server) handleTestRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitJSONBody(w, r)
 	var req struct {
 		Model string `json:"model"`
 	}

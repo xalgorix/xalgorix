@@ -463,6 +463,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitJSONBody(w, r)
 	var creds struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
