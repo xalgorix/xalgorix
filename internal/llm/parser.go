@@ -72,11 +72,12 @@ var (
 	//     </｜DSML｜invoke>
 	//     </｜DSML｜function_calls>
 	// The body is the invoke/parameter vocabulary we already parse, only with a
-	// "｜DSML｜" namespace marker (fullwidth or ASCII bars) inside every tag and
+	// "｜DSML｜" namespace marker (one or more fullwidth or ASCII bars; some
+	// deepseek-chat builds double them, e.g. <｜｜DSML｜｜invoke …>) inside every tag and
 	// a string="true|false" type hint on parameters. Unrecognized, every turn
 	// counted as "no tool call" until the scan was force-stopped. Stripping the
 	// marker and the type hint reduces it to the supported <invoke> form.
-	dsmlTagRe        = regexp.MustCompile(`<(/?)\s*[|｜]\s*DSML\s*[|｜]\s*`)
+	dsmlTagRe        = regexp.MustCompile(`<(/?)\s*[|｜]+\s*DSML\s*[|｜]+\s*`)
 	dsmlStringAttrRe = regexp.MustCompile(`(<parameter\s+name=["'][^"']+["'])\s+string=["'](?:true|false)["']\s*>`)
 
 	// Space-attribute function form: <function name="X">...</function>. The
