@@ -28,7 +28,7 @@
   - Reasons in the English report's "Testing Methodology" table are cleaned like the rest of its text, so a dash prints as `-` instead of `â€”`.
   - In both the English and the localized report, a long reason is shortened instead of running over the status of its phase.
   - The recon lists are the same in every report of a scan. Which rows appeared could change from one report to the next.
-  - "DNS Records" no longer lists rows put together from two unrelated values, such as a score and the first words of a description.
+  - "DNS Records" lists only real records: the value must fit the record type, and nothing after it is printed. Before, any text that read like a record could appear there, such as a sentence with "a" after a host name.
 
 ### Fixed
 - **Full 22-phase methodology checklist restored as default.** Since v4.6.92 a compact professional checklist replaced it for non-CTF scans, causing shallow results (4-7 findings instead of 20-38). Professional mode is opt-in via XALGORIX_CHECKLIST=professional.

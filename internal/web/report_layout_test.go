@@ -485,7 +485,7 @@ func TestChineseReportKeepsEveryCharacter(t *testing.T) {
 	scan := layoutScan(VulnSummary{Title: "越权访问", Severity: "high", CVSS: 8.1, PoCScript: long, ExploitationProof: long})
 	scan.CompanyName = "示例电子商务科技有限公司华东区域安全运营中心"
 	scan.Target = "https://shop.acme.example/订单查询"
-	scan.Events = []WSEvent{{Type: "tool_result", Output: "acme.example. 300 IN TXT " + long[:len("攻")*50]}}
+	scan.Events = []WSEvent{{Type: "tool_result", Output: "acme.example. 300 IN TXT \"" + long[:len("攻")*50] + "\""}}
 
 	texts := chineseReport(t, scan)
 	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
@@ -496,7 +496,7 @@ func TestChineseReportKeepsEveryCharacter(t *testing.T) {
 	want := map[string]string{
 		"company name": scan.CompanyName,
 		"narrative":    "The automated penetration test of " + scan.Target + " identified 1 vulnerabilities",
-		"DNS record":   "- acme.example. TXT " + long[:len("攻")*50],
+		"DNS record":   "- acme.example. TXT \"" + long[:len("攻")*50] + "\"",
 		"proof":        long,
 	}
 	for english, chinese := range reportTranslations["zh-CN"] {

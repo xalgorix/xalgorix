@@ -92,3 +92,23 @@ func TestReportReconListsAreStable(t *testing.T) {
 		}
 	}
 }
+
+// Output that only reads like a DNS record can hold a secret.
+func TestReportDNSRecordsHoldNoOtherText(t *testing.T) {
+	scan := layoutScan()
+	scan.Events = []WSEvent{{Type: "tool_result", Output: "Logged in at shop.acme.example a session token was returned: SECRET\n" +
+		"CVSS 8.2\nA valid token is exposed: SECRET\n" +
+		"shop.acme.example.\t300\tIN\tA\t192.0.2.7\tSECRET\n"}}
+	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+		found := false
+		for _, p := range texts {
+			if strings.Contains(p.text, "SECRET") {
+				t.Errorf("page %d prints %q", p.page, p.text)
+			}
+			found = found || strings.HasSuffix(p.text, "shop.acme.example. A 192.0.2.7")
+		}
+		if !found {
+			t.Error("the real DNS record is missing")
+		}
+	})
+}
