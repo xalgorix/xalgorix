@@ -82,8 +82,23 @@ func TestFitTextMeasuresLongValuesFewTimes(t *testing.T) {
 	}
 }
 
-// boldSpanEndFullSearch is the search parseInline used to do from every
-// opener.
+// codeSpanEndFullSearch and boldSpanEndFullSearch are the searches
+// parseInline used to do from every marker.
+func codeSpanEndFullSearch(text []rune, i int) int {
+	if i > 0 && text[i-1] == '\\' {
+		return -1
+	}
+	n := markerRun(text, i)
+	for j := i + n; j < len(text); {
+		run := markerRun(text, j)
+		if text[j] == '`' && run == n {
+			return j + n
+		}
+		j += run
+	}
+	return -1
+}
+
 func boldSpanEndFullSearch(text []rune, i int) int {
 	inText := func(j int) bool {
 		if j < 0 || j >= len(text) {
@@ -99,7 +114,7 @@ func boldSpanEndFullSearch(text []rune, i int) int {
 	}
 	for j := i + n; j < len(text); {
 		if text[j] == '`' {
-			if end := codeSpanEnd(text, j); end >= 0 {
+			if end := codeSpanEndFullSearch(text, j); end >= 0 {
 				j = end
 				continue
 			}
@@ -113,34 +128,39 @@ func boldSpanEndFullSearch(text []rune, i int) int {
 	return -1
 }
 
-func TestBoldSpansMatchFullSearch(t *testing.T) {
+func TestInlineSpansMatchFullSearch(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
-	alphabet := []rune("***``a /" + string(rune(92)) + "2")
-	for range 5000 {
+	alphabet := []rune("***```a /\\2")
+	for range 10000 {
 		text := make([]rune, rng.Intn(60))
 		for i := range text {
 			text[i] = alphabet[rng.Intn(len(alphabet))]
 		}
-		// parseInline only searches from the first asterisk of a run. Ask in
-		// a random order, so what one search remembers is checked against
-		// searches before and after it.
-		var starts []int
+		// parseInline searches from the first marker of a run. Ask from
+		// every marker, in a random order, so what one search remembers is
+		// checked against searches before and after it.
+		var markers []int
 		for i, r := range text {
-			if r == '*' && (i == 0 || text[i-1] != r) {
-				starts = append(starts, i)
+			if r == '*' || r == '`' {
+				markers = append(markers, i)
 			}
 		}
-		rng.Shuffle(len(starts), func(a, b int) { starts[a], starts[b] = starts[b], starts[a] })
-		bold := boldSpans{text: text}
-		for _, i := range starts {
-			if got, want := bold.end(i), boldSpanEndFullSearch(text, i); got != want {
-				t.Fatalf("end(%q, %d) = %d, want %d", string(text), i, got, want)
+		rng.Shuffle(len(markers), func(a, b int) { markers[a], markers[b] = markers[b], markers[a] })
+		spans := inlineSpans{text: text}
+		for _, i := range markers {
+			if text[i] == '`' {
+				if got, want := spans.codeSpanEnd(i), codeSpanEndFullSearch(text, i); got != want {
+					t.Fatalf("codeSpanEnd(%q, %d) = %d, want %d", string(text), i, got, want)
+				}
+			} else if got, want := spans.boldSpanEnd(i), boldSpanEndFullSearch(text, i); got != want {
+				t.Fatalf("boldSpanEnd(%q, %d) = %d, want %d", string(text), i, got, want)
 			}
 		}
 	}
 }
 
 func TestParseInlineIsFastOnMarkersThatNeverClose(t *testing.T) {
+	// Runs of 1, 2, 3, ... backticks: none of them closes.
 	var ticks strings.Builder
 	for n := 1; ticks.Len() < 300_000; n++ {
 		ticks.WriteString(strings.Repeat("`", n) + "a")
@@ -149,6 +169,7 @@ func TestParseInlineIsFastOnMarkersThatNeverClose(t *testing.T) {
 		"bold":      strings.Repeat("**a ", 80_000),
 		"kwargs":    strings.Repeat("x **kwargs ", 30_000),
 		"backticks": ticks.String(),
+		"mixed":     "**x ***y " + ticks.String(),
 	} {
 		start := time.Now()
 		out := parseInline([]rune(text), 0)

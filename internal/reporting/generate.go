@@ -1284,16 +1284,9 @@ func Generate(scan *Scan, opts Options) (string, error) {
 					hx := marginX + 4
 					hy := chunkTop + 4
 					pdf.SetXY(hx, hy)
-					vulnTitle := fmt.Sprintf("#%d  %s", idx+1, v.Title)
 					pdf.SetFont("Helvetica", "B", 11)
 					maxTitleW := cardW - 8 - 30
-					for len(vulnTitle) > 0 && pdf.GetStringWidth(vulnTitle) > maxTitleW {
-						runes := []rune(vulnTitle)
-						vulnTitle = string(runes[:len(runes)-1])
-					}
-					if len(vulnTitle) < len(fmt.Sprintf("#%d  %s", idx+1, v.Title)) {
-						vulnTitle = strings.TrimSpace(vulnTitle) + "..."
-					}
+					vulnTitle := FitText(pdf.GetStringWidth, fmt.Sprintf("#%d  %s", idx+1, v.Title), maxTitleW)
 					setColor(white)
 					pdf.CellFormat(maxTitleW, 7, vulnTitle, "", 0, "L", false, 0, "")
 

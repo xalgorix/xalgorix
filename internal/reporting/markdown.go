@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -262,12 +263,12 @@ func parseInline(text []rune, base proseStyle) []styledRune {
 	out := make([]styledRune, 0, len(text))
 	style := base
 	boldEnd := -1
-	bold := boldSpans{text: text}
+	spans := inlineSpans{text: text}
 	for i := 0; i < len(text); {
 		n := markerRun(text, i)
 		switch {
 		case text[i] == '`':
-			if end := codeSpanEnd(text, i); end >= 0 {
+			if end := spans.codeSpanEnd(i); end >= 0 {
 				for _, r := range codeSpanBody(text[i+n : end-n]) {
 					out = append(out, styledRune{r, style | proseCode})
 				}
@@ -279,7 +280,7 @@ func parseInline(text []rune, base proseStyle) []styledRune {
 			i += n
 			continue
 		case text[i] == '*' && boldEnd < 0:
-			if end := bold.end(i); end >= 0 {
+			if end := spans.boldSpanEnd(i); end >= 0 {
 				style, boldEnd = base|proseBold, end
 				i += n
 				continue
@@ -305,19 +306,43 @@ func markerRun(text []rune, i int) int {
 	return n
 }
 
+// inlineSpans finds where the code and bold spans of one text end, without
+// reading the text again for every marker. Searching from every marker to the
+// end of the text took seconds on a field a few hundred kilobytes long full of
+// markers that never close, such as Python's **kwargs.
+type inlineSpans struct {
+	text []rune
+	// codeRuns maps a backtick count to where the runs of exactly that many
+	// backticks start, in order. It is built on the first code span search.
+	codeRuns map[int][]int
+	// boldDead[n] marks the positions that a search for a closer of n
+	// asterisks walked through without finding one. Where such a search goes
+	// next depends only on where it is, so a later one that reaches a marked
+	// position finds no closer either.
+	boldDead [4][]bool
+}
+
 // codeSpanEnd returns the index after the code span that opens at i, or -1.
-// The span ends at a run of as many backticks as opened it.
-func codeSpanEnd(text []rune, i int) int {
+// The span ends at the next run of exactly as many backticks as opened it.
+func (s *inlineSpans) codeSpanEnd(i int) int {
+	text := s.text
 	if i > 0 && text[i-1] == '\\' {
 		return -1
 	}
-	n := markerRun(text, i)
-	for j := i + n; j < len(text); {
-		run := markerRun(text, j)
-		if text[j] == '`' && run == n {
-			return j + n
+	if s.codeRuns == nil {
+		s.codeRuns = map[int][]int{}
+		for j := 0; j < len(text); {
+			run := markerRun(text, j)
+			if text[j] == '`' {
+				s.codeRuns[run] = append(s.codeRuns[run], j)
+			}
+			j += run
 		}
-		j += run
+	}
+	n := markerRun(text, i)
+	runs := s.codeRuns[n]
+	if k := sort.SearchInts(runs, i+n); k < len(runs) {
+		return runs[k] + n
 	}
 	return -1
 }
@@ -331,24 +356,11 @@ func codeSpanBody(body []rune) []rune {
 	return body
 }
 
-// boldSpans finds where the bold spans of one text end. It remembers the
-// searches that found no closer, so a text full of openers that never close,
-// such as Python's **kwargs, takes linear time. Searching from every opener to
-// the end of the text took seconds on a field a few hundred kilobytes long.
-type boldSpans struct {
-	text []rune
-	// dead[n] marks the positions that a search for a closer of n asterisks
-	// walked through without finding one. Where such a search goes next
-	// depends only on where it is, so a later one that reaches a marked
-	// position finds no closer either.
-	dead [4][]bool
-}
-
-// end returns the index of the marker that closes the bold span opening at
-// i, or -1 if the asterisks at i do not open one. A marker next to a letter, a
-// digit or a slash is not Markdown but part of the text, such as 2**8 or an
-// SQL /**/ comment.
-func (s *boldSpans) end(i int) int {
+// boldSpanEnd returns the index of the marker that closes the bold span
+// opening at i, or -1 if the asterisks at i do not open one. A marker next to
+// a letter, a digit or a slash is not Markdown but part of the text, such as
+// 2**8 or an SQL /**/ comment.
+func (s *inlineSpans) boldSpanEnd(i int) int {
 	text := s.text
 	inText := func(j int) bool {
 		if j < 0 || j >= len(text) {
@@ -363,12 +375,12 @@ func (s *boldSpans) end(i int) int {
 	if n != 2 && n != 3 || inText(i-1) || isSpace(i+n) {
 		return -1
 	}
-	dead := s.dead[n]
+	dead := s.boldDead[n]
 	var walked []int
 	for j := i + n; j < len(text) && (dead == nil || !dead[j]); {
 		walked = append(walked, j)
 		if text[j] == '`' {
-			if end := codeSpanEnd(text, j); end >= 0 {
+			if end := s.codeSpanEnd(j); end >= 0 {
 				j = end
 				continue
 			}
@@ -381,7 +393,7 @@ func (s *boldSpans) end(i int) int {
 	}
 	if dead == nil {
 		dead = make([]bool, len(text))
-		s.dead[n] = dead
+		s.boldDead[n] = dead
 	}
 	for _, j := range walked {
 		dead[j] = true
