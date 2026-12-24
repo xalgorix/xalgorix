@@ -1292,16 +1292,9 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			drawRect(10, headerY, 3, 10, sc)
 
 			// Truncate title to avoid overlapping with severity badge
-			vulnTitle := fmt.Sprintf("#%d  %s", idx+1, v.Title)
 			pdf.SetFont("Helvetica", "B", 10)
 			maxTitleW := 150.0 // badge starts at x=170, title starts at x=16, leave 4mm gap
-			for len(vulnTitle) > 0 && pdf.GetStringWidth(vulnTitle) > maxTitleW {
-				runes := []rune(vulnTitle)
-				vulnTitle = string(runes[:len(runes)-1])
-			}
-			if len(vulnTitle) < len(fmt.Sprintf("#%d  %s", idx+1, v.Title)) {
-				vulnTitle = strings.TrimSpace(vulnTitle) + "..."
-			}
+			vulnTitle := reporting.FitText(pdf.GetStringWidth, fmt.Sprintf("#%d  %s", idx+1, v.Title), maxTitleW)
 
 			pdf.SetXY(16, headerY+1)
 			setColor(white)

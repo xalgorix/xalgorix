@@ -3,6 +3,7 @@ package reporting
 import (
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -96,13 +97,18 @@ func FitText(measure func(string) float64, s string, width float64) string {
 		return s
 	}
 	runes := []rune(strings.TrimSuffix(s, "..."))
-	for len(runes) > 0 {
-		runes = runes[:len(runes)-1]
-		if short := strings.TrimRight(string(runes), " ") + "..."; measure(short) <= width {
-			return short
-		}
+	short := func(n int) string { return strings.TrimRight(string(runes[:n]), " ") + "..." }
+	// A longer prefix never measures narrower: fpdf adds up character widths.
+	// (It stops counting at a NUL, but then every longer prefix measures as
+	// wide as all of s, which does not fit.) So a binary search finds the
+	// longest prefix that fits. Cutting one character at a time measured the
+	// whole text again for every character, which took minutes on a value a
+	// few hundred kilobytes long.
+	n := sort.Search(len(runes), func(n int) bool { return measure(short(n)) > width }) - 1
+	if n < 0 {
+		return ""
 	}
-	return ""
+	return short(n)
 }
 
 // HostLabel extracts a hostname from a target string. It tolerates targets
