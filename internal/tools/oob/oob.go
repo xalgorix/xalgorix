@@ -104,7 +104,7 @@ Plant the URL in your payload, then poll with this token. Examples:
 - Blind RCE: inject `+"`curl %s`"+` or `+"`wget %s`"+`
 - XXE:       <!ENTITY x SYSTEM "%s">
 - Blind XSS: <script src=%s></script>
-- DNS-only:  a bare lookup such as `+"`nslookup %s`"+` is captured, but DNS alone is ambiguous and does NOT prove SSRF.
+- DNS-only:  a bare lookup such as `+"`nslookup %s`"+` is captured, but DNS alone is ambiguous and does NOT prove SSRF or XSS.
 
 When polling, HTTP interactions are labeled as scanner-origin, origin-unassessed, or assessed non-scanner. Only the last category can support callback-based SSRF verification.`,
 				url, token, url, url, url, url, url, host),
@@ -173,7 +173,7 @@ When polling, HTTP interactions are labeled as scanner-origin, origin-unassessed
 		if nonScannerHTTPCount > 0 {
 			sb.WriteString("\nFor SSRF, the assessed non-scanner HTTP interaction can support verification only if the injection request used redirects disabled and a baseline did not produce it. Pass this exact token as oob_token to report_vulnerability.")
 		} else {
-			sb.WriteString("\n❌ No assessed non-scanner HTTP interaction is available; do not report callback-confirmed SSRF.")
+			sb.WriteString("\n❌ No assessed non-scanner HTTP interaction is available; do not report callback-confirmed SSRF or XSS.")
 		}
 		if originUnassessedHTTPCount > 0 {
 			sb.WriteString(" Origin calibration is pending or unavailable, so remote HTTP interactions are not attributable and must fail closed.")

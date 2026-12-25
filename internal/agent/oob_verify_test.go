@@ -39,6 +39,14 @@ func TestFinalizeOOBVerdict(t *testing.T) {
 		{"blind-rce DNS callback confirms", "blind-rce", []oobsrv.Interaction{dnsHit()}, true},
 		{"blind-cmdi DNS callback confirms", "blind-cmdi", []oobsrv.Interaction{dnsHit()}, true},
 		{"blind-rce scanner-origin only does not confirm", "blind-rce", []oobsrv.Interaction{httpHit(true, true)}, false},
+		{"xxe DNS callback confirms", "xxe", []oobsrv.Interaction{dnsHit()}, true},
+		{"blind-sqli DNS callback confirms", "blind-sqli", []oobsrv.Interaction{dnsHit()}, true},
+		{"blind-xss non-scanner HTTP confirms", "blind-xss", []oobsrv.Interaction{dnsHit(), httpHit(true, false)}, true},
+		{"blind-xss dns-only is a lead, not proof", "blind-xss", []oobsrv.Interaction{dnsHit(), dnsHit()}, false},
+		{"stored_xss dns-only is a lead, not proof", "stored_xss", []oobsrv.Interaction{dnsHit()}, false},
+		{"cross-site-scripting dns-only is a lead, not proof", "cross-site-scripting", []oobsrv.Interaction{dnsHit()}, false},
+		{"blind-xss dns and the scanner's own request do not confirm", "blind-xss", []oobsrv.Interaction{dnsHit(), httpHit(true, true)}, false},
+		{"blind-xss scanner-origin only does not confirm", "blind-xss", []oobsrv.Interaction{httpHit(true, true)}, false},
 		{"no interactions", "blind-sqli", nil, false},
 	}
 	for _, tc := range cases {
@@ -162,6 +170,22 @@ func TestValidateOOBExecutionAttribution(t *testing.T) {
 				t.Fatalf("error=%v wantError=%v", err, tc.wantError)
 			}
 		})
+	}
+}
+
+// A stored script may run long after the lookup, so for XSS the way on is a
+// later look or a browser, not a timing test.
+func TestVerifyOOBDeclineForXSS(t *testing.T) {
+	out := newOOBAgent(t).finalizeOOBVerdict("tok", "blind-xss", "/feedback", "name", "", "", "", []oobsrv.Interaction{dnsHit()}).Output
+	for _, want := range []string{"XSS NOT confirmed", "not that the script ran", "once more near the end", "verify_xss"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in: %s", want, out)
+		}
+	}
+	for _, bad := range []string{"verify_timing", "SSRF", "Do NOT poll"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unexpected %q in: %s", bad, out)
+		}
 	}
 }
 

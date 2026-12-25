@@ -19,9 +19,12 @@
 //     callback-bearing payload and identify an OS/runtime/template execution
 //     primitive. A RUNSCRIPT/URL/XML/webhook fetch is rejected as RCE evidence:
 //     it proves the fetch primitive, not arbitrary code execution.
-//   - XXE / SQLi / XSS: the callback is embedded in a class-specific
-//     target-side payload, so a genuine non-scanner callback can prove that
-//     primitive executed. Scanner-origin-only hits do NOT confirm.
+//   - XXE / SQLi: the callback is embedded in a class-specific target-side
+//     payload, so a genuine non-scanner callback can prove that primitive
+//     executed. Scanner-origin-only hits do NOT confirm.
+//   - XSS: only a non-scanner HTTP interaction confirms. The payload is stored
+//     as text that carries a full address, and mail filters, link checkers and
+//     browsers look up the names in text they never run.
 //   - In a ToolSession every class needs more, see sessionCallbackLead.
 package agent
 
@@ -45,7 +48,7 @@ type oobPollFunc func(string) []oobsrv.Interaction
 func (a *Agent) registerOOBVerifyTool(reg *tools.Registry) {
 	reg.Register(&tools.Tool{
 		Name:        "verify_oob",
-		Description: "Confirm a BLIND vulnerability out-of-band and record it in the ledger. Workflow: (1) oob_callback action=generate; (2) plant that callback in the exact target-side payload; (3) call verify_oob with token, vuln_class, endpoint, parameter, and the exact callback-bearing payload. For SSRF an assessed non-scanner HTTP interaction is required. For blind RCE/CMDi, execution_primitive and payload_evidence are mandatory: only os-command, runtime-api, or template-execution with a visible execution expression can prove RCE. RUNSCRIPT FROM/URL, XML SYSTEM, webhook/URL, database-network, or other fetch-only callbacks prove their actual SQL/XXE/SSRF primitive, never RCE. This is the primary confirmer for classes that leave no in-band signal.",
+		Description: "Confirm a BLIND vulnerability out-of-band and record it in the ledger. Workflow: (1) oob_callback action=generate; (2) plant that callback in the exact target-side payload; (3) call verify_oob with token, vuln_class, endpoint, parameter, and the exact callback-bearing payload. For SSRF and blind XSS an assessed non-scanner HTTP interaction is required; a DNS lookup alone proves neither. For blind RCE/CMDi, execution_primitive and payload_evidence are mandatory: only os-command, runtime-api, or template-execution with a visible execution expression can prove RCE. RUNSCRIPT FROM/URL, XML SYSTEM, webhook/URL, database-network, or other fetch-only callbacks prove their actual SQL/XXE/SSRF primitive, never RCE. This is the primary confirmer for classes that leave no in-band signal.",
 		Parameters: []tools.Parameter{
 			{Name: "token", Description: "The token from oob_callback action=generate, planted in the payload.", Required: true},
 			{Name: "vuln_class", Description: "Blind class under test: blind-sqli, blind-rce, blind-cmdi, xxe, blind-ssrf (or ssrf), blind-xss.", Required: true},
@@ -273,6 +276,14 @@ func tallyOOB(hits []oobsrv.Interaction) oobTally {
 	return t
 }
 
+// What the model is told to do after a callback that proves nothing.
+const (
+	oobDeclinePivot = " Do NOT poll this token again — an ambiguous callback can never become proof. If the injected primitive runs in a server-side runtime/interpreter with a sleep-like capability (e.g. Java Thread.sleep), pivot NOW to verify_timing with a multi-second (>=3000 ms) server-native delay payload; otherwise drop this blind lead and move to the next-ranked surface."
+	// A stored payload runs when somebody opens the page, which can be much
+	// later than the lookup, so this token is worth one more look.
+	xssDeclinePivot = " Leave the payload in place and check this token once more near the end of the scan: a script that runs fetches the address over HTTP. If you can open the page yourself, use verify_xss instead. Without either, report it as a candidate and say what arrived; it is saved for manual review."
+)
+
 // finalizeOOBVerdict applies the class-aware verdict, records ledger evidence
 // when confirmed, and returns the tool result. Split from oobVerifyTool so the
 // verdict + ledger logic is unit-testable with synthetic interactions.
@@ -298,6 +309,8 @@ func (a *Agent) finalizeOOBVerdict(token, class, endpoint, parameter, role, exec
 		} else {
 			verdict = "only DNS-only / scanner-origin / origin-unassessed interactions arrived — SSRF NOT confirmed (leads only; re-test with redirects disabled and require a non-scanner HTTP hit)"
 		}
+	case isXSSClass(class) && t.nonScannerHTTP == 0 && t.dns > 0:
+		verdict = "no assessed non-scanner HTTP request arrived — XSS NOT confirmed. A DNS lookup shows that something read the address, not that the script ran"
 	default:
 		switch {
 		case t.nonScannerHTTP > 0:
@@ -315,7 +328,10 @@ func (a *Agent) finalizeOOBVerdict(token, class, endpoint, parameter, role, exec
 		// Measured failure mode (stability r2): after an ambiguous/declined
 		// classification the model returned to polling instead of switching
 		// proof strategies. The decline itself must carry the pivot.
-		pivot := " Do NOT poll this token again — an ambiguous callback can never become proof. If the injected primitive runs in a server-side runtime/interpreter with a sleep-like capability (e.g. Java Thread.sleep), pivot NOW to verify_timing with a multi-second (>=3000 ms) server-native delay payload; otherwise drop this blind lead and move to the next-ranked surface."
+		pivot := oobDeclinePivot
+		if isXSSClass(class) {
+			pivot = xssDeclinePivot
+		}
 		return tools.Result{
 			Output:   fmt.Sprintf("Token %s: %d interaction(s), but %s.%s", token, t.total, verdict, pivot),
 			Metadata: map[string]any{"oob_confirmed": false, "oob_hits": t.total},
@@ -396,4 +412,10 @@ func normalizeBlindClass(s string) string {
 // (assessed-non-scanner-HTTP-only) verdict.
 func isSSRFClass(c string) bool {
 	return strings.Contains(c, "ssrf")
+}
+
+// isXSSClass reports whether a class is cross-site scripting, which a DNS
+// lookup of the callback address does not prove.
+func isXSSClass(c string) bool {
+	return strings.Contains(c, "xss") || strings.Contains(c, "cross-site-script")
 }

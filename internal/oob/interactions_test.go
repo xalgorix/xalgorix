@@ -91,3 +91,34 @@ func TestApplyProtocolFilterKeepsUnselectableProtocols(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordedForFindsTheTokensATextNames(t *testing.T) {
+	resetStore()
+	registerToken("x0123456789abcdef")
+	registerToken("xfedcba9876543210")
+	fireCallback("/x0123456789abcdef/p")
+	const looked = "crecordedfor0000000000000000000ab"
+	ishMu.Lock()
+	ishHits[looked] = []Interaction{{Token: looked, Protocol: "dns"}}
+	ishMu.Unlock()
+	t.Cleanup(func() {
+		resetStore()
+		ishMu.Lock()
+		delete(ishHits, looked)
+		ishMu.Unlock()
+	})
+	for text, want := range map[string]string{
+		"src=http://oob.test.example/X0123456789ABCDEF/p": "http",
+		"src=https://" + looked + ".oast.example/x.js":    "dns",
+		"src=http://oob.test.example/xfedcba9876543210":   "",
+		"nothing here": "",
+	} {
+		got := ""
+		for _, h := range RecordedFor(text) {
+			got += h.Protocol
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", text, got, want)
+		}
+	}
+}

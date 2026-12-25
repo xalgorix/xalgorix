@@ -304,6 +304,26 @@ func Poll(token string) []Interaction {
 	return hits
 }
 
+// RecordedFor returns every interaction recorded for the tokens that text
+// names, for example the ones in a report. It only reads what has arrived: it
+// contacts no server, and it assesses no origin.
+func RecordedFor(text string) []Interaction {
+	text = strings.ToLower(text)
+	var out []Interaction
+	collect := func(lock *sync.Mutex, byToken map[string][]Interaction) {
+		lock.Lock()
+		defer lock.Unlock()
+		for token, hits := range byToken {
+			if strings.Contains(text, strings.ToLower(token)) {
+				out = append(out, hits...)
+			}
+		}
+	}
+	collect(&mu, interactions)
+	collect(&ishMu, ishHits)
+	return out
+}
+
 // parseAllowedProtocols turns an XALGORIX_OOB_INTERACTIONS value into the set of
 // allowed protocol names. A nil result means "allow everything" (the default),
 // so an unset/blank value preserves the historical behavior of retaining any

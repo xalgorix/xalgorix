@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -585,6 +586,7 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 			}
 		}
 	}
+	statedMethod := method
 	if severity != "info" && method == "" {
 		// Infer verification method from proof or title if evidence is present
 		lp := strings.ToLower(proof + " " + title + " " + args["description"])
@@ -739,6 +741,10 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	verifierInconclusiveKept := false // inconclusive verdict but proof preserved → flagged for manual review
 	verifierConfirmationInsufficient := false
 	verifierRan := false
+	// An XSS whose callback address was only looked up. The class comes from the
+	// title as well, because a description may go on about what XSS leads to.
+	isXSS := cls == "xss" || reportVulnClass(title, "", args["cwe_id"]) == "xss"
+	xssOnlyLookedUp := false
 	// The independent Verifier runs for EVERY actionable finding — critical,
 	// high, medium AND low. A low-severity claim is still a claim, and "real
 	// validation, not just detection" has to hold across the board, so low
@@ -785,6 +791,9 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 				if cls == "rce" && !hasConcreteRCEExecutionProof(proof) {
 					verifierInconclusiveKept = true
 					verifierConfirmationInsufficient = true
+				} else if isXSS && callbackOnlyLookedUp("", "", verdict.Evidence) {
+					verifierInconclusiveKept = true
+					xssOnlyLookedUp = true
 				} else {
 					verifierConfirmed = true
 				}
@@ -908,6 +917,11 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		// that attacker-controlled code actually ran. Keep RCE fail-closed.
 		exploitProven = hasConcreteRCEExecutionProof(proof)
 	}
+	if isXSS && !verifierProven && callbackOnlyLookedUp(statedMethod, args["oob_token"], proof) {
+		// The impact words above match the callback address itself, so a payload
+		// that carries one would prove itself.
+		exploitProven, xssOnlyLookedUp = false, true
+	}
 	if engineProofOnly {
 		exploitProven = verifierProven && (cls != "rce" || hasConcreteRCEExecutionProof(engineProof))
 	}
@@ -1026,6 +1040,8 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: a check of the engine recorded concrete proof. Do NOT re-report this — it is already saved."
 	} else if exploitProven {
 		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: the independent verifier could not re-confirm it within its budget, but your first-party proof shows a concrete exploitation outcome, so it stands as proven (NOT flagged for manual review). Do NOT re-report this — it is already saved."
+	} else if xssOnlyLookedUp && !engineProofOnly {
+		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): no HTTP request to the callback address is on record. A DNS lookup shows that something read the address, not that the script ran. Do NOT re-report this as it is — it is already saved. If the address is fetched later, confirm that with verify_oob, or confirm the XSS with verify_xss, and report it again with the hypothesis_id."
 	} else if verifierConfirmationInsufficient {
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the verifier labeled the RCE candidate confirmed, but supplied no concrete code-execution evidence. SQL evaluation, an outbound staging fetch, reachability, or a hypothetical exploit chain is not RCE proof. Re-test the exact sink with command output, verify_oob, or verify_timing before treating it as RCE. Do NOT duplicate this saved candidate."
 	} else if verifierInconclusiveKept {
@@ -1473,6 +1489,46 @@ func usesSSRFOOBEvidence(token, method, proof, description string) bool {
 		"canarytoken", "pingback", "http request received",
 		"request received at", "xalgorix-oob-ok", "dns interaction",
 		"dns query received")
+}
+
+// ranInBrowserRe matches a browser reporting that the script ran.
+var ranInBrowserRe = regexp.MustCompile(`(?i)browser-confirmed xss|\bdialogs?\b[^\n]{0,20}\[\s*['"{]|\b(?:alert|confirm|prompt|dialog)\b[^\n]{0,40}\b(?:fired|popped|opened|captured)\b`)
+
+// callbackLookupRe and callbackFetchRe match a report saying that a callback
+// address was looked up, and that it was fetched. A fetch with a word like
+// "no" in front (first group) did not happen.
+var (
+	callbackLookupRe = regexp.MustCompile(`(?im)\bdns[ -](?:only\b|(?:a |aaaa |txt )?(?:lookup|callback|interaction|quer(?:y|ie)|request|hit|resolution)s?\b)|^\s*\[\d+\] dns `)
+	callbackFetchRe  = regexp.MustCompile(`(?im)(\b(?:no|0|zero|without|without an?)\s+(?:assessed\s+)?(?:non-scanner[ -])?)?(?:\bhttps?[ -](?:get |post )?(?:request|callback|interaction|hit|fetch)(?:e?s)?\b|\bnon-scanner[ -]http\b|^\s*\[\d+\] (?:get|post|head|options) )`)
+)
+
+// recordedCallbacks is a variable so that tests can stand in for the callback
+// server.
+var recordedCallbacks = oobsrv.RecordedFor
+
+// callbackOnlyLookedUp reports whether an XSS report rests on a callback
+// address that was looked up but never requested over HTTP. Mail filters, link
+// checkers and browsers look up the names in text they only read, so a lookup
+// does not show that the script ran. What the callback server recorded decides.
+// Without a record, as after a restart, the report's own words do.
+//
+// A request from the scanner's own address counts as a fetch here: it may be
+// the scanner's browser running the script.
+func callbackOnlyLookedUp(statedMethod, token, proof string) bool {
+	if statedMethod != "callback_received" && statedMethod != "blind_confirmed" && ranInBrowserRe.MatchString(proof) {
+		return false
+	}
+	if hits := recordedCallbacks(proof + " " + token); len(hits) > 0 {
+		return !slices.ContainsFunc(hits, func(h oobsrv.Interaction) bool {
+			return strings.HasPrefix(strings.ToLower(h.Protocol), "http")
+		})
+	}
+	for _, m := range callbackFetchRe.FindAllStringSubmatch(proof, -1) {
+		if m[1] == "" {
+			return false
+		}
+	}
+	return callbackLookupRe.MatchString(proof)
 }
 
 func hasExplicitNoRedirectControl(proof string) bool {
