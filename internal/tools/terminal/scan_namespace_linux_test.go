@@ -298,3 +298,59 @@ func TestTerminalCommandsRunInTheScanNamespace(t *testing.T) {
 		t.Fatalf("namespace PID 1 (host PID %d) still alive after CleanupContext", pid1)
 	}
 }
+
+// A model often pins a virtual host with "echo IP name >> /etc/hosts". Edits
+// like that must stay inside the scan that made them. The host's copy decides
+// what the engine, its egress proxy and every other scan on the machine
+// resolve, so a pin written there would send another scan's traffic, with
+// that scan's credentials, to whatever address the pin names.
+//
+// To run without touching the real files, cover them with scratch copies
+// first, inside the user namespace from requireScanNamespaces:
+//
+//	unshare -r --mount --propagation shared sh -c 'cp /etc/hosts /tmp/h && mount --bind /tmp/h /etc/hosts && go test ./internal/tools/terminal/ -run ScanNamespace'
+func TestScanNamespaceKeepsEtcResolverFilesPrivate(t *testing.T) {
+	requireScanNamespaces(t)
+	for _, path := range scanPrivateEtcFiles {
+		t.Run(strings.TrimPrefix(path, "/etc/"), func(t *testing.T) {
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Skipf("%s not readable here: %v", path, err)
+			}
+			// If the edit does reach the host's file, put it back.
+			t.Cleanup(func() {
+				if now, err := os.ReadFile(path); err == nil && !bytes.Equal(now, before) {
+					_ = os.WriteFile(path, before, 0o644)
+				}
+			})
+
+			marker := fmt.Sprintf("xalgorix-ns-test-%d.invalid", time.Now().UnixNano())
+			a := newIsolatedTestContext(t)
+			b := newIsolatedTestContext(t)
+
+			// The copy starts as the host's file, so resolution is unchanged.
+			if out, code := runIsolated(t, a, "", "cat "+path, 0); code != 0 || out != string(before) {
+				t.Fatalf("scan copy of %s differs from the host's (exit %d):\n%q\nwant\n%q", path, code, out, before)
+			}
+			// Start b's namespace before a writes, so b cannot pass by having
+			// copied the file early.
+			runIsolated(t, b, "", "true", 0)
+
+			if out, code := runIsolated(t, a, "", "echo '# 192.0.2.1 "+marker+"' >> "+path+" && grep -c "+marker+" "+path, 0); code != 0 || strings.TrimSpace(out) != "1" {
+				t.Fatalf("appending to %s inside the scan: exit %d, %q", path, code, out)
+			}
+
+			if now, err := os.ReadFile(path); err != nil {
+				t.Fatalf("read host %s: %v", path, err)
+			} else if strings.Contains(string(now), marker) {
+				t.Fatalf("a scan's edit to %s reached the host's file", path)
+			}
+			if out, _ := runIsolated(t, b, "", "grep -c "+marker+" "+path+" || true", 0); strings.TrimSpace(out) != "0" {
+				t.Fatalf("another scan sees the first scan's edit to %s: %q", path, out)
+			}
+			if out, _ := runIsolated(t, a, "", "grep -c "+marker+" "+path+" || true", 0); strings.TrimSpace(out) != "1" {
+				t.Fatalf("the scan's own edit to %s did not persist to its next command: %q", path, out)
+			}
+		})
+	}
+}
