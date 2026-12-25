@@ -776,7 +776,8 @@ func load() *Config {
 		} else if cfg.APIKey != "" {
 			maskedKey = "****"
 		}
-		fmt.Printf("[config] Loaded: LLM=%q APIBase=%q APIKey=%s UseProxy=%v\n", cfg.LLM, cfg.APIBase, maskedKey, cfg.UseProxy)
+		// Not stdout: that carries the protocol in MCP mode.
+		fmt.Fprintf(os.Stderr, "[config] Loaded: LLM=%q APIBase=%q APIKey=%s UseProxy=%v\n", cfg.LLM, cfg.APIBase, maskedKey, cfg.UseProxy)
 	}
 
 	// R6.7: announce the resolved Data_Dir / Workspace_Root once at startup

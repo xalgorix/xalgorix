@@ -131,6 +131,10 @@ type Registry struct {
 	// dialGuard is consulted by the HTTP tools for every direct connection
 	// (see request_guard.go).
 	dialGuard DialGuard
+
+	// destinationGuard is consulted for every destination a browser page asks
+	// for (see SetDestinationGuard); nil means no such check.
+	destinationGuard DestinationGuard
 }
 
 // NewRegistry creates a new tool registry.

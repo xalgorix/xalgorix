@@ -520,6 +520,11 @@ func httpToolDestinations(raw string) []string {
 // (shouldBlockForOutOfScope) or another port of a port-pinned target
 // (shouldBlockForTargetScope).
 func (a *Agent) checkHTTPHop(rawURL string) error {
+	if a.hostScope != nil {
+		if err := a.hostScope.checkRequest(rawURL); err != nil {
+			return err
+		}
+	}
 	if scopeguard.IsLocalOrListener(a.localGuard, rawURL) {
 		return fmt.Errorf("it points at the operator's machine or the dashboard's listener")
 	}
@@ -599,7 +604,16 @@ func (a *Agent) operatorTargets() []string {
 
 // sendRaw is httpclient.SendRaw with the agent's dial guard, for the probe and
 // verify tools that check a host by name before sending to it.
+//
+// In a ToolSession it also refuses a URL whose host is not a target, and never
+// follows a redirect, since SendRaw does not check where one leads.
 func (a *Agent) sendRaw(req httpclient.RawRequest) (*httpclient.RawResponse, error) {
+	if a.hostScope != nil {
+		if err := a.hostScope.checkRequest(req.URL); err != nil {
+			return nil, fmt.Errorf("request not sent: %w", err)
+		}
+		req.FollowRedirects = false
+	}
 	req.DialGuard = a.checkDialAddr
 	return httpclient.SendRaw(req)
 }

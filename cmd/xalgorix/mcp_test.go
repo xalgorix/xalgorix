@@ -1,0 +1,97 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMCPHelperProcess is not a test: TestMCPKeepsStdoutForTheProtocol runs
+// it as the xalgorix command.
+func TestMCPHelperProcess(t *testing.T) {
+	if os.Getenv("XALGORIX_TEST_MCP_HELPER") != "1" {
+		t.Skip("helper process for TestMCPKeepsStdoutForTheProtocol")
+	}
+	i := slices.Index(os.Args, "--")
+	os.Args = append([]string{"xalgorix"}, os.Args[i+1:]...)
+	main()
+	os.Exit(0)
+}
+
+func mcpCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=TestMCPHelperProcess", "--", "--mcp"}, args...)...)
+	home := t.TempDir()
+	cmd.Env = append(os.Environ(),
+		"XALGORIX_TEST_MCP_HELPER=1", "HOME="+home, "XALGORIX_HOME="+home, "XALGORIX_DATA_DIR="+home+"/data",
+		"XALGORIX_DEBUG_CONFIG=1",            // prints while loading
+		"XALGORIX_LLM=", "XALGORIX_API_KEY=", // none is needed
+	)
+	return cmd
+}
+
+// Any other text on stdout makes a client drop the connection.
+func TestMCPKeepsStdoutForTheProtocol(t *testing.T) {
+	cmd := mcpCommand(t, "--target", "https://app.example.com", "--allow-host", "login.example.net")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scan_info","arguments":{}}}`,
+	} {
+		if _, err := io.WriteString(stdin, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.AfterFunc(5*time.Second, func() { _ = stdin.Close() })
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the server did not end cleanly when its client left: %v\n%s", err, stderr.String())
+	}
+
+	replies := 0
+	for line := range strings.Lines(stdout.String()) {
+		var msg struct {
+			JSONRPC string `json:"jsonrpc"`
+		}
+		if err := json.Unmarshal([]byte(line), &msg); err != nil || msg.JSONRPC != "2.0" {
+			t.Errorf("stdout carries something other than the protocol: %q", line)
+			continue
+		}
+		replies++
+	}
+	if replies != 2 {
+		t.Errorf("got %d replies, want 2; stderr:\n%s", replies, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "login.example.net") {
+		t.Error("scan_info does not show the --allow-host value")
+	}
+}
+
+func TestMCPNeedsATarget(t *testing.T) {
+	out, err := mcpCommand(t).Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !strings.Contains(string(exit.Stderr), "at least one --target is required") {
+		t.Errorf("error = %v, want one asking for --target", err)
+	}
+	if len(out) != 0 {
+		t.Errorf("the error went to stdout: %q", out)
+	}
+}

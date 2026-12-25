@@ -169,7 +169,7 @@ func TestArgumentsToArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := argumentsToArgs(tt.raw)
+			got, err := ArgumentsToArgs(tt.raw)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil (args=%v)", got)

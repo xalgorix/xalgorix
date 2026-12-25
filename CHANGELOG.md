@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- **Use your own AI assistant (MCP).** `xalgorix --mcp --target <url>` lends the testing tools to a coding assistant you already use, over the Model Context Protocol. The assistant does the reasoning, so no provider or API key is needed.
+  - It gets the request, browser and menu tools, the access-control comparison across two accounts, the checks that prove a vulnerability, the skill library and the findings list. It gets no shell or file tools.
+  - The tools test only the hosts named with `--target`. Redirects and requests made by a page are held to the same list. `--allow-host` lets pages load from another host, such as a sign-in page, without testing it.
+  - Sessions from `XALGORIX_TARGET_AUTH` and `XALGORIX_TARGET_AUTH_B` are used but never shown to the assistant.
+- **README sections for features that were not described:** testing behind a login and with two accounts, API descriptions and recordings, and account sign-in.
+
 ### Changed
 - **The self-hosted dashboard has a new design.** Every page is rebuilt on one set of components: black or near-white surfaces, thin borders, compact rows, and red only for critical findings and destructive actions. It works from phone to wide desktop, in dark and light, with the keyboard, and in English and Chinese.
   - New events, findings and numbers move into place once and then stay still. With reduced motion switched on in the operating system, nothing moves.
@@ -11,6 +18,7 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **Report result wording.** When a finding was already proven by an engine check, the agent was told that the independent verifier could not confirm it, although no verifier had run. It now says that the proof stands.
 - **PDF report layout and OWASP coverage.** In both the English and the localized report:
   - The OWASP column of the Findings Summary shows the category ID and no longer runs off the page. Long titles, CVEs and CWEs are shortened to fit their column.
   - Bold text, inline code, code blocks and headings in finding write-ups are drawn as such instead of showing their Markdown markers. Payloads such as `__import__('os')` and `1/**/UNION/**/SELECT` stay exactly as written.

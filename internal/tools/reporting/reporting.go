@@ -708,6 +708,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	verifierConfirmed := false
 	verifierInconclusiveKept := false // inconclusive verdict but proof preserved → flagged for manual review
 	verifierConfirmationInsufficient := false
+	verifierRan := false
 	// The independent Verifier runs for EVERY actionable finding — critical,
 	// high, medium AND low. A low-severity claim is still a claim, and "real
 	// validation, not just detection" has to hold across the board, so low
@@ -720,6 +721,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 			vf = getFindingVerifier(contextID)
 		}
 		if vf != nil {
+			verifierRan = true
 			verdict := vf(VerificationRequest{
 				Title:              title,
 				Severity:           severity,
@@ -985,12 +987,17 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	}
 	if verifierConfirmed {
 		msg += "\n✅ Independently CONFIRMED by the verifier."
+	} else if exploitProven && !verifierRan {
+		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: your proof shows a concrete exploitation outcome. Do NOT re-report this — it is already saved."
 	} else if exploitProven {
 		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: the independent verifier could not re-confirm it within its budget, but your first-party proof shows a concrete exploitation outcome, so it stands as proven (NOT flagged for manual review). Do NOT re-report this — it is already saved."
 	} else if verifierConfirmationInsufficient {
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the verifier labeled the RCE candidate confirmed, but supplied no concrete code-execution evidence. SQL evaluation, an outbound staging fetch, reachability, or a hypothetical exploit chain is not RCE proof. Re-test the exact sink with command output, verify_oob, or verify_timing before treating it as RCE. Do NOT duplicate this saved candidate."
 	} else if verifierInconclusiveKept {
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the independent verifier could not re-confirm it within its budget, and your proof does not yet show a concrete exploitation outcome, so the finding is preserved rather than dropped. Do NOT re-report this — it is already saved. If you can strengthen the proof (e.g. an OOB callback hit or extracted data), add it via add_note."
+	}
+	if !verifierRan && !exploitProven && requiresValidation {
+		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): your proof does not show a concrete exploitation outcome yet. Do NOT re-report the same proof — it is already saved. Stronger proof, such as extracted data or a callback, replaces it."
 	}
 	if originalSeverity != "" {
 		if cvss > 0 {

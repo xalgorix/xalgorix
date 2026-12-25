@@ -147,7 +147,7 @@ func buildChatTools(defs []ToolDefinition) []chatTool {
 	return out
 }
 
-// argumentsToArgs decodes a tool call's `arguments` JSON into the
+// ArgumentsToArgs decodes a tool call's `arguments` JSON into the
 // map[string]string the executors expect.
 //
 // Conversion rules:
@@ -159,7 +159,7 @@ func buildChatTools(defs []ToolDefinition) []chatTool {
 // An empty payload or JSON null yields an empty map. Anything that is not a
 // JSON object at the top level is an error; the caller keeps the call and
 // surfaces the error to the model instead of silently dropping it.
-func argumentsToArgs(raw string) (map[string]string, error) {
+func ArgumentsToArgs(raw string) (map[string]string, error) {
 	args := make(map[string]string)
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "null" {
@@ -210,7 +210,7 @@ func parseOpenAIToolCalls(raw []chatToolCall) []ToolCall {
 		if name == "" {
 			continue
 		}
-		args, err := argumentsToArgs(string(c.Function.Arguments))
+		args, err := ArgumentsToArgs(string(c.Function.Arguments))
 		tc := ToolCall{
 			ID:           c.ID,
 			Name:         name,
