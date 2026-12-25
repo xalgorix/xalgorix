@@ -80,18 +80,22 @@ func TestScopePromptMatchesRuntime_WideScanDoesNotGateThirdPartyHosts(t *testing
 
 // Single-host and port-pinned scans get a SCAN BOUNDARY section. The runtime
 // refuses the crossings it recognizes (here a URL fetch of another
-// organization and a report whose endpoint is on one), but not every crossing
-// (an IP literal, a bare host name, a templated host), so the section must not
-// say that every crossing is refused.
+// organization), but not every crossing: a report is not checked, so the
+// section must not say that every crossing is refused.
+//
+// Reports stay unchecked on purpose. Refusing a fetch only stops traffic, but
+// refusing a report drops a finding, and a finding about the target can
+// legitimately name a third-party host as its endpoint: a vulnerable library
+// the target loads from a public CDN, or the target's own tenant on a hosted
+// platform (a Firebase database, a help-desk or identity-provider subdomain)
+// that the other-organization rule cannot tell apart from a stranger's.
 func TestScopePromptMatchesRuntime_SingleHostBoundaryIsNotOverclaimed(t *testing.T) {
 	a := scopeClaimsAgent(t, []string{"https://app.acme.com:8443"}, true)
 	if blocked, _ := a.shouldBlockForTargetScope("http_request", thirdPartyCalls[0].args); !blocked {
 		t.Fatal("single-host scan should refuse a request to another organization's host")
 	}
-	// The boundary section tells the model not to report other organizations'
-	// hosts, and in a single-host scan the runtime refuses such a report too.
-	if blocked, _ := a.shouldBlockForTargetScope("report_vulnerability", thirdPartyCalls[3].args); !blocked {
-		t.Fatal("single-host scan should refuse a report whose endpoint is another organization's host")
+	if blocked, reason := a.shouldBlockForTargetScope("report_vulnerability", thirdPartyCalls[3].args); blocked {
+		t.Fatalf("report on another organization's host is now refused (%s); update the boundary prompt text", reason)
 	}
 
 	prompt := scopeClaimsPrompt(a)
