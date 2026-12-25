@@ -105,7 +105,7 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 	// Defense-in-depth scope check (the agent loop also gates this tool): never
 	// probe the operator's own machine/listener.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("%q points at the operator's machine or local network — refusing to run an authorization matrix against it.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("%q points at the operator's machine — refusing to run an authorization matrix against it.", u.Host)}, nil
 	}
 
 	identities := a.authzIdentities()

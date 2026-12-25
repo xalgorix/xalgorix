@@ -82,9 +82,10 @@ func oracleShouldBlockForOutOfScope(a *Agent, toolName string, toolArgs map[stri
 	for _, h := range hosts {
 		if oracleIsLocalOrListener(a.localGuard, h) {
 			return true, fmt.Sprintf(
-				"%q points at the operator's machine or local network. "+
-					"Refusing to probe localhost / RFC1918 / the dashboard's "+
-					"listener from a Gated_Tool.", h,
+				"%q points at the operator's machine or the dashboard's listener. "+
+					"Refusing to probe localhost / this machine / the dashboard's "+
+					"listener from a Gated_Tool. Private and link-local addresses "+
+					"that are not this machine are not refused.", h,
 			)
 		}
 	}
@@ -98,9 +99,10 @@ func oracleShouldBlockForOutOfScope(a *Agent, toolName string, toolArgs map[stri
 			}
 			if oracleIsLocalOrListener(a.localGuard, raw) {
 				return true, fmt.Sprintf(
-					"report_vulnerability target/endpoint %q points at the operator's machine or local network. "+
-						"Refusing to probe localhost / RFC1918 / the dashboard's "+
-						"listener from a Gated_Tool.", raw,
+					"report_vulnerability target/endpoint %q points at the operator's machine or the "+
+						"dashboard's listener. Refusing to file a finding against localhost / this machine / "+
+						"the dashboard's listener. Private and link-local addresses that are not this "+
+						"machine are not refused.", raw,
 				)
 			}
 		}

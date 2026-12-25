@@ -211,7 +211,7 @@ var fetchDestinationTools = map[string]bool{
 // such a host beyond its pinned ports, subdomain discovery in a single-host
 // scan, or — in a single-host scan — a request to another organization's
 // domain (a third-party API, CDN, or partner backend found in the target's
-// pages).
+// pages) or a report whose target or endpoint URL is on one.
 func (a *Agent) shouldBlockForTargetScope(toolName string, toolArgs map[string]string) (bool, string) {
 	lowerTool := strings.ToLower(toolName)
 	if targetScopeExemptTools[lowerTool] {
@@ -255,7 +255,50 @@ func (a *Agent) shouldBlockForTargetScope(toolName string, toolArgs map[string]s
 			}
 		}
 	}
+	if a.singleHostScope && lowerTool == "report_vulnerability" {
+		// Only the fields that say where the finding is. The description,
+		// proof and PoC fields name payload hosts (SSRF, open redirect, OOB
+		// callbacks) that belong in a report about the target.
+		for _, field := range []string{"target", "endpoint"} {
+			if h := reportFieldHost(toolArgs[field]); h != "" && a.otherOrganizationHost(h) {
+				return true, fmt.Sprintf(
+					"The report's %s, %s, belongs to a different organization than the scan target. This is a "+
+						"single-host scan: findings on third-party APIs, CDNs, and partner backends are outside "+
+						"it and are not reported. If the vulnerability is in the target itself (for example an "+
+						"SSRF, open redirect, or leaked credential that reaches that host), report it again with "+
+						"the target's own URL as target and endpoint, and name the third-party host in the "+
+						"description.", field, h)
+			}
+		}
+	}
 	return false, ""
+}
+
+// reportFieldHost returns the host of the first http(s)/ws(s) URL in a
+// report_vulnerability target or endpoint field, or "" when the field names no
+// host the other-organization rule can judge: no URL, a URL that is a value
+// inside the field ("redirect_uri=https://…"), an IP literal, or a templated
+// host. Only the first URL counts ("https://app.example (redirects to
+// https://sso.vendor)" is a finding on the app). Bare host names are not read:
+// endpoints such as "backup.zip" or "README.md" parse as hosts on real TLDs.
+func reportFieldHost(value string) string {
+	loc := scopeURLPattern.FindStringIndex(value)
+	if loc == nil || isPayloadURLContext(value, loc[0]) {
+		return ""
+	}
+	return judgeableURLHost(value[loc[0]:loc[1]])
+}
+
+// judgeableURLHost returns the host of a URL token matched by scopeURLPattern
+// when it is a literal DNS name, or "" for an IP literal (SSRF payloads use
+// them, and the target is often tested by its own IP) or a templated host.
+func judgeableURLHost(tok string) string {
+	tok = strings.TrimRight(tok, ";,)'\"`")
+	h, _ := referenceHostPort(tok)
+	if h == "" || net.ParseIP(h) != nil || numericHostPattern.MatchString(h) || !plainHostPattern.MatchString(h) {
+		return ""
+	}
+	return h
 }
 
 // plainHostPattern accepts a literal DNS host name. A host that carries shell
@@ -282,12 +325,9 @@ func fetchDestinationHosts(value string) []string {
 		if isPayloadURLContext(value, loc[0]) {
 			continue
 		}
-		tok := strings.TrimRight(value[loc[0]:loc[1]], ";,)'\"`")
-		h, _ := referenceHostPort(tok)
-		if h == "" || net.ParseIP(h) != nil || numericHostPattern.MatchString(h) || !plainHostPattern.MatchString(h) {
-			continue
+		if h := judgeableURLHost(value[loc[0]:loc[1]]); h != "" {
+			out = append(out, h)
 		}
-		out = append(out, h)
 	}
 	return out
 }

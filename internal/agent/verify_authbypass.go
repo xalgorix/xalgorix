@@ -73,7 +73,7 @@ func (a *Agent) verifyAuthBypassTool(args map[string]string) (tools.Result, erro
 		return tools.Result{Error: "verify_authbypass: give the protected route path (for example /api/admin/users), not just the host"}, nil
 	}
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("verify_authbypass refused: %q resolves to the operator's own machine or local network, not the engagement target.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("verify_authbypass refused: %q resolves to the operator's own machine, not the engagement target.", u.Host)}, nil
 	}
 
 	// Deliberately unauthenticated: SendRaw adds no per-scan session credentials

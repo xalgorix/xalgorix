@@ -63,7 +63,7 @@ func (a *Agent) verifyPathTraversalTool(args map[string]string) (tools.Result, e
 		return tools.Result{Error: "verify_path_traversal: pass the candidate directory URL without a query or fragment"}, nil
 	}
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("verify_path_traversal refused: %q resolves to the operator's own machine or local network, not the engagement target.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("verify_path_traversal refused: %q resolves to the operator's own machine, not the engagement target.", u.Host)}, nil
 	}
 	if !strings.HasSuffix(u.Path, "/") {
 		u.Path += "/"

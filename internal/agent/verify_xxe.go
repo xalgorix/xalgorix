@@ -101,7 +101,7 @@ func (a *Agent) verifyXXETool(args map[string]string) (tools.Result, error) {
 	// PRIMARY scope protection: the loop gate can't see this internally-resolved
 	// host, so refuse the operator's own machine/listener here.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("verify_xxe refused: %q resolves to the operator's own machine or local network, not the engagement target.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("verify_xxe refused: %q resolves to the operator's own machine, not the engagement target.", u.Host)}, nil
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(args["method"]))

@@ -222,7 +222,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 // execVerifierToolGuarded runs a verifier re-test tool through the SAME scope
 // guard and hard-timeout the main agent applies to its own tool calls. Without
 // this, the verifier's direct registry execution would bypass the
-// localhost/RFC1918/dashboard-listener guard and the per-tool watchdog —
+// operator-machine/dashboard-listener guard and the per-tool watchdog —
 // letting it probe hosts the main agent blocks and leaving a hung tool running
 // past the report_vulnerability ceiling.
 func (a *Agent) execVerifierToolGuarded(vreg *tools.Registry, name string, args map[string]string, deadline time.Time) tools.Result {

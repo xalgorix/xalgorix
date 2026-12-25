@@ -77,7 +77,7 @@ func (a *Agent) probeBodyContractTool(args map[string]string) (tools.Result, err
 		return tools.Result{Error: "probe_body_contract: a valid HTTP(S) endpoint is required"}, nil
 	}
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("probe_body_contract refused: %q resolves to the operator's own machine or local network, not the engagement target.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("probe_body_contract refused: %q resolves to the operator's own machine, not the engagement target.", u.Host)}, nil
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(args["method"]))

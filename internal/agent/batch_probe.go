@@ -241,7 +241,7 @@ func (a *Agent) resolveBatchTarget(l *scanctx.LedgerStore, t batchProbeTarget) (
 	// PRIMARY scope protection: the loop gate can't see this internally-resolved
 	// host, so refuse the operator's own machine/listener here.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("%q resolves to the operator's own machine or local network, not the engagement target", u.Host)}, false
+		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("%q resolves to the operator's own machine, not the engagement target", u.Host)}, false
 	}
 	return u, batchProbeOutcome{}, true
 }
