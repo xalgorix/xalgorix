@@ -18,10 +18,7 @@ func resetBridge() {
 	if bridge != nil && bridge.running {
 		bridge.Stop()
 	}
-	// Unit tests must not compete with a locally running Xalgorix process for
-	// the production extension port (38401). Let the OS allocate an isolated
-	// loopback port for every test bridge instead.
-	bridge = newWSBridge("127.0.0.1:0")
+	bridge = nil // GetBridge makes a new one
 }
 
 // startTestBridge starts a fresh bridge and registers one channel on it.

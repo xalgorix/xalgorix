@@ -313,7 +313,7 @@ ACTIONS:
   new_tab      — Open a new browser tab
   switch_tab   — Switch between tabs
   close        — Close browser
-  verify_xss   — CONFIRM an XSS payload actually executes in the browser (proof of execution, not reflection). Point it at a payload that emits a unique nonce and pass nonce=<that value>; confirmed only if the nonce is observed executing. Three oracles are accepted: a JS dialog (alert/confirm/prompt('XV-8f3a')), a console call (console.log('XV-8f3a')) — useful when a filter strips alert — or a DOM marker (document.title='XV-8f3a' or window.name='XV-8f3a') for DOM-only sinks. GET (default): pass url=<URL carrying the payload>. POST-reflected XSS: pass url=<form action> plus data=<urlencoded body, e.g. search=<payload>> (method defaults to POST when data is set) — this performs a real form POST and confirms in ONE call, so do NOT hand-build form submissions with browser_action. Use before reporting XSS.
+  verify_xss   — CONFIRM an XSS payload actually executes in the browser (proof of execution, not reflection). Point it at a payload that emits a unique nonce and pass nonce=<that value>; confirmed only if the nonce is observed executing. Three oracles are accepted: a JS dialog (alert/confirm/prompt('XV-8f3a')), a console call (console.log('XV-8f3a')) — useful when a filter strips alert — or a DOM marker (window.__xss='XV-8f3a', window.name='XV-8f3a' or document.title='XV-8f3a') for DOM-only sinks. The nonce must sit inside the payload's code: a page that only shows or logs what it was sent is not confirmed. GET (default): pass url=<URL carrying the payload>. POST-reflected XSS: pass url=<form action> plus data=<urlencoded body, e.g. search=<payload>> (method defaults to POST when data is set) — this performs a real form POST and confirms in ONE call, so do NOT hand-build form submissions with browser_action. Use before reporting XSS.
   verify_path_template_xss — On a DISCOVERED dynamic route that appears to render AngularJS-style {{...}} expressions in URL path segments, pass url=<candidate route prefix ending in />. The browser adds a fresh, harmless numeric marker to one path segment and confirms only if JavaScript executes. Launch the browser first. No product-specific routes are guessed.
 
 ⟦ex⟧SIGNUP/LOGIN WORKFLOW:
@@ -333,7 +333,7 @@ ACTIONS:
 			{Name: "selector", Description: "CSS selector or semantic @eX ID from snapshot (for click/type/submit/wait/iframe/get_html/select)", Required: false},
 			{Name: "text", Description: "Text to type (for type), option value (for select), or cookie value (for set_cookie)", Required: false},
 			{Name: "code", Description: "JavaScript code to execute (for execute_js)", Required: false},
-			{Name: "nonce", Description: "Unique marker your XSS payload emits (for verify_xss) via a dialog (alert/confirm/prompt), console.log(), or a DOM marker (document.title / window.name). Execution is confirmed only if this nonce is observed executing.", Required: false},
+			{Name: "nonce", Description: "Unique marker your XSS payload emits (for verify_xss) via a dialog (alert/confirm/prompt), console.log(), or a DOM marker (window.__xss / window.name / document.title). Execution is confirmed only if this nonce is observed executing.", Required: false},
 			{Name: "parameter", Description: "The injected parameter under test (for verify_xss), used to label the ledger hypothesis.", Required: false},
 			{Name: "data", Description: "Request body for POST-based verify_xss: a urlencoded form body like search=<payload>&x=1 (values are decoded once, then the browser re-encodes them at submit). Providing data makes verify_xss submit a real form POST to url and confirm POST-reflected XSS in one call.", Required: false},
 			{Name: "method", Description: "HTTP method for verify_xss: GET (default) navigates to url; POST (default when data is set) submits url as a form POST with body=data. Use POST for reflected XSS that only triggers on form submission.", Required: false},
@@ -897,32 +897,43 @@ func setupDialogHandler(ctxID string, p *rod.Page) {
 // verify_xss can confirm as real execution (not mere reflection). The Runtime
 // domain is enabled explicitly so the events flow regardless of rod's lazy
 // enabling.
+//
+// Messages of a browser extension are left out (see consoleSignal).
 func setupConsoleHandler(ctxID string, p *rod.Page) {
 	_ = proto.RuntimeEnable{}.Call(p)
 	go p.EachEvent(func(e *proto.RuntimeConsoleAPICalled) {
-		var parts []string
-		for _, arg := range e.Args {
-			if arg == nil {
-				continue
-			}
-			v := arg.Value.String()
-			if v == "" {
-				v = arg.Description
-			}
-			if v != "" {
-				parts = append(parts, v)
-			}
+		if sig, ok := consoleSignal(e); ok {
+			recordExecSignal(ctxID, sig)
 		}
-		msg := strings.Join(parts, " ")
-		if strings.TrimSpace(msg) == "" {
-			return
-		}
-		recordExecSignal(ctxID, ExecSignal{
-			Kind:    "console:" + string(e.Type),
-			Message: msg,
-			At:      time.Now(),
-		})
 	})()
+}
+
+// consoleSignal turns a console call into a signal. It reports false for an
+// empty message and for one an extension wrote: that is not the page, so it
+// says nothing about a payload.
+func consoleSignal(e *proto.RuntimeConsoleAPICalled) (ExecSignal, bool) {
+	if e.StackTrace != nil && len(e.StackTrace.CallFrames) > 0 &&
+		strings.HasPrefix(e.StackTrace.CallFrames[0].URL, "chrome-extension://") {
+		return ExecSignal{}, false
+	}
+	var parts []string
+	for _, arg := range e.Args {
+		if arg == nil {
+			continue
+		}
+		v := arg.Value.String()
+		if v == "" {
+			v = arg.Description
+		}
+		if v != "" {
+			parts = append(parts, v)
+		}
+	}
+	msg := strings.Join(parts, " ")
+	if strings.TrimSpace(msg) == "" {
+		return ExecSignal{}, false
+	}
+	return ExecSignal{Kind: "console:" + string(e.Type), Message: msg, At: time.Now()}, true
 }
 
 // browserActionForRegistry resolves the correct browser store via the registry's ScanContextID.

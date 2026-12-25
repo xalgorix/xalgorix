@@ -1,6 +1,6 @@
 // Package browser – WebSocket bridge for extension ↔ agent communication.
 //
-// The bridge provides a WebSocket server on localhost:38401/ext that the
+// The bridge provides a WebSocket server on a free loopback port that the
 // embedded Chrome extension connects to. Every browser the engine launches
 // gets its own channel on it: a random token that only that launch's copy of
 // the extension knows (extractExtension writes it into the copy). A command
@@ -96,7 +96,9 @@ func GetBridge() *WSBridge {
 	bridgeMu.Lock()
 	defer bridgeMu.Unlock()
 	if bridge == nil {
-		bridge = newWSBridge("127.0.0.1:38401")
+		// The system picks the port: several Xalgorix processes can run at
+		// once, such as one MCP server for each assistant session.
+		bridge = newWSBridge("127.0.0.1:0")
 	}
 	return bridge
 }

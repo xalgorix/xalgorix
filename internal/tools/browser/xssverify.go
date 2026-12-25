@@ -95,8 +95,21 @@ func verifyXSS(ctxID, rawURL, nonce, parameter, data, method string) (tools.Resu
 		return tools.Result{Error: "browser not launched — run browser_action command=launch first, then verify_xss with the URL carrying your payload."}, nil
 	}
 
+	sent, asCode := markerSent(rawURL, data, nonce)
+	if sent && !asCode {
+		return tools.Result{
+			Output:   fmt.Sprintf("XSS NOT confirmed: the nonce %q was sent as plain text, so the page can only repeat it. Put it inside the code of your payload, e.g. <script>alert('%s')</script>, and pass the same nonce.", nonce, nonce),
+			Metadata: map[string]any{"xss_confirmed": false},
+		}, nil
+	}
+
 	// Clear stale signals so only this navigation can satisfy the match.
+	// window.name outlives a navigation, and both markers outlive one that
+	// changes only the fragment.
 	clearExecSignals(ctxID)
+	if rawURL != "" {
+		_, _ = s.page.Timeout(5 * time.Second).Eval(`() => { window.name = ""; window.__xss = undefined; }`)
+	}
 
 	// Decide GET vs POST. A request body (data) implies POST unless method says
 	// otherwise. The POST path is what lets verify_xss confirm POST-reflected XSS
@@ -153,19 +166,36 @@ func verifyXSS(ctxID, rawURL, nonce, parameter, data, method string) (tools.Resu
 		time.Sleep(150 * time.Millisecond)
 	}
 
-	// DOM-marker fallback: some payloads prove execution by mutating the DOM
-	// (e.g. document.title=nonce or window.name=nonce) rather than firing a
+	// DOM-marker fallback: some payloads prove execution by setting a value
+	// (window.__xss, window.name or document.title) rather than firing a
 	// dialog or logging to the console. If nothing matched yet, read those
-	// markers once and record a signal when the nonce is present.
-	if _, ok := matchExecNonce(execSignalsFor(ctxID), nonce); !ok && s.page != nil {
-		if res, err := s.page.Timeout(5 * time.Second).Eval(`() => [document.title, window.name, (window.__xss || "")].join("\u0001")`); err == nil {
-			if v := res.Value.String(); strings.Contains(strings.ToLower(v), strings.ToLower(nonce)) {
-				recordExecSignal(ctxID, ExecSignal{Kind: "dom:marker", Message: v, At: time.Now()})
+	// once. Without a navigation there is no telling who set them.
+	if _, ok := matchExecNonce(execSignalsFor(ctxID), nonce); !ok && rawURL != "" {
+		if res, err := s.page.Timeout(5 * time.Second).Eval(`() => [["string", "number"].includes(typeof window.__xss) ? String(window.__xss) : "", window.name, document.title]`); err == nil {
+			if v := res.Value.Arr(); len(v) == 3 {
+				recordDOMMarkers(ctxID, nonce, asCode, v[0].Str(), v[1].Str(), v[2].Str())
 			}
 		}
 	}
 
 	return finalizeXSSVerdict(ctxID, rawURL, nonce, parameter, execSignalsFor(ctxID)), nil
+}
+
+// recordDOMMarkers records the values a payload may have set. Only a script
+// sets window.__xss to text or a number, or window.name at all. The server
+// writes the title too, and may write a harmless version of what it was sent,
+// so the title counts only when it is exactly the marker and this request
+// carried it as code.
+func recordDOMMarkers(ctxID, nonce string, sentAsCode bool, xss, name, title string) {
+	values := []string{xss, name}
+	if sentAsCode && strings.EqualFold(strings.TrimSpace(title), strings.TrimSpace(nonce)) {
+		values = append(values, title)
+	}
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			recordExecSignal(ctxID, ExecSignal{Kind: "dom:marker", Message: v, At: time.Now()})
+		}
+	}
 }
 
 // finalizeXSSVerdict decides confirmed/not from the captured signals and, when
@@ -176,10 +206,12 @@ func finalizeXSSVerdict(ctxID, rawURL, nonce, parameter string, signals []ExecSi
 	matched, ok := matchExecNonce(signals, nonce)
 	if !ok {
 		msg := fmt.Sprintf("XSS NOT confirmed: no JavaScript execution signal carrying the nonce %q was observed.", nonce)
-		if len(signals) > 0 {
+		if repeated(signals, nonce) {
+			msg += " The page showed or logged the text of the payload without running it."
+		} else if len(signals) > 0 {
 			msg += fmt.Sprintf(" %d unrelated signal(s) were observed — check that your payload emits exactly this nonce.", len(signals))
 		} else {
-			msg += " The payload may be reflected but not executing (encoded/sanitized/CSP-blocked). Try an execution oracle carrying the nonce: a dialog (\"'><script>alert('" + nonce + "')</script>\"), a console call (console.log('" + nonce + "')), or a DOM marker (document.title='" + nonce + "')."
+			msg += " The payload may be reflected but not executing (encoded/sanitized/CSP-blocked). Try an execution oracle carrying the nonce: a dialog (\"'><script>alert('" + nonce + "')</script>\"), a console call (console.log('" + nonce + "')), or a DOM marker (window.__xss='" + nonce + "')."
 		}
 		return tools.Result{Output: msg, Metadata: map[string]any{"xss_confirmed": false}}
 	}

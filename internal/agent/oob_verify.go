@@ -22,11 +22,14 @@
 //   - XXE / SQLi / XSS: the callback is embedded in a class-specific
 //     target-side payload, so a genuine non-scanner callback can prove that
 //     primitive executed. Scanner-origin-only hits do NOT confirm.
+//   - In a ToolSession every class needs more, see sessionCallbackLead.
 package agent
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
 	oobsrv "github.com/xalgord/xalgorix/v4/internal/oob"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
@@ -70,8 +73,100 @@ func (a *Agent) oobVerifyTool(args map[string]string) (tools.Result, error) {
 	if err := validateOOBExecutionAttribution(token, class, primitive, payload); err != nil {
 		return tools.Result{Error: err.Error(), Metadata: map[string]any{"oob_confirmed": false}}, nil
 	}
+	endpoint := strings.TrimSpace(args["endpoint"])
 	hits := a.pollOOB(token)
-	return a.finalizeOOBVerdict(token, class, strings.TrimSpace(args["endpoint"]), strings.TrimSpace(args["parameter"]), strings.TrimSpace(args["role"]), primitive, payload, hits), nil
+	if a.hostScope != nil && len(hits) > 0 {
+		lead, sentTo := a.sessionCallbackLead(token, endpoint, hits)
+		if lead != "" {
+			return tools.Result{
+				Output:   fmt.Sprintf("Token %s: %d interaction(s), but this is NOT proof yet. %s", token, len(hits), lead),
+				Metadata: map[string]any{"oob_confirmed": false, "oob_hits": len(hits)},
+			}, nil
+		}
+		if endpoint == "" {
+			endpoint = sentTo
+		}
+	}
+	return a.finalizeOOBVerdict(token, class, endpoint, strings.TrimSpace(args["parameter"]), strings.TrimSpace(args["role"]), primitive, payload, hits), nil
+}
+
+// oobSends remembers which callbacks a ToolSession created and which of its
+// calls carried each one to the target.
+type oobSends struct {
+	mu sync.Mutex
+	// paths lists, by token, the path of each call that carried it. The path
+	// is empty when a call names no address, as when text is typed into the
+	// open page. A created token always has an entry.
+	paths map[string][]string
+}
+
+func (o *oobSends) created(token string) {
+	if token == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.paths == nil {
+		o.paths = map[string][]string{}
+	}
+	if _, ok := o.paths[token]; !ok {
+		o.paths[token] = nil
+	}
+}
+
+// carriedBy returns the callbacks that a tool's arguments carry.
+func (o *oobSends) carriedBy(args map[string]string) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out []string
+	for token := range o.paths {
+		for _, v := range args {
+			if strings.Contains(strings.ToLower(v), strings.ToLower(token)) {
+				out = append(out, token)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func (o *oobSends) sent(token, path string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !slices.Contains(o.paths[token], path) {
+		o.paths[token] = append(o.paths[token], path)
+	}
+}
+
+func (o *oobSends) to(token string) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.paths[token])
+}
+
+// sessionCallbackLead says why a callback proves nothing in a ToolSession, or
+// returns "" when it does, with the path it was sent to. A scan knows that
+// whoever holds the callback address is the scan itself or the target. The
+// caller of a session has its own shell and web access, so opening the
+// address there leaves the same trace as a vulnerable target would. Proof
+// takes both ends: one of the session's own tools sent the address to the
+// target, and another machine then fetched it over HTTP.
+func (a *Agent) sessionCallbackLead(token, endpoint string, hits []oobsrv.Interaction) (lead, sentTo string) {
+	const report = " A finding without such proof is marked for manual review, or turned down when nothing else supports it."
+	paths := a.oobSends.to(token)
+	if len(paths) == 0 {
+		return "None of this session's tools sent this callback address to the target, so something else may have opened it. Send the payload with http_request or the browser, unencoded if the target accepts that, and check again." + report, ""
+	}
+	if tallyOOB(hits).nonScannerHTTP == 0 {
+		return "Only a DNS lookup or a request from this computer arrived, and those also happen when the address is opened outside the target. Proof needs an HTTP request from another machine, so a target running on this computer cannot be proven this way." + report, ""
+	}
+	if slices.Contains(paths, "") {
+		return "", ""
+	}
+	if endpoint != "" && !slices.Contains(paths, endpointPath(endpoint)) {
+		return fmt.Sprintf("The callback address was sent to %s, not to %s. Call verify_oob again with the endpoint that received it.", strings.Join(paths, ", "), endpoint), ""
+	}
+	return "", paths[len(paths)-1]
 }
 
 func (a *Agent) pollOOB(token string) []oobsrv.Interaction {
