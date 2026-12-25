@@ -168,6 +168,7 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 	a.registry.SetRequestContext(func() context.Context { return a.ctx })
 	reporting.RegisterEngineProof(a.registry)
 	a.prepareScanEnvironment()
+	a.secretValues = append(a.secretValues, secretHeaderValues(cfg.ScanHeaders)...)
 	a.secretValues = append(a.secretValues, secretParts(a.secretValues)...)
 	policy := EffectiveRequestRatePolicy(cfg, opts.Instruction)
 	sc.SetRequestRatePolicy(policy)
@@ -279,11 +280,33 @@ var plainWord = regexp.MustCompile(`^[A-Za-z]?[a-z_-]{0,18}$`)
 // commonPassword holds passwords that are ordinary words on a web page.
 var commonPassword = map[string]bool{"password": true, "username": true, "security": true, "administrator": true}
 
+// secretHeaderValues returns the values of the headers sent with every request
+// (--header and XALGORIX_SCAN_HEADERS) that may be a login or a key. A page
+// can show the headers it got. The browser's name is no secret, and short or
+// plain words, such as a name or "staging", would be missing from every
+// result.
+func secretHeaderValues(headers []string) []string {
+	var out []string
+	for _, h := range headers {
+		name, value, _ := strings.Cut(h, ":")
+		value = strings.TrimSpace(value)
+		if strings.EqualFold(strings.TrimSpace(name), "User-Agent") || len(value) < shortestSecret || plainWord.MatchString(value) {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+// shortestSecret is the length from which part of a session is hidden.
+// Shorter parts would redact ordinary text.
+const shortestSecret = 8
+
 // secretParts returns the parts of stored header values that can turn up on
 // their own in a response: the token of "Bearer <token>", the password of a
 // "Basic" login and the value of each cookie.
 func secretParts(values []string) []string {
-	const shortest = 8 // shorter parts would redact ordinary text
+	const shortest = shortestSecret
 	var out []string
 	for _, v := range values {
 		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ';' || r == ' ' }) {
@@ -534,16 +557,18 @@ func (s *ToolSession) checkCall(name string, args map[string]string) string {
 		}
 	}
 	if name == "report_vulnerability" {
-		if strings.TrimSpace(args["target"]) == "" && !strings.Contains(args["endpoint"], "://") && len(s.agent.targets) > 1 {
+		endpoint := endpointAddress(args["endpoint"])
+		if strings.TrimSpace(args["target"]) == "" && leadingScheme(endpoint) == "" && len(s.agent.targets) > 1 {
 			return "report_vulnerability needs target here, because this session has several: " + joinRules(s.scope.targets)
 		}
-		for _, key := range []string{"target", "endpoint"} {
-			raw := strings.TrimSpace(args[key])
-			if raw == "" || (key == "endpoint" && !strings.Contains(raw, "://")) {
-				continue
+		if target := strings.TrimSpace(args["target"]); target != "" {
+			if err := s.scope.checkRequest(target); err != nil {
+				return fmt.Sprintf("target: %v", err)
 			}
-			if err := s.scope.checkRequest(raw); err != nil {
-				return fmt.Sprintf("%s: %v", key, err)
+		}
+		if leadingScheme(endpoint) != "" {
+			if err := s.scope.checkRequest(endpoint); err != nil {
+				return fmt.Sprintf("endpoint: %v", err)
 			}
 		}
 	}
@@ -610,7 +635,8 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 	case "report_vulnerability":
 		if strings.TrimSpace(copied["target"]) == "" {
 			copied["target"] = s.agent.primaryTargetURL()
-			if u, err := url.Parse(strings.TrimSpace(copied["endpoint"])); err == nil && u.Host != "" {
+			endpoint := endpointAddress(copied["endpoint"])
+			if u, err := url.Parse(endpoint); err == nil && u.Host != "" && leadingScheme(endpoint) != "" {
 				copied["target"] = u.Scheme + "://" + u.Host
 			}
 		}
@@ -624,7 +650,12 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 		}
 		delete(copied, "account")
 	}
+	s.noteCallbacks(name, copied)
 	result, err := s.agent.registry.Execute(name, copied)
+	if name == "oob_callback" {
+		token, _ := result.Metadata["oob_token"].(string)
+		s.agent.oobSends.created(token)
+	}
 	var missing *tools.MissingParamsError
 	switch {
 	case errors.As(err, &missing):
@@ -637,6 +668,34 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 		result.Output += "\nNote: some of the first account's cookies could not be set in the browser. If a page is not signed in, sign in through it."
 	}
 	return result
+}
+
+// noteCallbacks remembers that a call carries callback addresses to a target.
+// The browser may also be on an allowed page host, which is not one.
+func (s *ToolSession) noteCallbacks(name string, args map[string]string) {
+	if !sessionTools[name] {
+		return
+	}
+	for _, token := range s.agent.oobSends.carriedBy(args) {
+		address, path := strings.TrimSpace(args["url"]), ""
+		switch {
+		case address != "":
+			path = endpointPath(address)
+			if !strings.HasPrefix(address, "/") && s.scope.checkRequest(address) != nil {
+				continue
+			}
+		case name == "browser_action" || name == "page_agent":
+			page := browser.GetCurrentPageForCtx(s.agent.scanCtx.ID)
+			if page == nil {
+				continue
+			}
+			info, err := page.Timeout(5 * time.Second).Info()
+			if err != nil || s.scope.checkRequest(info.URL) != nil {
+				continue
+			}
+		}
+		s.agent.oobSends.sent(token, path)
+	}
 }
 
 // signInBrowser gives the browser the first account's cookies, so its pages

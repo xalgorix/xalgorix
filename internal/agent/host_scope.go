@@ -162,7 +162,11 @@ func parseHTTPURL(raw string) (*url.URL, error) {
 		return nil, errors.New("no URL")
 	}
 	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
-		if scheme, _, ok := strings.Cut(raw, "://"); ok {
+		switch scheme := leadingScheme(raw); strings.ToLower(scheme) {
+		case "":
+		case "http", "https":
+			return nil, fmt.Errorf("write %s:// in lower case", strings.ToLower(scheme))
+		default:
 			return nil, fmt.Errorf("scheme %q is not http or https", scheme)
 		}
 		raw = "https://" + raw
@@ -175,6 +179,41 @@ func parseHTTPURL(raw string) (*url.URL, error) {
 		return nil, errors.New("no host")
 	}
 	return u, nil
+}
+
+var schemePrefix = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*)://`)
+
+// leadingScheme returns the scheme raw starts with, or "". An address further
+// on, as in /go?to=https://example.com, is part of the request.
+func leadingScheme(raw string) string {
+	if m := schemePrefix.FindStringSubmatch(raw); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+var methodPrefix = regexp.MustCompile(`^[A-Z]{3,8}\s+`)
+
+// endpointAddress returns the address in an endpoint as a finding names it,
+// without the method that may stand before it ("GET /orders").
+func endpointAddress(endpoint string) string {
+	return methodPrefix.ReplaceAllString(strings.TrimSpace(endpoint), "")
+}
+
+// endpointPath returns the path of an endpoint, without a / at its end.
+func endpointPath(endpoint string) string {
+	address := endpointAddress(endpoint)
+	if !strings.HasPrefix(address, "/") {
+		if u, err := parseHTTPURL(address); err == nil && (leadingScheme(address) != "" || strings.Contains(u.Host, ".") || u.Port() != "") {
+			return "/" + strings.Trim(u.Path, "/")
+		}
+	}
+	address, _, _ = strings.Cut(address, "#")
+	address, _, _ = strings.Cut(address, "?")
+	if path, err := url.PathUnescape(address); err == nil {
+		address = path
+	}
+	return "/" + strings.Trim(address, "/")
 }
 
 // requestPort returns the port an http or https URL is requested on.

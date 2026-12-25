@@ -65,15 +65,15 @@ func execSignalsFor(ctxID string) []ExecSignal {
 
 // matchExecNonce returns the first signal whose message contains the nonce
 // (case-insensitive substring), which proves that the specific injected
-// payload — not some unrelated dialog — executed.
+// payload — not some unrelated dialog — executed. A message that only repeats
+// the payload's source does not count (see printsMarker).
 func matchExecNonce(signals []ExecSignal, nonce string) (ExecSignal, bool) {
 	nonce = strings.TrimSpace(nonce)
 	if nonce == "" {
 		return ExecSignal{}, false
 	}
-	ln := strings.ToLower(nonce)
 	for _, s := range signals {
-		if strings.Contains(strings.ToLower(s.Message), ln) {
+		if printsMarker(s.Message, nonce) {
 			return s, true
 		}
 	}

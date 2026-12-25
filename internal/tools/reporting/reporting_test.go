@@ -3085,12 +3085,77 @@ func TestReportVulnClass(t *testing.T) {
 		// though its write-up may also say "broken access control".
 		{"IDOR exposes another user's order", "broken access control on /api/orders/1001", "CWE-639", "idor"},
 		{"Open redirect in next", "", "CWE-601", ""},
+		{"SSRF in fetch", "the server requests any address", "CWE-918", "ssrf"},
+		{"Server-side request forgery in preview", "", "", "ssrf"},
+		// What an SSRF leads to does not change its class, but a claim of code
+		// execution in the title keeps the stricter rule.
+		{"SSRF in fetch", "can lead to remote code execution and local file read", "CWE-918", "ssrf"},
+		{"SSRF to remote code execution in fetch", "", "CWE-918", "rce"},
+		{"CSRF on /profile", "not an ssrf", "CWE-352", "csrf"},
+		{"Blind XXE in import", "allows SSRF", "CWE-611", "xxe"},
 		{"Missing security header", "", "", ""},
 	}
 	for _, c := range cases {
 		if got := reportVulnClass(c.title, c.desc, c.cwe); got != c.want {
 			t.Errorf("reportVulnClass(%q,%q,%q) = %q, want %q", c.title, c.desc, c.cwe, got, c.want)
 		}
+	}
+}
+
+// A scan must not lose or gain a report because verify_oob also recorded the
+// callback: the rules for what the agent itself states stay the same.
+func TestEngineSSRFProofLeavesTheCallbackRuleAlone(t *testing.T) {
+	report := func(t *testing.T, proof string) []Vulnerability {
+		id := "ssrf-gate-" + strings.ReplaceAll(t.Name(), "/", "-")
+		sc := scanctx.New(id, "")
+		scanctx.Activate(sc)
+		t.Cleanup(func() { scanctx.Deactivate(id); CleanupContext(id) })
+		h := sc.Ledger.Upsert(scanctx.Hypothesis{Title: "Out-of-band confirmed ssrf at /fetch", VulnClass: "blind-ssrf", Endpoint: "/fetch", Status: scanctx.HypothesisTesting, Origin: "verify_oob"})
+		sc.Ledger.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Source: "verify_oob", Summary: "Out-of-band blind-ssrf proof for token abc: assessed non-scanner HTTP callback received (1)"})
+		r := tools.NewRegistry()
+		r.SetScanContextID(id)
+		Register(r)
+		if _, err := r.Execute("report_vulnerability", map[string]string{
+			"title": "SSRF in fetch", "severity": "high", "cwe_id": "CWE-918", "target": "https://app.example", "endpoint": "/fetch", "method": "GET",
+			"description": "The server requests any address it is given.", "impact": "Internal hosts can be read.", "verification_method": "data_extracted",
+			"exploitation_proof": proof, "poc_description": "Send the address.", "remediation_steps": "Allow only known hosts.",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return GetVulnerabilitiesForContext(id)
+	}
+	t.Run("internal data", func(t *testing.T) {
+		if got := report(t, "The response contains the metadata of the server: ami-id ami-0abc, instance-id i-0123456789abcdef0"); len(got) != 1 || !got[0].Verified {
+			t.Errorf("want one verified finding, got %+v", got)
+		}
+	})
+	t.Run("callback without a token", func(t *testing.T) {
+		if got := report(t, "Out-of-band callback received from the server."); len(got) != 0 {
+			t.Errorf("a callback claim without a token is accepted: %+v", got)
+		}
+	})
+}
+
+func TestBlindXSSProofNeedsAFetch(t *testing.T) {
+	for _, c := range []struct {
+		source, summary string
+		want            bool
+	}{
+		{"verify_oob", "Out-of-band blind-xss proof for token abc: non-scanner HTTP callback received (1) — the target executed the payload", true},
+		{"verify_oob", "Out-of-band blind-xss proof for token abc: DNS callback for the unique token received (1)", false},
+		{"verify_xss", "Browser-confirmed XSS: a dialog:alert execution signal", false},
+	} {
+		sc := scanctx.New("blind-xss-proof", "")
+		scanctx.Activate(sc)
+		h := sc.Ledger.Upsert(scanctx.Hypothesis{Title: "Blind XSS", VulnClass: "blind-xss", Endpoint: "/feedback", Status: scanctx.HypothesisTesting})
+		sc.Ledger.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Source: c.source, Summary: c.summary})
+		if got := ledgerBlindXSSProof(sc.ID, "", "", "POST /feedback") != ""; got != c.want {
+			t.Errorf("%s %q: proof=%v, want %v", c.source, c.summary, got, c.want)
+		}
+		if ledgerBlindXSSProof(sc.ID, "", "", "/other") != "" {
+			t.Error("the proof counts for another route")
+		}
+		scanctx.Deactivate(sc.ID)
 	}
 }
 

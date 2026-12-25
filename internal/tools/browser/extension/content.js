@@ -572,5 +572,6 @@
     return false; // Synchronous response (except wait_element)
   });
 
-  console.log("[xalgorix-content] Page agent loaded on", window.location.href);
+  // Do not log from here. Console messages count as signs that a payload ran
+  // (see verify_xss), and this script runs in every page.
 })();

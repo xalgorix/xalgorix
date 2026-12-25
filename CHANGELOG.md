@@ -19,6 +19,10 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **XSS checks no longer confirm pages that are safe.** A page counted as proven when it only showed or logged the payload it was sent, for example in its title. Since v4.6.242 the scanner's own browser helper also logged every address, so any page opened with the payload in its address was confirmed and saved as verified. Now only a value that the payload itself produced counts.
+  - A verified XSS finding from an earlier version is worth another look when its evidence names a `console:log` or `dom:marker` signal.
+- **Server-side request forgery and blind XSS proven by a callback are marked verified.** The proof was recorded but not matched to the report, so the finding could stay marked for manual review.
+- **Menu tools work when Xalgorix runs more than once on a machine.** A second process started its browser without the page helper, and the way around it failed as well.
 - **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores. Pages can no longer carry data out in the name of a WebRTC server either.
 - **The browser never opens your own Chromium profile.** When its temporary folder belonged to another user, for example after the service had run as root, Chromium quietly used the everyday profile and its logins. Each browser now gets a private folder, which is removed when it closes. Old ones used to pile up in `/tmp/rod` and can be deleted.
 - **Pages can no longer save files.** A page could put a file into the Downloads folder of the user the scanner runs as.

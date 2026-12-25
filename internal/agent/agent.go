@@ -252,6 +252,7 @@ type Agent struct {
 	localGuard                 scopeguard.Config // operator's listener identity, consulted by shouldBlockForOutOfScope to detect Local_Or_Listener_Host references in Gated_Tool args
 	hostScope                  *hostScope        // closed host list of a ToolSession; nil in scans
 	oobPollFn                  oobPollFunc       // optional per-agent poller; nil uses the live OOB backend
+	oobSends                   oobSends          // where a ToolSession sent its callbacks; unused in scans
 
 	// Per-scan whitebox/auth config. Default to the global cfg values but can
 	// be overridden PER SCAN via SetTargetAuth/SetSourceRepo before Run() so a

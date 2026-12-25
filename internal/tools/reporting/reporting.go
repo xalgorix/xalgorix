@@ -521,6 +521,7 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 	// earlier, so this only rescues the inconclusive/absent-verifier case.
 	verifierProven := browserXSSProven
 	engineProof := "" // what an engine check recorded, without the caller's text
+	statedProof := proof
 	cls := reportVulnClass(title, args["description"], args["cwe_id"])
 	if cls != "" {
 		vp := ""
@@ -556,6 +557,9 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 			// Bind other verifier evidence to an explicit hypothesis or route when
 			// available so proof from one injection point cannot validate another.
 			vp = ledgerVerifierProof(contextID, cls, args["hypothesis_id"], target, endpoint)
+		} else if cls == "xss" && !browserXSSProven && (strings.TrimSpace(args["hypothesis_id"]) != "" || endpoint != "") {
+			// Blind XSS runs in someone else's browser, so verify_oob proves it.
+			vp = ledgerBlindXSSProof(contextID, args["hypothesis_id"], target, endpoint)
 		}
 		if vp != "" {
 			verifierProven = true
@@ -575,7 +579,7 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 	if proof == "" {
 		for _, cand := range []string{args["description"], args["technical_analysis"], args["poc_description"]} {
 			if c := strings.TrimSpace(cand); len(c) >= 20 && HasConcreteImpact(c) {
-				proof = c
+				proof, statedProof = c, c
 				args["exploitation_proof"] = proof
 				break
 			}
@@ -664,9 +668,13 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	// ── Gate 2.5: SSRF callback provenance ──
 	// Apply this regardless of the declared method whenever the claim uses OOB
 	// evidence. In-band internal data extraction remains valid without OOB.
-	if isSSRFClaim(title, args["description"], args["cwe_id"]) &&
-		usesSSRFOOBEvidence(args["oob_token"], method, proof, args["description"]) {
-		if rejection := validateSSRFOOBProof(args["oob_token"], proof); rejection != "" {
+	// It is about what the caller states: what verify_oob recorded has passed
+	// the same origin check. In a tool session that record settles it, because
+	// none of a session's requests can follow a redirect to the callback.
+	settled := engineProofOnly && verifierProven
+	if !settled && isSSRFClaim(title, args["description"], args["cwe_id"]) &&
+		usesSSRFOOBEvidence(args["oob_token"], method, statedProof, args["description"]) {
+		if rejection := validateSSRFOOBProof(args["oob_token"], statedProof); rejection != "" {
 			return tools.Result{Output: rejection, Metadata: map[string]any{"report_outcome": "validation_rejected"}}, nil
 		}
 	}
@@ -1117,9 +1125,9 @@ var hypothesisClassesForReportClass = map[string][]string{
 	"ssti": {"ssti"},
 	"xxe":  {"xxe"},
 	"lfi":  {"path_traversal", "lfi", "file_disclosure"},
-	"xss":  {"xss", "dom-xss"},
+	"xss":  {"xss", "dom-xss", "blind-xss"},
 	"csrf": {"csrf"},
-	"ssrf": {"ssrf"},
+	"ssrf": {"ssrf", "blind-ssrf"},
 	"idor": {"idor", "privilege-escalation"},
 }
 
@@ -2117,6 +2125,11 @@ func reportVulnClass(title, description, cwe string) string {
 	lower := strings.ToLower(title + " " + description)
 	c := strings.ToLower(cwe)
 	switch {
+	// An SSRF report usually says where it leads (code execution, files, access
+	// control), so its own title and CWE come before the description. A title
+	// that also claims code execution stays with the stricter rce class.
+	case strings.Contains(c, "918") && mentionsSSRF(strings.ToLower(title)) && reportVulnClass(title, "", "") == "ssrf":
+		return "ssrf"
 	case strings.Contains(lower, "csrf") || strings.Contains(lower, "cross-site request forgery") ||
 		strings.Contains(lower, "cross site request forgery") || strings.Contains(c, "352"):
 		return "csrf"
@@ -2157,8 +2170,15 @@ func reportVulnClass(title, description, cwe string) string {
 		strings.Contains(c, "639") || strings.Contains(c, "862") || strings.Contains(c, "863") ||
 		strings.Contains(c, "566") || strings.Contains(c, "285") || strings.Contains(c, "284"):
 		return "idor"
+	case mentionsSSRF(lower) || strings.Contains(c, "918"):
+		return "ssrf"
 	}
 	return ""
+}
+
+func mentionsSSRF(lower string) bool {
+	return strings.Contains(lower, "ssrf") || strings.Contains(lower, "server-side request forgery") ||
+		strings.Contains(lower, "server side request forgery")
 }
 
 // hasConcreteRCEExecutionProof is the fail-closed proof contract for RCE,
@@ -2231,6 +2251,23 @@ func hasConcreteRCEExecutionProof(proof string) bool {
 // judged exploit-proven instead of being buried under "manual verification
 // needed" just because the LLM re-verifier could not reproduce it.
 func ledgerVerifierProof(contextID, class string, selectors ...string) string {
+	return ledgerProof(contextID, class, nil, selectors...)
+}
+
+// ledgerBlindXSSProof returns what verify_oob recorded for a blind XSS, when
+// something fetched the callback over HTTP. A DNS lookup alone does not show
+// that a script ran, because browsers and mail filters look up names they only
+// read. Browser proof is matched more strictly (findLedgerBrowserXSSProof) and
+// must not get in here.
+func ledgerBlindXSSProof(contextID, hypothesisID, target, endpoint string) string {
+	return ledgerProof(contextID, "xss", func(ev scanctx.Evidence) bool {
+		return ev.Source == "verify_oob" && strings.Contains(ev.Summary, "non-scanner HTTP callback received")
+	}, hypothesisID, target, endpoint)
+}
+
+// ledgerProof is ledgerVerifierProof for the evidence that accept allows; nil
+// allows all.
+func ledgerProof(contextID, class string, accept func(scanctx.Evidence) bool, selectors ...string) string {
 	if class == "" {
 		return ""
 	}
@@ -2269,7 +2306,7 @@ func ledgerVerifierProof(contextID, class string, selectors ...string) string {
 		// ("not confirmed" contains "confirmed"), and neither is the model's
 		// own evidence on a verifier-originated hypothesis.
 		for _, ev := range h.Evidence {
-			if !ev.EngineExploit() || strings.TrimSpace(ev.Summary) == "" {
+			if !ev.EngineExploit() || strings.TrimSpace(ev.Summary) == "" || (accept != nil && !accept(ev)) {
 				continue
 			}
 			s := strings.ToLower(ev.Summary)
@@ -2321,9 +2358,12 @@ func canonicalVerifierClass(class string) string {
 	}
 }
 
+var leadingMethodRe = regexp.MustCompile(`^[A-Z]{3,8}\s+`)
+
 func verifierProofRouteMatches(reported, recorded string) bool {
 	pathOf := func(raw string) string {
-		raw = strings.TrimSpace(raw)
+		// "GET /orders" names the same route as "/orders".
+		raw = leadingMethodRe.ReplaceAllString(strings.TrimSpace(raw), "")
 		if u, err := url.Parse(raw); err == nil && u.Path != "" {
 			raw = u.Path
 		}

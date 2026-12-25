@@ -5,7 +5,8 @@
 // All functions are namespaced with xpa_ prefix to avoid collisions.
 // Called from Go via page.Eval() with function name and arguments.
 
-(() => {
+// A function for the Go side to call, not a script that runs itself.
+() => {
   "use strict";
 
   // ── Helpers ──────────────────────────────────────────────────────────
@@ -387,4 +388,4 @@
   };
 
   return "xpa_controller_loaded";
-})();
+}

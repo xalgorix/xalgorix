@@ -124,8 +124,8 @@ func ensureController(ctxID string) error {
 	}
 
 	// Check if controller is already loaded in this page's DOM
-	checkResult, err := page.Timeout(5 * time.Second).Eval(`(() => { return typeof window.__xpa_controller_loaded !== 'undefined' ? 'loaded' : 'missing'; })()`)
-	if err == nil && checkResult.Value.String() == "loaded" {
+	checkResult, err := page.Timeout(5 * time.Second).Eval(`() => typeof window.xpa_interact === 'function' ? 'loaded' : 'missing'`)
+	if err == nil && checkResult.Value.Str() == "loaded" {
 		return nil // Already injected in this page
 	}
 
@@ -133,7 +133,7 @@ func ensureController(ctxID string) error {
 	if err != nil {
 		return fmt.Errorf("failed to inject controller: %w", err)
 	}
-	if result.Value.String() == "xpa_controller_loaded" {
+	if result.Value.Str() == "xpa_controller_loaded" {
 		log.Printf("[page_agent] Controller script injected successfully")
 	}
 	return nil

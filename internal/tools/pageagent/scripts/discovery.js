@@ -5,7 +5,8 @@
 //
 // Returns a JSON-serializable object with the full UI element hierarchy.
 
-(() => {
+// A function for the Go side to call, not a script that runs itself.
+() => {
   "use strict";
 
   // ── helpers ──────────────────────────────────────────────────────────
@@ -273,4 +274,4 @@
   };
 
   return JSON.stringify(result);
-})();
+}
