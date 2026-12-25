@@ -76,7 +76,7 @@ func (a *Agent) verifyTimingTool(args map[string]string) (tools.Result, error) {
 		return tools.Result{Error: "verify_timing: a valid HTTP(S) URL is required"}, nil
 	}
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {
-		return tools.Result{Error: fmt.Sprintf("verify_timing refused: %q resolves to the operator's own machine or local network, not the engagement target.", u.Host)}, nil
+		return tools.Result{Error: fmt.Sprintf("verify_timing refused: %q resolves to the operator's own machine, not the engagement target.", u.Host)}, nil
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(args["method"]))

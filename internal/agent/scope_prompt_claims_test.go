@@ -82,6 +82,13 @@ func TestScopePromptMatchesRuntime_WideScanDoesNotGateThirdPartyHosts(t *testing
 // refuses the crossings it recognizes (here a URL fetch of another
 // organization), but not every crossing: a report is not checked, so the
 // section must not say that every crossing is refused.
+//
+// Reports stay unchecked on purpose. Refusing a fetch only stops traffic, but
+// refusing a report drops a finding, and a finding about the target can
+// legitimately name a third-party host as its endpoint: a vulnerable library
+// the target loads from a public CDN, or the target's own tenant on a hosted
+// platform (a Firebase database, a help-desk or identity-provider subdomain)
+// that the other-organization rule cannot tell apart from a stranger's.
 func TestScopePromptMatchesRuntime_SingleHostBoundaryIsNotOverclaimed(t *testing.T) {
 	a := scopeClaimsAgent(t, []string{"https://app.acme.com:8443"}, true)
 	if blocked, _ := a.shouldBlockForTargetScope("http_request", thirdPartyCalls[0].args); !blocked {
