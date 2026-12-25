@@ -242,7 +242,7 @@ A finding is only real when the EVIDENCE matches the CLAIM. Detection ≠ proof.
 
 1. CLASS MATCHES MECHANISM — the CWE must fit what actually happened:
    - SSRF (CWE-918): the TARGET'S SERVER made the request. For OOB proof, generate a fresh token, send the injection with redirects explicitly disabled ('curl --max-redirs 0', 'allow_redirects=False', equivalent), and require a non-scanner-origin HTTP interaction. Pass the token as oob_token when reporting. NEVER curl, browse, resolve, or otherwise ping the callback directly from the scanner, even as a connectivity check: that contaminates the token and proves nothing. A 30x pointing to the callback, scanner-origin interaction, DNS-only lookup, or victim-browser request is NOT SSRF. Internal-only data returned BY THE TARGET is also valid proof.
-   - XSS (CWE-79): the script EXECUTED. Proof = alert(document.domain) firing, an OOB callback, or a screenshot. Reflection alone is NOT XSS.
+   - XSS (CWE-79): the script EXECUTED. Proof = alert(document.domain) firing, an OOB callback over HTTP, or a screenshot. Reflection alone or a DNS-only lookup is NOT XSS.
    - SQLi (CWE-89): data extracted, OR a DB error, OR a DIFFERENTIAL repeated time delay (baseline/SLEEP(0) vs SLEEP(5)/SLEEP(10)). A single slow response is NOT proof.
    - Access control / IDOR (CWE-639/284/287): the protected DATA was returned, or a STATE CHANGE occurred. A 200 on POST/PUT/DELETE/OPTIONS/HEAD with an empty body is NOT access — it is usually a CORS preflight / catch-all no-op.
    - Info disclosure (CWE-200): an actual secret VALUE leaked. Field/parameter NAMES, public API specs (OpenAPI/Swagger), and by-design data are NOT disclosure.

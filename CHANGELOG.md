@@ -21,6 +21,7 @@
 ### Fixed
 - **XSS checks no longer confirm pages that are safe.** A page counted as proven when it only showed or logged the payload it was sent, for example in its title. Since v4.6.242 the scanner's own browser helper also logged every address, so any page opened with the payload in its address was confirmed and saved as verified. Now only a value that the payload itself produced counts.
   - A verified XSS finding from an earlier version is worth another look when its evidence names a `console:log` or `dom:marker` signal.
+- **A DNS lookup alone no longer verifies an XSS finding.** Mail filters and link checkers look up the addresses in text they only read, so a lookup does not show that the script ran. `verify_oob` now asks for an HTTP request to the callback address. A report that has only the lookup is saved for manual review instead of being marked verified. Proof from a browser counts as before.
 - **Server-side request forgery and blind XSS proven by a callback are marked verified.** The proof was recorded but not matched to the report, so the finding could stay marked for manual review.
 - **Menu tools work when Xalgorix runs more than once on a machine.** A second process started its browser without the page helper, and the way around it failed as well.
 - **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores. Pages can no longer carry data out in the name of a WebRTC server either.

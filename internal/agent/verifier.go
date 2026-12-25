@@ -305,7 +305,7 @@ Claimed proof (DO NOT TRUST — reproduce it yourself):
 2. Use a NEGATIVE/BASELINE CONTROL: compare against an un-injected/benign request, an unauthenticated vs authenticated request, baseline vs payload timing, etc. A difference you cannot tie to the control is not proof.
 3. Apply the EVIDENCE STANDARD — the claim is only real if the evidence matches the class:
    - SSRF (CWE-918): the TARGET'S SERVER made the request. For OOB verification, generate a fresh token, send the injection request with redirects disabled ('curl --max-redirs 0', 'allow_redirects=False', equivalent), and require a non-scanner-origin HTTP interaction. A target 30x pointing to the callback, a scanner-origin hit, or DNS-only activity is NOT SSRF proof. Browser/client-side URL handling is also NOT SSRF.
-   - XSS (CWE-79): the script actually EXECUTED (alert(document.domain), OOB callback, screenshot). Reflection alone is NOT XSS.
+   - XSS (CWE-79): the script actually EXECUTED (alert(document.domain), OOB callback over HTTP, screenshot). Reflection alone or a DNS-only lookup is NOT XSS.
 	   - SQLi (CWE-89): extracted data, a DB error, or a DIFFERENTIAL repeated time delay. A single slow response is NOT proof.
 	   - Blind RCE / command or code injection (CWE-78/CWE-94): command output, a target-attributable callback, or a repeated baseline-vs-delay differential whose payload invokes an unambiguous server-side sleep primitive. A timeout, scanner-origin callback, or one slow response is NOT proof.
    - Access control / IDOR: protected DATA returned or a real STATE CHANGE. A 200 (especially empty body) on POST/PUT/DELETE/OPTIONS is NOT access — usually CORS preflight / no-op.
