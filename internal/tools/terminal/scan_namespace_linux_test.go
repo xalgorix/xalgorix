@@ -308,7 +308,7 @@ func TestTerminalCommandsRunInTheScanNamespace(t *testing.T) {
 // To run without touching the real files, cover them with scratch copies
 // first, inside the user namespace from requireScanNamespaces:
 //
-//	unshare -r --mount --propagation shared sh -c 'cp /etc/hosts /tmp/h && mount --bind /tmp/h /etc/hosts && go test ./internal/tools/terminal/ -run ScanNamespace'
+//	unshare -r --mount --propagation shared sh -c 'cp /etc/hosts /tmp/h && mount --bind /tmp/h /etc/hosts && cp -L /etc/resolv.conf /tmp/r && mount --bind /tmp/r /etc/resolv.conf && go test ./internal/tools/terminal/ -run ScanNamespace'
 func TestScanNamespaceKeepsEtcResolverFilesPrivate(t *testing.T) {
 	requireScanNamespaces(t)
 	for _, path := range scanPrivateEtcFiles {
@@ -353,4 +353,60 @@ func TestScanNamespaceKeepsEtcResolverFilesPrivate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The resolver-file setup runs in PID 1 before it prints "ready", and the
+// engine treats any other first line as a setup failure that turns process
+// isolation off for every scan. Whatever goes wrong while copying, the setup
+// must print nothing. This needs no root, so it also runs where the namespace
+// tests skip.
+func TestScanNamespacePrivateEtcScriptPrintsNothing(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	run := func(t *testing.T, env []string) string {
+		t.Helper()
+		cmd := exec.Command(bash, "-c", scanNamespacePrivateEtcScript()+"echo ready\n")
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("setup script failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	t.Run("mount refused", func(t *testing.T) {
+		// Without root, mount fails with an error message. As root it would
+		// really mount over the files, in this process's mount namespace.
+		if os.Geteuid() == 0 {
+			t.Skip("as root this would mount over the real files")
+		}
+		if out := run(t, []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}); out != "ready\n" {
+			t.Fatalf("setup printed %q, want only %q", out, "ready\n")
+		}
+	})
+
+	t.Run("copy target unwritable", func(t *testing.T) {
+		// A mktemp that names a directory makes the shell's own redirection
+		// fail, which bash reports on stderr before any 2>/dev/null on that
+		// command applies. The fake mount fails quietly so nothing is mounted.
+		dir := t.TempDir()
+		target := dir + "/not-a-file"
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fakes := map[string]string{
+			"mktemp": "#!/bin/sh\necho " + target + "\n",
+			"mount":  "#!/bin/sh\nexit 1\n",
+		}
+		for name, body := range fakes {
+			if err := os.WriteFile(dir+"/"+name, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out := run(t, []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LC_ALL=C"}); out != "ready\n" {
+			t.Fatalf("setup printed %q, want only %q", out, "ready\n")
+		}
+	})
 }
