@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -47,8 +48,12 @@ func TestMCPKeepsStdoutForTheProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +66,16 @@ func TestMCPKeepsStdoutForTheProtocol(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.AfterFunc(5*time.Second, func() { _ = stdin.Close() })
+	lines := bufio.NewReader(out)
+	for range 2 { // the replies; then the client leaves
+		line, err := lines.ReadString('\n')
+		stdout.WriteString(line)
+		if err != nil {
+			break
+		}
+	}
+	_ = stdin.Close()
+	_, _ = stdout.ReadFrom(lines)
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("the server did not end cleanly when its client left: %v\n%s", err, stderr.String())
 	}

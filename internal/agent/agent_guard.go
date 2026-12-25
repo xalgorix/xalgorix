@@ -432,6 +432,11 @@ const operatorGuardPrivateNote = "Private and link-local addresses that are not 
 //   - the args don't reference any host-shaped token,
 //   - none of the referenced hosts are Local_Or_Listener_Hosts.
 func (a *Agent) shouldBlockForOutOfScope(toolName string, toolArgs map[string]string) (bool, string) {
+	if a.hostScope != nil {
+		// A ToolSession's closed host list decides instead. The lookups below
+		// would also resolve every name in the caller's text.
+		return false, ""
+	}
 	lowerTool := strings.ToLower(toolName)
 	switch lowerTool {
 	case "http_request", "send_request":
@@ -520,10 +525,8 @@ func httpToolDestinations(raw string) []string {
 // (shouldBlockForOutOfScope) or another port of a port-pinned target
 // (shouldBlockForTargetScope).
 func (a *Agent) checkHTTPHop(rawURL string) error {
-	if a.hostScope != nil {
-		if err := a.hostScope.checkRequest(rawURL); err != nil {
-			return err
-		}
+	if err := a.checkSessionRequest(rawURL); err != nil {
+		return err
 	}
 	if scopeguard.IsLocalOrListener(a.localGuard, rawURL) {
 		return fmt.Errorf("it points at the operator's machine or the dashboard's listener")
@@ -609,7 +612,7 @@ func (a *Agent) operatorTargets() []string {
 // follows a redirect, since SendRaw does not check where one leads.
 func (a *Agent) sendRaw(req httpclient.RawRequest) (*httpclient.RawResponse, error) {
 	if a.hostScope != nil {
-		if err := a.hostScope.checkRequest(req.URL); err != nil {
+		if err := a.checkSessionRequest(req.URL); err != nil {
 			return nil, fmt.Errorf("request not sent: %w", err)
 		}
 		req.FollowRedirects = false

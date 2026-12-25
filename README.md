@@ -505,19 +505,22 @@ Then ask in your own words, for example: *"Use xalgorix. Open every menu, then c
 **What it may reach**
 
 - The tools test only the hosts you name with `--target`. Everything else is refused where the request would leave, redirects and requests made by a page included. The assistant can't change this, and neither can text on a page that tries to trick it. Repeat `--target` for more hosts. A port in the address limits testing to that port.
-- If a page needs another host to work, such as a sign-in page or a CDN, add it with `--allow-host login.example.net` or `--allow-host '*.example.net'`. The browser may load from it, and nothing is tested there.
+- If a page needs another host to work, such as a sign-in page or a CDN, add it with `--allow-host login.example.net` or `--allow-host '*.example.net'`. The browser may open it, for example to sign in, but no check runs against it. Allow only hosts you trust: scripts in a page can send them requests, and browsers send cookies to every port of the same host name.
 - It has no shell, file or search tools. Your assistant has its own, under its own permissions.
-- To test an app on this machine, set `XALGORIX_ALLOW_LOCAL_TARGETS=true`. See [Local and internal targets](#local-and-internal-targets).
+- To test an app on this machine, put `XALGORIX_ALLOW_LOCAL_TARGETS=true` in your own `~/.xalgorix.env`. No `sudo` is needed here, because your assistant starts the server as you.
 
 **Accounts, API files and rules**
 
-- `XALGORIX_TARGET_AUTH`, `XALGORIX_TARGET_AUTH_B` and `XALGORIX_SCAN_CONTEXT` work [as in a scan](#test-behind-a-login). Put them in `~/.xalgorix.env` rather than in the assistant's settings. The tools use the sessions without showing them to the assistant.
-- `--instruction "Leave the billing pages alone"` is shown to the assistant as your rules. A request rate you name there is kept to.
+- `XALGORIX_TARGET_AUTH`, `XALGORIX_TARGET_AUTH_B` and `XALGORIX_SCAN_CONTEXT` work [as in a scan](#test-behind-a-login). Put them in `~/.xalgorix.env` rather than in the assistant's settings.
+- The browser starts signed in as the first account when its session is a cookie. The assistant can send a request as either account, or signed out, by name.
+- Sessions are taken out of what the tools return. That guards against accidents, not against a page built to reveal its own session, so use test accounts. A plain text file given as `XALGORIX_SCAN_CONTEXT` is shown to the assistant word for word.
+- If the API file names another host, such as `api.example.com`, add that host with its own `--target`. Otherwise requests to it are refused.
+- `--instruction "Leave the billing pages alone"` is shown to the assistant as your rules. If you name a request rate there, tool calls are spaced to keep to it. Opening a page still loads everything on it at once.
 
 **Good to know**
 
-- Findings are saved in `~/.xalgorix/data/mcp/`, one folder per session. They don't appear in the dashboard, and there is no PDF report.
-- There is no second AI to double-check findings here. A finding counts as verified only with concrete proof; otherwise it is marked for manual review.
+- Findings are saved in `~/.xalgorix/data/mcp/`, one folder per session that has any. They don't appear in the dashboard, and there is no PDF report.
+- A finding is marked verified only when one of Xalgorix's own checks recorded the proof. What the assistant writes is not enough, and such a finding is marked for manual review. For access control the check proves that the second account got the same answer. Whether it should have is for you to judge.
 - What the tools return goes to your assistant's provider, like everything else in that chat.
 - Some checks take minutes. If your assistant gives up too early, raise its limit: `MCP_TOOL_TIMEOUT` (in milliseconds) for Claude Code, `tool_timeout_sec` for Codex.
 - Checks for blind vulnerabilities use a public callback service, as in a scan. Set your own with `XALGORIX_INTERACTSH_SERVER`, or turn them off with `XALGORIX_OOB_DISABLE=true`.
@@ -770,7 +773,7 @@ You are not limited to a fixed list of models. The Settings page accepts any mod
 | `--source <repo or path>` | `-s` | Codebase to scan: a Git URL or a local path. |
 | `--code-scan <mode>` | none | `review` or `provision`. See [Scan your code](#scan-your-code). |
 | `--mcp` | none | Lend the testing tools to your own AI assistant. See [Use your own AI assistant](#use-your-own-ai-assistant-mcp). |
-| `--allow-host <host>` | none | With `--mcp`: a host that browser pages may also load from. Never tested. Repeatable. |
+| `--allow-host <host>` | none | With `--mcp`: a host the browser may also open, such as a sign-in page. No check runs against it. Repeatable. |
 | `--model <model>` | `-m` | Override `XALGORIX_LLM` for this run. |
 | `--update` | `-up` | Update to the latest release. |
 | `--version` | `-v` | Print version. |

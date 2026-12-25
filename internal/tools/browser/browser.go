@@ -81,6 +81,10 @@ type browserStore struct {
 	// destinationGuard, when set, limits the hosts pages may ask for (see
 	// tools.DestinationGuard). The browser gets the one bound at launch.
 	destinationGuard tools.DestinationGuard
+	// startCookies are set each time a browser starts (see SetStartCookies),
+	// and startCookiesFailed counts those the running one did not take.
+	startCookies       []*proto.NetworkCookieParam
+	startCookiesFailed int
 
 	egress        *egressproxy.GuardedLocal
 	controlGuard  *controlEndpointGuard // registered DevTools port, released with egress
@@ -218,6 +222,59 @@ func CleanupContext(contextID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cleanupBrowserLocked(contextID, s)
+}
+
+// StartCookie is a cookie a browser starts with.
+type StartCookie struct {
+	Name, Value string
+	URL         string // the site it belongs to; https makes it Secure
+}
+
+// SetStartCookies sets the cookies a context's browser holds from the moment
+// it starts, whichever action starts it. Page scripts cannot read them, except
+// CSRF tokens, which many apps read to send back in a header.
+func SetStartCookies(contextID string, cookies []StartCookie) {
+	params := make([]*proto.NetworkCookieParam, 0, len(cookies))
+	for _, c := range cookies {
+		name := strings.ToLower(c.Name)
+		params = append(params, &proto.NetworkCookieParam{
+			Name: c.Name, Value: c.Value, URL: c.URL, Path: "/",
+			Secure:   strings.HasPrefix(c.URL, "https://"),
+			HTTPOnly: !strings.Contains(name, "csrf") && !strings.Contains(name, "xsrf"),
+		})
+	}
+	s := getBrowserStoreByID(contextID)
+	s.mu.Lock()
+	s.startCookies = params
+	s.mu.Unlock()
+}
+
+// StartCookiesFailed returns how many start cookies the running browser did
+// not take.
+func StartCookiesFailed(contextID string) int {
+	s := getBrowserStoreByID(contextID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startCookiesFailed
+}
+
+// Interrupt kills a context's browser without waiting for the action that is
+// using it, which CleanupContext does. That action then fails on the lost
+// connection and releases the rest (see withBrowserTransportRecovery). It does
+// nothing when no browser is running.
+func Interrupt(contextID string) {
+	browserStoresMu.RLock()
+	s := browserStores[contextID]
+	browserStoresMu.RUnlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	l := s.browserLauncher
+	s.mu.Unlock()
+	if l != nil {
+		l.Kill()
+	}
 }
 
 // Register adds browser tools to the registry.
@@ -649,7 +706,9 @@ func ensureBrowser(ctxID, proxy string) error {
 	}
 	if egress != nil {
 		// WebRTC may otherwise send UDP to any address without the proxy.
-		ln = ln.Set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp")
+		// Chromium only knows this name; it ignores the older
+		// force-webrtc-ip-handling-policy without a warning.
+		ln = ln.Set("webrtc-ip-handling-policy", "disable_non_proxied_udp")
 	}
 
 	// Acquire a Tool_Lease before the first browser context for this scan.
@@ -725,6 +784,20 @@ func ensureBrowser(ctxID, proxy string) error {
 	if err := br.Connect(); err != nil {
 		ln.Kill()
 		return fmt.Errorf("connect browser: %w", err)
+	}
+	// A page could otherwise save files into this user's Downloads folder.
+	deny := proto.BrowserSetDownloadBehavior{Behavior: proto.BrowserSetDownloadBehaviorBehaviorDeny}
+	if err := deny.Call(br); err != nil {
+		ln.Kill()
+		return fmt.Errorf("refuse downloads: %w", err)
+	}
+
+	s.startCookiesFailed = 0
+	for _, c := range s.startCookies {
+		if err := br.SetCookies([]*proto.NetworkCookieParam{c}); err != nil {
+			s.startCookiesFailed++
+			log.Printf("[browser] could not set the start cookie %q: %v", c.Name, err)
+		}
 	}
 
 	s.transport = transport
@@ -1441,8 +1514,11 @@ func waitFor(ctxID, selector, waitType, timeoutStr string) (tools.Result, error)
 		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
 			time.Sleep(500 * time.Millisecond)
-			info, _ = s.page.Info()
-			if info != nil && info.URL != oldURL {
+			info, err := s.page.Info()
+			if err != nil {
+				return tools.Result{}, fmt.Errorf("the page went away while waiting: %w", err)
+			}
+			if info.URL != oldURL {
 				_ = s.page.Timeout(10 * time.Second).WaitStable(1 * time.Second)
 				return pageState(ctxID, "Navigation detected", s.currentTab)
 			}

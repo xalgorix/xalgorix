@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,30 @@ func connect(t *testing.T, target string) *mcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
+	session, _, done := connectUntil(ctx, t, target)
+	t.Cleanup(func() {
+		_ = session.Close()
+		waitForEnd(t, done)
+	})
+	return session
+}
+
+func waitForEnd(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run returned %v, want nil", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the server kept running")
+	}
+}
+
+// connectUntil is connect for a server that runs until ctx ends or the client
+// leaves by closing the server's input; done then carries what Run returned.
+func connectUntil(ctx context.Context, t *testing.T, target string) (session *mcp.ClientSession, input io.Closer, ended <-chan error) {
+	t.Helper()
 
 	toServer, clientOut := io.Pipe()
 	clientIn, fromServer := io.Pipe()
@@ -39,22 +64,74 @@ func connect(t *testing.T, target string) *mcp.ClientSession {
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: clientIn, Writer: clientOut}, nil)
+	session, err := client.Connect(context.Background(), &mcp.IOTransport{Reader: clientIn, Writer: clientOut}, nil)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = session.Close()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Run returned %v after the client left, want nil", err)
+	return session, clientOut, done
+}
+
+// Ctrl-C, or the client leaving, ends the server at once, also while a tool is
+// waiting for a slow target.
+func TestServerEndsDuringACall(t *testing.T) {
+	for name, end := range map[string]func(stop func(), input io.Closer){
+		"stopped":     func(stop func(), _ io.Closer) { stop() },
+		"client left": func(_ func(), input io.Closer) { _ = input.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			reached, release := make(chan struct{}), make(chan struct{})
+			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				close(reached)
+				<-release
+			}))
+			defer target.Close()
+			defer close(release)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			session, input, done := connectUntil(ctx, t, target.URL)
+			go func() {
+				_, _ = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "http_request", Arguments: map[string]any{"url": target.URL, "timeout": "60"}})
+			}()
+			<-reached
+			began := time.Now()
+			end(stop, input)
+			waitForEnd(t, done)
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("the server took %s to end", took)
 			}
-		case <-time.After(20 * time.Second):
-			t.Error("the server kept running after its client left")
+		})
+	}
+}
+
+// A long findings list stays within what an assistant takes, and still names
+// every finding.
+func TestListFindingsStaysShort(t *testing.T) {
+	session := connect(t, "https://app.example.com")
+	const count = 12
+	for i := range count {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "report_vulnerability", Arguments: map[string]any{
+			"title": fmt.Sprintf("SQL injection in endpoint %d", i), "severity": "high", "cwe_id": "CWE-89",
+			"endpoint": fmt.Sprintf("/section%d/item", i), "method": "GET", "verification_method": "error_based",
+			"description":        strings.Repeat("A long description of the problem. ", 200),
+			"exploitation_proof": "id=1' returned: You have an error in your SQL syntax near '1' at line 1",
+		}})
+		if err != nil || res.IsError {
+			t.Fatalf("report %d: %v %s", i, err, resultText(t, res))
 		}
-	})
-	return session
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_findings"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := resultText(t, res)
+	if len(list) > agent.MaxResultBytes || !strings.Contains(list, "findings.json") {
+		t.Errorf("the list has %d bytes: %.300s", len(list), list)
+	}
+	for i := range count {
+		if !strings.Contains(list, fmt.Sprintf("/section%d/item", i)) {
+			t.Errorf("finding %d is missing from the list", i)
+		}
+	}
 }
 
 func resultText(t *testing.T, res *mcp.CallToolResult) string {
@@ -81,6 +158,9 @@ func TestServerRoundTrip(t *testing.T) {
 	init := session.InitializeResult()
 	if init.ServerInfo.Name != "xalgorix" || init.ServerInfo.Version != "v0-test" {
 		t.Errorf("server info = %+v", init.ServerInfo)
+	}
+	if !strings.Contains(init.Instructions, "Do not test the billing pages.") {
+		t.Errorf("the instructions lack the person's own rules: %s", init.Instructions)
 	}
 	if host := strings.TrimPrefix(target.URL, "http://"); !strings.Contains(init.Instructions, host) {
 		t.Errorf("instructions do not name the target %s", host)

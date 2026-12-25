@@ -13,7 +13,9 @@
 package agent
 
 import (
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/xalgord/xalgorix/v4/internal/attacksurface"
@@ -125,4 +127,22 @@ func splitSurfaceEndpoint(raw string, baseURLs []string) (host, path string) {
 		}
 	}
 	return "", raw
+}
+
+// surfaceOrigins returns the addresses (scheme, host and port) a parsed attack
+// surface names, sorted.
+func surfaceOrigins(res *attacksurface.Result) []string {
+	seen := map[string]bool{}
+	add := func(raw string) {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			seen[u.Scheme+"://"+strings.ToLower(u.Host)] = true
+		}
+	}
+	for _, base := range res.BaseURLs {
+		add(base)
+	}
+	for _, e := range res.Endpoints {
+		add(e.Path)
+	}
+	return slices.Sorted(maps.Keys(seen))
 }

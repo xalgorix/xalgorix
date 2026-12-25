@@ -94,8 +94,12 @@ func TestHostScopeCheckDestination(t *testing.T) {
 	if got := scope.newlyRefused(); len(got) != 0 {
 		t.Errorf("refused destinations were reported twice: %v", got)
 	}
-	if got := len(scope.allRefused()); got != 6 {
-		t.Errorf("lists %d refused destinations, want 6", got)
+	_ = scope.checkDestination("accounts.google.com:443") // Chromium asks for it by itself
+	if got := scope.newlyRefused(); len(got) != 0 {
+		t.Errorf("the browser's own request was reported as the page's: %v", got)
+	}
+	if pages, background := scope.allRefused(); len(pages) != 6 || len(background) != 1 {
+		t.Errorf("lists %d page and %d background destinations, want 6 and 1", len(pages), len(background))
 	}
 }
 

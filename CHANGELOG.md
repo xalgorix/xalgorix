@@ -5,8 +5,9 @@
 ### Added
 - **Use your own AI assistant (MCP).** `xalgorix --mcp --target <url>` lends the testing tools to a coding assistant you already use, over the Model Context Protocol. The assistant does the reasoning, so no provider or API key is needed.
   - It gets the request, browser and menu tools, the access-control comparison across two accounts, the checks that prove a vulnerability, the skill library and the findings list. It gets no shell or file tools.
-  - The tools test only the hosts named with `--target`. Redirects and requests made by a page are held to the same list. `--allow-host` lets pages load from another host, such as a sign-in page, without testing it.
-  - Sessions from `XALGORIX_TARGET_AUTH` and `XALGORIX_TARGET_AUTH_B` are used but never shown to the assistant.
+  - The tools test only the hosts named with `--target`. Redirects and requests made by a page are held to the same list. `--allow-host` lets the browser open another host, such as a sign-in page, without testing it.
+  - It can send requests as the accounts from `XALGORIX_TARGET_AUTH` and `XALGORIX_TARGET_AUTH_B`, or signed out. The sessions themselves are taken out of what the tools return.
+  - A finding is marked verified only when one of the checks recorded the proof, not because the assistant says so.
 - **README sections for features that were not described:** testing behind a login and with two accounts, API descriptions and recordings, and account sign-in.
 
 ### Changed
@@ -18,6 +19,9 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores.
+- **Pages can no longer save files.** A page could put a file into the Downloads folder of the user the scanner runs as.
+- **A "wait for navigation" ends when the browser is gone**, instead of waiting out its full time.
 - **Report result wording.** When a finding was already proven by an engine check, the agent was told that the independent verifier could not confirm it, although no verifier had run. It now says that the proof stands.
 - **PDF report layout and OWASP coverage.** In both the English and the localized report:
   - The OWASP column of the Findings Summary shows the category ID and no longer runs off the page. Long titles, CVEs and CWEs are shortened to fit their column.

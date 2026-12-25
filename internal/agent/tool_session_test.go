@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,10 +105,12 @@ func TestToolSessionRefusesOtherHosts(t *testing.T) {
 			return []map[string]string{direct, recorded}
 		}
 		batch, _ := json.Marshal([]map[string]string{{"url": url, "parameter": "id"}})
+		directory, _, _ := strings.Cut(url, "?")
+		lfiBatch, _ := json.Marshal([]map[string]string{{"url": directory}})
 		return map[string][]map[string]string{
 			"http_request":          {{"url": url}, {"url": url, "method": "POST", "body": "x=1"}},
 			"authz_matrix":          {{"url": url}},
-			"batch_probe":           {{"class": "sqli", "targets": string(batch)}, {"class": "ssti", "targets": string(batch)}, {"class": "lfi", "targets": string(batch)}},
+			"batch_probe":           {{"class": "sqli", "targets": string(batch)}, {"class": "ssti", "targets": string(batch)}, {"class": "lfi", "targets": string(lfiBatch)}},
 			"probe_hypothesis":      {{"hypothesis_id": lead(url)}, {"hypothesis_id": lead("/x"), "base_url": decoyURL}},
 			"probe_body_contract":   viaURL(map[string]string{"seed_body": `{"a":1}`}),
 			"verify_sqli":           viaURL(map[string]string{"parameter": "id"}),
@@ -185,7 +189,7 @@ func TestToolSessionBrowserStaysInScope(t *testing.T) {
 	}
 	seen := res.Output
 	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && !(pageHits.Load() > 0 && strings.Contains(seen, "--allow-host")) {
+	for time.Now().Before(deadline) && (pageHits.Load() == 0 || !strings.Contains(seen, "--allow-host")) {
 		seen += call(t, s, "browser_action", map[string]string{"command": "get_html"}).Output
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -323,6 +327,475 @@ func TestToolSessionCancelReleasesTheNextCallOnlyWhenDone(t *testing.T) {
 	}
 	if most.Load() != 1 {
 		t.Errorf("%d requests ran at once, want 1", most.Load())
+	}
+}
+
+// A canceled check stops sending, instead of working through its list.
+func TestToolSessionCancelStopsRequests(t *testing.T) {
+	var hits atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 2 {
+			cancel()
+			time.Sleep(200 * time.Millisecond) // let the cancel arrive first
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target.URL}})
+
+	res := s.Call(ctx, "verify_ssti", map[string]string{"url": target.URL + "/?q=1", "parameter": "q"})
+	if !strings.Contains(res.Error, "canceled") {
+		t.Fatalf("canceled call returned %+v", res)
+	}
+	// The next call starts only once the canceled one has ended.
+	before := hits.Load()
+	if res := call(t, s, "http_request", map[string]string{"url": target.URL}); res.Error != "" {
+		t.Fatalf("call after a canceled one: %s", res.Error)
+	}
+	if before != 2 || hits.Load() != 3 {
+		t.Errorf("target got %d requests before and %d after the next call, want 2 and 3", before, hits.Load())
+	}
+}
+
+// hangingPage serves a page whose script never gives the browser back, which
+// makes browser actions without a time limit wait forever.
+func hangingPage(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>page</h1>")
+		if r.URL.Path == "/hang" {
+			_, _ = io.WriteString(w, "<script>setTimeout(() => { for (;;) {} }, 1500)</script>")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func shortStopGrace(t *testing.T) {
+	t.Helper()
+	old := stopGrace
+	stopGrace = 2 * time.Second
+	t.Cleanup(func() { stopGrace = old })
+}
+
+// Giving up on a stuck browser action must free the session, and the browser
+// must start again afterwards.
+func TestToolSessionCancelFreesAStuckBrowser(t *testing.T) {
+	shortStopGrace(t)
+	target := hangingPage(t)
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target + "/hang"}); res.Error != "" {
+		t.Fatalf("launch: %s", res.Error)
+	}
+	time.Sleep(1500 * time.Millisecond) // the page is stuck from here on
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if res := s.Call(ctx, "browser_action", map[string]string{"command": "get_html"}); !strings.Contains(res.Error, "canceled") {
+		t.Fatalf("a stuck action returned %+v", res)
+	}
+	began := time.Now()
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target}); res.Error != "" {
+		t.Fatalf("launch after a stuck action: %s", res.Error)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Errorf("the session was blocked for %s", took)
+	}
+}
+
+func TestToolSessionCloseEndsAStuckBrowser(t *testing.T) {
+	shortStopGrace(t)
+	target := hangingPage(t)
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target + "/hang"}); res.Error != "" {
+		t.Fatalf("launch: %s", res.Error)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	stuck := make(chan struct{})
+	go func() {
+		defer close(stuck)
+		s.Call(context.Background(), "browser_action", map[string]string{"command": "get_html"})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	began := time.Now()
+	s.Close()
+	if took := time.Since(began); took > 15*time.Second {
+		t.Errorf("Close took %s", took)
+	}
+	<-stuck
+}
+
+// Whatever starts the browser, its pages open signed in, and a page's script
+// can't read the session out.
+func TestToolSessionBrowserStartsSignedIn(t *testing.T) {
+	var last atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/page" {
+			c, _ := r.Cookie("sid")
+			last.Store(c != nil && c.Value == sessionTokenA)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<h1>page</h1>`)
+	}))
+	defer target.Close()
+	cfg := &config.Config{TargetAuth: "Cookie: sid=" + sessionTokenA + "; XSRF-TOKEN=readable-by-scripts-1"}
+	s := newTestSession(t, cfg, ToolSessionOptions{Targets: []string{target.URL}})
+
+	page := target.URL + "/page"
+	for name, calls := range map[string][]map[string]string{
+		"launch with a URL": {{"command": "launch", "url": page}},
+		"launch, then goto": {{"command": "launch"}, {"command": "goto", "url": page}},
+		"no command":        {{"url": page}},
+		"route discovery":   {{"url": page}},
+	} {
+		last.Store(false)
+		tool := "browser_action"
+		if name == "route discovery" {
+			tool = "discover_client_routes"
+		}
+		for _, args := range calls {
+			if res := call(t, s, tool, args); res.Error != "" {
+				t.Fatalf("%s: %s", name, res.Error)
+			}
+		}
+		if last.Load() != true {
+			t.Errorf("%s: the page was requested signed out", name)
+		}
+		res := call(t, s, "browser_action", map[string]string{"command": "execute_js", "code": "() => btoa(document.cookie)"})
+		if strings.Contains(res.Output, base64.StdEncoding.EncodeToString([]byte("sid="))[:4]) || !strings.Contains(res.Output, base64.StdEncoding.EncodeToString([]byte("XSRF"))[:5]) {
+			t.Errorf("%s: a script should read the CSRF token and not the session: %s", name, res.Output)
+		}
+		call(t, s, "browser_action", map[string]string{"command": "close"})
+	}
+}
+
+// http_request can send as either account or as nobody, without the caller
+// seeing a session.
+func TestToolSessionAccounts(t *testing.T) {
+	who := func(r *http.Request) string {
+		switch r.Header.Get("Authorization") {
+		case "Bearer " + sessionTokenA:
+			return "alice"
+		case "Bearer " + sessionTokenB:
+			return "bob"
+		case "":
+			return "nobody"
+		}
+		return "mixed-up"
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "signed in: "+who(r))
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{
+		TargetAuth:          "Authorization: Bearer " + sessionTokenA,
+		TargetAuthSecondary: "Authorization: Bearer " + sessionTokenB,
+	}, ToolSessionOptions{Targets: []string{target.URL}})
+	for _, tc := range [][2]string{{"", "alice"}, {"second", "bob"}, {"none", "nobody"}, {"first", "alice"}, {"", "alice"}} {
+		args := map[string]string{"url": target.URL}
+		if tc[0] != "" {
+			args["account"] = tc[0]
+		}
+		if res := call(t, s, "http_request", args); !strings.Contains(res.Output, "signed in: "+tc[1]) {
+			t.Errorf("account %q: %s%s, want %s", tc[0], res.Output, res.Error, tc[1])
+		}
+	}
+	if res := call(t, s, "http_request", map[string]string{"url": target.URL, "account": "admin"}); !strings.Contains(res.Error, "first, second, none") {
+		t.Errorf("unknown account: %+v", res)
+	}
+
+	one := newTestSession(t, &config.Config{TargetAuth: "Authorization: Bearer " + sessionTokenA}, ToolSessionOptions{Targets: []string{target.URL}})
+	if res := call(t, one, "http_request", map[string]string{"url": target.URL, "account": "second"}); !strings.Contains(res.Error, "no second account") {
+		t.Errorf("missing second account: %+v", res)
+	}
+	none := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target.URL}})
+	if hasParameter(none, "http_request", "account") {
+		t.Error("http_request offers accounts though none is set up")
+	}
+}
+
+// A finding is verified on what an engine check recorded, never on the
+// caller's word.
+func TestToolSessionVerifiesOnlyWhatItProved(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.URL.Path == "/open/1":
+			_, _ = io.WriteString(w, "the same page for everyone, signed in or not, with some more text to be long enough")
+		case auth == "":
+			http.Error(w, "sign in", http.StatusUnauthorized)
+		case r.URL.Path == "/orders/1":
+			_, _ = io.WriteString(w, `{"order":1,"owner":"alice","address":"1 Main Street"}`)
+		default: // each account sees only its own name
+			_, _ = io.WriteString(w, strings.Repeat("profile page ", 20)+auth[len(auth)-3:])
+		}
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{
+		TargetAuth:          "Authorization: Bearer " + sessionTokenA,
+		TargetAuthSecondary: "Authorization: Bearer " + sessionTokenB,
+	}, ToolSessionOptions{Targets: []string{target.URL}})
+
+	report := func(path, title, cwe, proof, lead string) tools.Result {
+		args := map[string]string{
+			"title": title, "severity": "high", "cwe_id": cwe, "endpoint": path, "method": "GET",
+			"description": title, "exploitation_proof": proof, "verification_method": "data_extracted",
+		}
+		if lead != "" {
+			args["hypothesis_id"] = lead
+		}
+		res := call(t, s, "report_vulnerability", args)
+		if res.Error != "" || res.Metadata["vuln_id"] == nil {
+			t.Fatalf("report %s was not saved: %+v", path, res)
+		}
+		return res
+	}
+	res := report("/search", "SQL injection in q", "CWE-89",
+		"I extracted the users table through q: alice@example.com, bob@example.com. Response dumped user data including password hashes.", "")
+	if res.Metadata["verified"] != false || !strings.Contains(res.Output, "none of the checks here has proven it") {
+		t.Errorf("a claim without any request counts as verified: %s", res.Output)
+	}
+
+	lead := func(path string) string {
+		out := call(t, s, "authz_matrix", map[string]string{"url": target.URL + path, "parameter": "id"})
+		if out.Error != "" {
+			t.Fatalf("authz_matrix %s: %s", path, out.Error)
+		}
+		for _, h := range s.agent.ledger().All() {
+			if h.Endpoint == path && h.Role == "role-b" {
+				return h.ID
+			}
+		}
+		return ""
+	}
+	const claim = "The second account got the first account's data: owner alice, address 1 Main Street"
+	id := lead("/orders/1")
+	if id == "" {
+		t.Fatal("authz_matrix recorded no lead for a real IDOR")
+	}
+	if res := report("/orders/1", "IDOR on orders", "CWE-639", claim, id); res.Metadata["verified"] != true {
+		t.Errorf("an IDOR authz_matrix proved is not verified: %s", res.Output)
+	}
+	if id := lead("/open/1"); id != "" {
+		t.Errorf("a public page was recorded as one account reaching another's data (%s)", id)
+	}
+	if res := report("/profile/1", "IDOR on profile", "CWE-639", claim, lead("/profile/1")); res.Metadata["verified"] != false {
+		t.Errorf("answers that differ between the accounts count as proof: %s", res.Output)
+	}
+}
+
+func TestToolSessionReportNamesTheRightTarget(t *testing.T) {
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{"https://a.example.com", "https://b.example.com"}})
+	args := map[string]string{
+		"title": "SQL injection in id", "severity": "high", "cwe_id": "CWE-89", "endpoint": "/login?id=1", "method": "GET",
+		"description": "SQL injection in id", "verification_method": "error_based",
+		"exploitation_proof": "id=1' returned: You have an error in your SQL syntax near '1' at line 1",
+	}
+	if res := call(t, s, "report_vulnerability", args); !strings.Contains(res.Error, "needs target") {
+		t.Errorf("a report that fits two targets was accepted: %+v", res)
+	}
+	args["endpoint"] = "https://b.example.com/login?id=1"
+	if res := call(t, s, "report_vulnerability", args); res.Error != "" || len(s.Findings()) != 1 {
+		t.Fatalf("report: %+v", res)
+	}
+	if got := s.Findings()[0].Target; got != "https://b.example.com" {
+		t.Errorf("saved under target %q", got)
+	}
+}
+
+// An allowed page host can be opened, also on the target's own machine with
+// another port, but not tested.
+func TestToolSessionPageHostsAreOnlyOpened(t *testing.T) {
+	var payloads atomic.Int32
+	login := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			payloads.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>login page</h1>")
+	}))
+	defer login.Close()
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{"http://127.0.0.1:1"}, PageHosts: []string{login.URL}})
+	for _, args := range []map[string]string{{"command": "launch", "url": login.URL}, {"command": "goto", "url": login.URL}, {"command": "new_tab", "url": login.URL}} {
+		if res := call(t, s, "browser_action", args); res.Error != "" {
+			t.Errorf("%s was refused: %s", args["command"], res.Error)
+		}
+	}
+	for _, args := range []map[string]string{
+		{"command": "verify_xss", "url": login.URL + "/?q=<script>alert('n1')</script>", "nonce": "n1"},
+		{"url": login.URL + "/?q=<script>alert('n1')</script>", "nonce": "n1"},
+		{"command": "verify_path_template_xss", "url": login.URL + "/x?y=1"},
+	} {
+		if res := call(t, s, "browser_action", args); !strings.Contains(res.Error, "allowed only for pages") {
+			t.Errorf("%v on a page host: %+v", args, res)
+		}
+	}
+	if payloads.Load() != 0 {
+		t.Errorf("%d payloads reached the page host", payloads.Load())
+	}
+}
+
+func TestToolSessionNamesOtherAPIHosts(t *testing.T) {
+	spec := filepath.Join(t.TempDir(), "openapi.json")
+	if err := os.WriteFile(spec, []byte(`{"openapi":"3.0.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://deploy:S3cretBasicPw@api.shop.example/v1"},{"url":"https://app.shop.example"}],
+		"paths":{"/orders/{id}":{"get":{"responses":{"200":{"description":"ok"}}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSession(t, &config.Config{ScanContext: spec}, ToolSessionOptions{Targets: []string{"https://app.shop.example"}})
+	info := s.Info()
+	if strings.Contains(info, "S3cretBasicPw") {
+		t.Errorf("Info() shows the password in the API description:\n%s", info)
+	}
+	if !strings.Contains(info, "not targets: https://api.shop.example. ") || !strings.Contains(info, "/orders/{id}") {
+		t.Errorf("Info() does not name the API's own host as out of reach:\n%s", info)
+	}
+}
+
+// The caller cannot run a tool that is not in its list.
+func TestToolSessionTextsNameOnlyItsTools(t *testing.T) {
+	s := newTestSession(t, &config.Config{BatchProbe: true}, ToolSessionOptions{Targets: []string{"http://localhost:1"}})
+	for _, other := range s.agent.registry.VisibleToolSnapshots() {
+		if _, ok := sessionTools[other.Name]; ok || !strings.Contains(other.Name, "_") {
+			continue
+		}
+		for _, tool := range s.Tools() {
+			text := tool.Description
+			for _, p := range tool.Parameters {
+				text += "\n" + p.Description
+			}
+			if strings.Contains(text, other.Name) {
+				t.Errorf("%s mentions %s, which the session does not have", tool.Name, other.Name)
+			}
+		}
+	}
+	if res := call(t, s, "authz_matrix", map[string]string{"url": "http://localhost:1/"}); !strings.Contains(res.Error, "XALGORIX_TARGET_AUTH") {
+		t.Errorf("authz_matrix without an account: %+v", res)
+	}
+}
+
+func TestRedactCutSecrets(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlLW9mLWFsaWNl"
+	for name, tc := range map[string]struct{ text, want string }{
+		"cut by a tool":     {"sid = " + jwt[:60] + "...\n", "sid = " + redacted + "...\n"},
+		"cut at the end":    {"sid = " + jwt[:30], "sid = " + redacted},
+		"another token":     {"got eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJib2IifQ.c2ln", "got eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJib2IifQ.c2ln"},
+		"twice":             {jwt[:20] + " " + jwt[:40] + `"`, redacted + " " + redacted + `"`},
+		"too short to tell": {"eyJhbGciOiJ", "eyJhbGciOiJ"},
+	} {
+		if got := redactCutSecrets(tc.text, []string{"short", jwt}); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := secretParts([]string{"consent=accepted; theme=dark-mode; sid=a1b2c3d4e5"}); len(got) != 1 || got[0] != "a1b2c3d4e5" {
+		t.Errorf("secretParts = %q, want only the session id", got)
+	}
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:S3cretBasicPw"))
+	if got := secretParts([]string{basic}); !slices.Contains(got, "S3cretBasicPw") {
+		t.Errorf("secretParts(%q) = %q, want the password in it", basic, got)
+	}
+}
+
+// WebRTC sends UDP by itself, so a proxy setting alone does not hold it.
+func TestToolSessionBrowserSendsNoUDP(t *testing.T) {
+	listener, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer listener.Close()
+	var packets atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			if _, _, err := listener.ReadFrom(buf); err != nil {
+				return
+			}
+			packets.Add(1)
+		}
+	}()
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	servers := []string{fmt.Sprintf("stun:127.0.0.1:%d", port)}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if ip, ok := a.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() {
+			servers = append(servers, fmt.Sprintf("stun:%s:%d", ip.IP, port))
+		}
+	}
+	urls, _ := json.Marshal(servers)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>page</h1>")
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target.URL}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target.URL}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	res := call(t, s, "browser_action", map[string]string{"command": "execute_js", "code": fmt.Sprintf(`async () => {
+		const c = new RTCPeerConnection({iceServers: [{urls: %s}]});
+		c.createDataChannel("x");
+		await c.setLocalDescription(await c.createOffer());
+		await new Promise(r => setTimeout(r, 3000));
+		return "offered";
+	}`, urls)})
+	if !strings.Contains(res.Output, "offered") {
+		t.Fatalf("the page could not use WebRTC, so this proves nothing: %+v", res)
+	}
+	if n := packets.Load(); n > 0 {
+		t.Errorf("the browser sent %d UDP packets past the proxy", n)
+	}
+}
+
+func TestToolSessionBrowserSavesNoFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>page</h1>")
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target.URL}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target.URL}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	res := call(t, s, "browser_action", map[string]string{"command": "execute_js", "code": `async () => {
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(new Blob(["echo hi"]));
+		a.download = "zzdownload.sh";
+		document.body.append(a);
+		a.click();
+		await new Promise(r => setTimeout(r, 2000));
+		return "clicked";
+	}`})
+	if !strings.Contains(res.Output, "clicked") {
+		t.Fatalf("the link was not clicked: %+v", res)
+	}
+	_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && strings.Contains(d.Name(), "zzdownload") {
+			t.Errorf("the page saved %s", path)
+		}
+		return nil
+	})
+}
+
+// get_cookies shows a long value by its first 80 characters.
+func TestToolSessionHidesLongCookies(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>page</h1>")
+	}))
+	defer target.Close()
+	token := strings.Repeat("a1B2c3D4e5", 14)
+	s := newTestSession(t, &config.Config{TargetAuth: "Cookie: sid=" + token}, ToolSessionOptions{Targets: []string{target.URL}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target.URL}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	res := call(t, s, "browser_action", map[string]string{"command": "get_cookies"})
+	if !strings.Contains(res.Output, "sid") || strings.Contains(res.Output, token[:16]) {
+		t.Errorf("get_cookies: %s", res.Output)
 	}
 }
 

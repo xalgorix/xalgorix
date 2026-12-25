@@ -21,10 +21,11 @@ import (
 // engine's own agent coverage; a session's tools are driven by an assistant
 // outside the engine, so here everything not listed is refused.
 //
-// It is applied where requests leave, not only to tool arguments: to the URL
-// and every redirect hop of http_request (Agent.checkHTTPHop), to everything
-// the probe and verify tools send (Agent.sendRaw), and to every destination a
-// browser page asks for (tools.DestinationGuard).
+// It is applied to the URL a tool is called with (ToolSession.checkCall), and
+// where requests leave: to every redirect hop of http_request
+// (Agent.checkHTTPHop), to everything the probe and verify tools send
+// (Agent.sendRaw), and to every destination a browser page asks for
+// (tools.DestinationGuard).
 type hostScope struct {
 	targets []hostRule // hosts the tools may test
 	pages   []hostRule // more hosts browser pages may load from, never tested
@@ -264,14 +265,44 @@ func (s *hostScope) noteRefused(address string) {
 func (s *hostScope) newlyRefused() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := slices.Clone(s.refused[s.reported:])
+	pages, _ := splitBackground(s.refused[s.reported:])
 	s.reported = len(s.refused)
-	return out
+	return pages
 }
 
-// allRefused returns every page destination refused in this session.
-func (s *hostScope) allRefused() []string {
+// allRefused returns every page destination refused in this session, with the
+// ones Chromium also contacts by itself apart.
+func (s *hostScope) allRefused() (pages, background []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.refused)
+	return splitBackground(s.refused)
+}
+
+// backgroundHosts are hosts Chromium contacts on its own, whatever the page.
+var backgroundHosts = map[string]bool{
+	"accounts.google.com":                     true,
+	"www.google.com":                          true,
+	"clients2.google.com":                     true,
+	"clients2.googleusercontent.com":          true,
+	"android.clients.google.com":              true,
+	"mtalk.google.com":                        true,
+	"update.googleapis.com":                   true,
+	"redirector.gvt1.com":                     true,
+	"edgedl.me.gvt1.com":                      true,
+	"content-autofill.googleapis.com":         true,
+	"optimizationguide-pa.googleapis.com":     true,
+	"safebrowsingohttpgateway.googleapis.com": true,
+	"passwordsleakcheck-pa.googleapis.com":    true,
+	"chromewebstore.googleapis.com":           true,
+}
+
+func splitBackground(refused []string) (pages, background []string) {
+	for _, address := range refused {
+		if host, _, err := net.SplitHostPort(address); err == nil && backgroundHosts[host] {
+			background = append(background, address)
+		} else {
+			pages = append(pages, address)
+		}
+	}
+	return pages, background
 }
