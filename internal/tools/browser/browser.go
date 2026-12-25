@@ -73,11 +73,20 @@ type browserStore struct {
 	mu              sync.Mutex
 	browser         *rod.Browser
 	browserLauncher *launcher.Launcher
+	profileGone     <-chan struct{} // closed once the browser's profile folder is removed
 	requiredProxy   bool
-	// dialGuard is the scan's local-network guard (see bindDialGuard). When
+	// dialGuard is the scan's local-network guard (see bindGuards). When
 	// set, the browser is launched behind egress, which applies it to every
 	// connection Chromium makes.
-	dialGuard     tools.DialGuard
+	dialGuard tools.DialGuard
+	// destinationGuard, when set, limits the hosts pages may ask for (see
+	// tools.DestinationGuard). The browser gets the one bound at launch.
+	destinationGuard tools.DestinationGuard
+	// startCookies are set each time a browser starts (see SetStartCookies),
+	// and startCookiesFailed counts those the running one did not take.
+	startCookies       []*proto.NetworkCookieParam
+	startCookiesFailed int
+
 	egress        *egressproxy.GuardedLocal
 	controlGuard  *controlEndpointGuard // registered DevTools port, released with egress
 	lease         *resources.ToolLease
@@ -216,6 +225,59 @@ func CleanupContext(contextID string) {
 	cleanupBrowserLocked(contextID, s)
 }
 
+// StartCookie is a cookie a browser starts with.
+type StartCookie struct {
+	Name, Value string
+	URL         string // the site it belongs to; https makes it Secure
+}
+
+// SetStartCookies sets the cookies a context's browser holds from the moment
+// it starts, whichever action starts it. Page scripts cannot read them, except
+// CSRF tokens, which many apps read to send back in a header.
+func SetStartCookies(contextID string, cookies []StartCookie) {
+	params := make([]*proto.NetworkCookieParam, 0, len(cookies))
+	for _, c := range cookies {
+		name := strings.ToLower(c.Name)
+		params = append(params, &proto.NetworkCookieParam{
+			Name: c.Name, Value: c.Value, URL: c.URL, Path: "/",
+			Secure:   strings.HasPrefix(c.URL, "https://"),
+			HTTPOnly: !strings.Contains(name, "csrf") && !strings.Contains(name, "xsrf"),
+		})
+	}
+	s := getBrowserStoreByID(contextID)
+	s.mu.Lock()
+	s.startCookies = params
+	s.mu.Unlock()
+}
+
+// StartCookiesFailed returns how many start cookies the running browser did
+// not take.
+func StartCookiesFailed(contextID string) int {
+	s := getBrowserStoreByID(contextID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startCookiesFailed
+}
+
+// Interrupt kills a context's browser without waiting for the action that is
+// using it, which CleanupContext does. That action then fails on the lost
+// connection and releases the rest (see withBrowserTransportRecovery). It does
+// nothing when no browser is running.
+func Interrupt(contextID string) {
+	browserStoresMu.RLock()
+	s := browserStores[contextID]
+	browserStoresMu.RUnlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	l := s.browserLauncher
+	s.mu.Unlock()
+	if l != nil {
+		l.Kill()
+	}
+}
+
 // Register adds browser tools to the registry.
 // The registry is captured in the closure so tool execution resolves the correct
 // per-session browser store via registry.GetScanContextID().
@@ -301,9 +363,9 @@ ACTIONS:
 			{Name: "proxy", Description: "Optional browser proxy: 'caido', 'none', or a proxy URL", Required: false},
 		},
 		Execute: func(args map[string]string) (tools.Result, error) {
-			ctxID, guard := r.GetScanContextID(), r.DialGuard()
+			ctxID, dial, dest := r.GetScanContextID(), r.DialGuard(), r.DestinationGuard()
 			return withBrowserTransportRecovery(ctxID, func() (tools.Result, error) {
-				bindDialGuard(ctxID, guard)
+				bindGuards(ctxID, dial, dest)
 				return discoverClientRoutesAtURLAction(ctxID, args["url"], args["proxy"])
 			})
 		},
@@ -561,8 +623,23 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 	}()
 
+	// Chromium opens this user's everyday profile, with its logins, when it
+	// cannot write to the folder it is given. The launcher's own choice lies
+	// below a fixed folder that may belong to another user, so make one here.
+	profile, err := os.MkdirTemp("", profilePrefix)
+	if err != nil {
+		return fmt.Errorf("browser profile folder: %w", err)
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			_ = os.RemoveAll(profile)
+		}
+	}()
+
 	// 4. Configure launcher
 	ln := launcher.New().
+		UserDataDir(profile).
 		Bin(path).
 		Headless(true).
 		Set("no-sandbox").
@@ -608,7 +685,7 @@ func ensureBrowser(ctxID, proxy string) error {
 			return fmt.Errorf("browser egress guard: %w", err)
 		}
 		controlGuard = newControlEndpointGuard(s.dialGuard)
-		egress, err = startEgressGuard(up, controlGuard.check, bridgeAddr)
+		egress, err = startEgressGuard(up, controlGuard.check, s.destinationGuard, bridgeAddr)
 		if err != nil {
 			return fmt.Errorf("browser egress guard: %w", err)
 		}
@@ -645,7 +722,13 @@ func ensureBrowser(ctxID, proxy string) error {
 	}
 	if egress != nil {
 		// WebRTC may otherwise send UDP to any address without the proxy.
-		ln = ln.Set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp")
+		// Chromium only knows this name; it ignores the older
+		// force-webrtc-ip-handling-policy without a warning.
+		ln = ln.Set("webrtc-ip-handling-policy", "disable_non_proxied_udp")
+		// The proxy looks up the names pages use. Anything the browser would
+		// look up itself, such as a WebRTC server, could carry page data out
+		// in the name.
+		ln = ln.Set("host-resolver-rules", "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
 	}
 
 	// Acquire a Tool_Lease before the first browser context for this scan.
@@ -676,6 +759,16 @@ func ensureBrowser(ctxID, proxy string) error {
 	if err != nil {
 		return fmt.Errorf("launch browser: %w", err)
 	}
+	launched = true
+	profileGone := make(chan struct{})
+	go func() {
+		defer close(profileGone)
+		ln.Cleanup() // waits for the browser to exit, however it ends
+		// Its last child processes may still be writing.
+		for i := 0; i < 20 && os.RemoveAll(profile) != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
 	if controlGuard != nil {
 		// Before any page loads: refuse page traffic to the DevTools port.
 		if err := controlGuard.refuseDevTools(u); err != nil {
@@ -722,10 +815,25 @@ func ensureBrowser(ctxID, proxy string) error {
 		ln.Kill()
 		return fmt.Errorf("connect browser: %w", err)
 	}
+	// A page could otherwise save files into this user's Downloads folder.
+	deny := proto.BrowserSetDownloadBehavior{Behavior: proto.BrowserSetDownloadBehaviorBehaviorDeny}
+	if err := deny.Call(br); err != nil {
+		ln.Kill()
+		return fmt.Errorf("refuse downloads: %w", err)
+	}
+
+	s.startCookiesFailed = 0
+	for _, c := range s.startCookies {
+		if err := br.SetCookies([]*proto.NetworkCookieParam{c}); err != nil {
+			s.startCookiesFailed++
+			log.Printf("[browser] could not set the start cookie %q: %v", c.Name, err)
+		}
+	}
 
 	s.transport = transport
 	s.browser = br
 	s.browserLauncher = ln
+	s.profileGone = profileGone
 	s.requiredProxy = requiredProxy
 	s.egress = egress
 	s.controlGuard = controlGuard
@@ -748,6 +856,9 @@ func ensureBrowser(ctxID, proxy string) error {
 	log.Printf("[browser] Standalone browser launched (extension=%v, lease_acquired=%v, egress_guard=%v)", extDir != "", leaseAcquired, egress != nil)
 	return nil
 }
+
+// profilePrefix starts the name of each browser's temporary profile folder.
+const profilePrefix = "browser-profile-"
 
 func browserWaitContext(ctxID string) context.Context {
 	if sc := scanctx.Get(ctxID); sc != nil && sc.Ctx != nil {
@@ -815,12 +926,12 @@ func setupConsoleHandler(ctxID string, p *rod.Page) {
 }
 
 // browserActionForRegistry resolves the correct browser store via the registry's ScanContextID.
-// The registry's dial guard is bound to the store while the action lock is
+// The registry's guards are bound to the store while the action lock is
 // held, so the store it lands on is the one the action then uses.
 func browserActionForRegistry(reg *tools.Registry, args map[string]string) (tools.Result, error) {
-	ctxID, guard := reg.GetScanContextID(), reg.DialGuard()
+	ctxID, dial, dest := reg.GetScanContextID(), reg.DialGuard(), reg.DestinationGuard()
 	return withBrowserTransportRecovery(ctxID, func() (tools.Result, error) {
-		bindDialGuard(ctxID, guard)
+		bindGuards(ctxID, dial, dest)
 		return dispatchBrowserAction(ctxID, args)
 	})
 }
@@ -1437,8 +1548,11 @@ func waitFor(ctxID, selector, waitType, timeoutStr string) (tools.Result, error)
 		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
 			time.Sleep(500 * time.Millisecond)
-			info, _ = s.page.Info()
-			if info != nil && info.URL != oldURL {
+			info, err := s.page.Info()
+			if err != nil {
+				return tools.Result{}, fmt.Errorf("the page went away while waiting: %w", err)
+			}
+			if info.URL != oldURL {
 				_ = s.page.Timeout(10 * time.Second).WaitStable(1 * time.Second)
 				return pageState(ctxID, "Navigation detected", s.currentTab)
 			}
@@ -1968,10 +2082,17 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 	s.page = nil
 	s.pages = make(map[string]*rod.Page)
 	s.currentTab = ""
-	if !closed && s.browserLauncher != nil {
-		s.browserLauncher.Kill()
+	if s.browserLauncher != nil {
+		// Asked to close, Chromium first writes its profile, which can take
+		// long on a slow disk. Nothing in there is needed again.
+		if !closed || !doneWithin(s.profileGone, time.Second) {
+			s.browserLauncher.Kill()
+		}
+		// This process may end right after, and then nothing would remove it.
+		doneWithin(s.profileGone, 5*time.Second)
 	}
 	s.browserLauncher = nil
+	s.profileGone = nil
 	s.requiredProxy = false
 	// The browser is gone: retire its extension channel and its copy of the
 	// extension.
@@ -2000,6 +2121,15 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 	// semaphore.
 	if sc := scanctx.Get(ctxID); sc != nil && sc.Browser != nil {
 		sc.Browser.DropLease()
+	}
+}
+
+func doneWithin(done <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 

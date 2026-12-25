@@ -947,3 +947,60 @@ func TestStartGuardedLocalRequiresGuard(t *testing.T) {
 		t.Fatal("expected an error without a guard")
 	}
 }
+
+// Destination limits what may be asked for by name: it runs before the guard
+// and before the name is resolved, for plain requests and tunnels alike.
+func TestGuardedLocalDestination(t *testing.T) {
+	allowed, allowedHits := countingServer(t, false, "allowed")
+	other, otherHits := countingServer(t, false, "other")
+	otherTLS, otherTLSHits := countingServer(t, true, "other")
+
+	var guardAsked atomic.Int32
+	var mu sync.Mutex
+	var refused []string
+	g, err := StartGuardedLocal(nil, refuseAddresses(&guardAsked), GuardedOptions{Destination: func(address string) error {
+		if address == serverHostPort(allowed) {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		refused = append(refused, address)
+		return ErrOutOfScope
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Close() })
+	client := guardedClient(t, g)
+
+	for _, rawURL := range []string{other.URL, otherTLS.URL, "http://does-not-resolve.invalid/"} {
+		before := guardAsked.Load()
+		resp, err := client.Get(rawURL)
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "outside the hosts this session may reach") {
+				t.Errorf("%s: status %d, body %q", rawURL, resp.StatusCode, body)
+			}
+		}
+		if guardAsked.Load() != before {
+			t.Errorf("%s: the guard was asked about a refused destination", rawURL)
+		}
+	}
+	if n := otherHits.Load() + otherTLSHits.Load(); n != 0 {
+		t.Errorf("%d request(s) reached a refused destination", n)
+	}
+	want := []string{serverHostPort(other), serverHostPort(otherTLS), "does-not-resolve.invalid:80"}
+	if strings.Join(refused, " ") != strings.Join(want, " ") {
+		t.Errorf("refused %v, want %v", refused, want)
+	}
+
+	resp, err := client.Get(allowed.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || allowedHits.Load() != 1 {
+		t.Errorf("allowed destination: status %d, %d hits", resp.StatusCode, allowedHits.Load())
+	}
+}

@@ -296,6 +296,22 @@ func Register(r *tools.Registry) {
 // own LLM client while validating a report, so parallel agents never borrow a
 // busy sibling's verifier or overwrite a process-global callback.
 func RegisterWithVerifier(r *tools.Registry, verifier FindingVerifier) {
+	register(r, func(args map[string]string) (tools.Result, error) {
+		return reportVulnForRegistryWithVerifier(r, verifier, args)
+	})
+}
+
+// RegisterEngineProof adds reporting tools for a caller outside the engine,
+// such as a person's own assistant. No verifier re-tests what it reports, so
+// what it writes as proof is only its claim: a finding is verified when an
+// engine check recorded the evidence, and flagged for manual review otherwise.
+func RegisterEngineProof(r *tools.Registry) {
+	register(r, func(args map[string]string) (tools.Result, error) {
+		return reportVulnerability(r.GetScanContextID(), nil, true, args)
+	})
+}
+
+func register(r *tools.Registry, report func(args map[string]string) (tools.Result, error)) {
 	r.Register(&tools.Tool{
 		Name: "report_vulnerability",
 		Description: `Report a VERIFIED, EXPLOITABLE vulnerability with proof. CRITICAL RULES:
@@ -334,9 +350,7 @@ func RegisterWithVerifier(r *tools.Registry, verifier FindingVerifier) {
 			{Name: "owasp", Description: "OWASP Top 10 (2021) category if known, e.g. A03 for Injection, A01 for Broken Access Control", Required: false},
 			{Name: "hypothesis_id", Description: "Ledger hypothesis id this finding proves (e.g. H-3 from record_hypothesis / authz_matrix / verify_xss / verify_oob). Always pass it when reporting ledger work. A new finding or a duplicate of an existing finding is linked to that hypothesis and marked proven, satisfying the finish gate without a separate add_hypothesis_evidence call.", Required: false},
 		},
-		Execute: func(args map[string]string) (tools.Result, error) {
-			return reportVulnForRegistryWithVerifier(r, verifier, args)
-		},
+		Execute: report,
 	})
 }
 
@@ -356,6 +370,12 @@ func reportVulnWithContextID(contextID string, args map[string]string) (tools.Re
 }
 
 func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifier, args map[string]string) (tools.Result, error) {
+	return reportVulnerability(contextID, verifier, false, args)
+}
+
+// reportVulnerability saves a finding. engineProofOnly is for callers outside
+// the engine (see RegisterEngineProof).
+func reportVulnerability(contextID string, verifier FindingVerifier, engineProofOnly bool, args map[string]string) (tools.Result, error) {
 	severity := strings.ToLower(strings.TrimSpace(args["severity"]))
 	if severity == "" {
 		// Salvage a missing severity (a common model omission) instead of
@@ -500,6 +520,7 @@ func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifi
 	// positive DISPROOF from the independent verifier still drops the finding
 	// earlier, so this only rescues the inconclusive/absent-verifier case.
 	verifierProven := browserXSSProven
+	engineProof := "" // what an engine check recorded, without the caller's text
 	cls := reportVulnClass(title, args["description"], args["cwe_id"])
 	if cls != "" {
 		vp := ""
@@ -530,7 +551,7 @@ func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifi
 					}
 				}
 			}
-		} else if cls != "xss" {
+		} else if cls != "xss" && (!engineProofOnly || strings.TrimSpace(args["hypothesis_id"]) != "" || endpoint != "") {
 			// Browser XSS evidence was already matched to this exact route above.
 			// Bind other verifier evidence to an explicit hypothesis or route when
 			// available so proof from one injection point cannot validate another.
@@ -538,6 +559,7 @@ func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifi
 		}
 		if vp != "" {
 			verifierProven = true
+			engineProof = vp
 			// Every ledger bridge above now binds to the explicit hypothesis and/or
 			// exact reported route. Each deterministic verifier writes exploit
 			// evidence only after its control-vs-probe acceptance rule succeeds, so
@@ -708,6 +730,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	verifierConfirmed := false
 	verifierInconclusiveKept := false // inconclusive verdict but proof preserved → flagged for manual review
 	verifierConfirmationInsufficient := false
+	verifierRan := false
 	// The independent Verifier runs for EVERY actionable finding — critical,
 	// high, medium AND low. A low-severity claim is still a claim, and "real
 	// validation, not just detection" has to hold across the board, so low
@@ -720,6 +743,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 			vf = getFindingVerifier(contextID)
 		}
 		if vf != nil {
+			verifierRan = true
 			verdict := vf(VerificationRequest{
 				Title:              title,
 				Severity:           severity,
@@ -876,6 +900,9 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		// that attacker-controlled code actually ran. Keep RCE fail-closed.
 		exploitProven = hasConcreteRCEExecutionProof(proof)
 	}
+	if engineProofOnly {
+		exploitProven = verifierProven && (cls != "rce" || hasConcreteRCEExecutionProof(engineProof))
+	}
 
 	// Verification tag: every finding carries exactly one, so the UI/report can
 	// show its confidence at a glance.
@@ -985,12 +1012,19 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	}
 	if verifierConfirmed {
 		msg += "\n✅ Independently CONFIRMED by the verifier."
+	} else if exploitProven && !verifierRan && !verifierProven {
+		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: your proof shows a concrete exploitation outcome. Do NOT re-report this — it is already saved."
+	} else if exploitProven && !verifierRan {
+		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: a check of the engine recorded concrete proof. Do NOT re-report this — it is already saved."
 	} else if exploitProven {
 		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: the independent verifier could not re-confirm it within its budget, but your first-party proof shows a concrete exploitation outcome, so it stands as proven (NOT flagged for manual review). Do NOT re-report this — it is already saved."
 	} else if verifierConfirmationInsufficient {
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the verifier labeled the RCE candidate confirmed, but supplied no concrete code-execution evidence. SQL evaluation, an outbound staging fetch, reachability, or a hypothetical exploit chain is not RCE proof. Re-test the exact sink with command output, verify_oob, or verify_timing before treating it as RCE. Do NOT duplicate this saved candidate."
 	} else if verifierInconclusiveKept {
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the independent verifier could not re-confirm it within its budget, and your proof does not yet show a concrete exploitation outcome, so the finding is preserved rather than dropped. Do NOT re-report this — it is already saved. If you can strengthen the proof (e.g. an OOB callback hit or extracted data), add it via add_note."
+	}
+	if engineProofOnly && !exploitProven && requiresValidation {
+		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): none of the checks here has proven it at this endpoint. It is saved, so do not report it again as it is. To verify it, run the matching verify_ tool or authz_matrix on that endpoint, then report it once more with the hypothesis_id that check returns. If you have done that, the result left room for doubt: leave the finding to the person's review."
 	}
 	if originalSeverity != "" {
 		if cvss > 0 {

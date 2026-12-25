@@ -36,6 +36,28 @@ func (r *Registry) RequestGuard() RequestGuard {
 	return r.requestGuard
 }
 
+// SetRequestContext makes the HTTP tools of this registry give up a request
+// when the context that current returns ends. Without one a request runs until
+// its own timeout.
+func (r *Registry) SetRequestContext(current func() context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requestContext = current
+}
+
+// RequestContext returns the context for a request sent now.
+func (r *Registry) RequestContext() context.Context {
+	r.mu.RLock()
+	current := r.requestContext
+	r.mu.RUnlock()
+	if current != nil {
+		if ctx := current(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
+}
+
 // GuardRedirects makes client check every redirect hop with guard before
 // following it. A refused hop is not followed: the client returns the
 // redirect response itself, and the returned function reports the refusal so
@@ -81,6 +103,29 @@ func (r *Registry) DialGuard() DialGuard {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.dialGuard
+}
+
+// DestinationGuard reports why a browser page must not connect to address, a
+// "host:port" exactly as the page asked for it, or nil when it may. A
+// DialGuard also sees the addresses a name resolves to and so cannot be a list
+// of allowed names; a DestinationGuard can.
+type DestinationGuard func(address string) error
+
+// SetDestinationGuard installs the guard this registry's browser applies to
+// every destination its pages ask for. A nil guard leaves them to the
+// DialGuard alone.
+func (r *Registry) SetDestinationGuard(g DestinationGuard) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.destinationGuard = g
+}
+
+// DestinationGuard returns the guard installed with SetDestinationGuard, or
+// nil.
+func (r *Registry) DestinationGuard() DestinationGuard {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.destinationGuard
 }
 
 // dialTimeout and dialKeepAlive match http.DefaultTransport's dialer.

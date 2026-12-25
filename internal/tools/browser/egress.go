@@ -136,22 +136,24 @@ func localPort(address string) (int, bool) {
 	return port, host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
-// bindDialGuard records a registry's dial guard (the scan's local-network
-// guard, the one http_request and send_request apply to every connection) on
-// the scan's browser store, so the browser this scan launches routes every
-// connection through it. The agent's argument checks only see the URL a
-// browser_action call names; redirects, subresources, scripts and WebSockets
-// the page itself opens never pass through them. The caller holds the store's
-// action lock (withBrowserTransportRecovery), so CleanupContext cannot swap
-// the store between binding and launch. A nil guard leaves the store
-// unchanged.
-func bindDialGuard(ctxID string, guard tools.DialGuard) {
-	if guard == nil {
+// bindGuards records a registry's guards on the scan's browser store, so the
+// browser this scan launches routes every connection through them. The agent's
+// argument checks only see the URL a browser_action call names; redirects,
+// subresources, scripts and WebSockets the page itself opens never pass
+// through them. dial is the scan's local-network guard, the one http_request
+// and send_request apply to every connection. dest, when set, limits which
+// hosts pages may ask for at all (see tools.DestinationGuard). The caller
+// holds the store's action lock (withBrowserTransportRecovery), so
+// CleanupContext cannot swap the store between binding and launch. A nil dial
+// guard leaves the store unchanged.
+func bindGuards(ctxID string, dial tools.DialGuard, dest tools.DestinationGuard) {
+	if dial == nil {
 		return
 	}
 	s := getBrowserStoreByID(ctxID)
 	s.mu.Lock()
-	s.dialGuard = guard
+	s.dialGuard = dial
+	s.destinationGuard = dest
 	s.mu.Unlock()
 }
 
@@ -204,9 +206,10 @@ func egressUpstream(proxy string, required bool) (*egressproxy.Proxy, error) {
 // environment-configured proxy keeps a working browser. bridgeAddr, when
 // set, is the extension bridge's loopback address, which the embedded
 // extension must still reach; the bridge itself admits only the extension
-// (checkBridgeOrigin).
-func startEgressGuard(up *egressproxy.Proxy, guard tools.DialGuard, bridgeAddr string) (*egressproxy.GuardedLocal, error) {
-	opts := egressproxy.GuardedOptions{}
+// (checkBridgeOrigin). dest, when set, is asked first about every destination
+// a page requests.
+func startEgressGuard(up *egressproxy.Proxy, guard tools.DialGuard, dest tools.DestinationGuard, bridgeAddr string) (*egressproxy.GuardedLocal, error) {
+	opts := egressproxy.GuardedOptions{Destination: egressproxy.GuardFunc(dest)}
 	if up == nil {
 		opts.Proxy = http.ProxyFromEnvironment
 	}

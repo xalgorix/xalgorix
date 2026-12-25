@@ -214,8 +214,8 @@ var fetchDestinationTools = map[string]bool{
 // pages).
 func (a *Agent) shouldBlockForTargetScope(toolName string, toolArgs map[string]string) (bool, string) {
 	lowerTool := strings.ToLower(toolName)
-	if targetScopeExemptTools[lowerTool] {
-		return false, ""
+	if targetScopeExemptTools[lowerTool] || a.hostScope != nil {
+		return false, "" // a ToolSession's hostScope decides instead
 	}
 	pins := pinnedTargetPorts(a.targets)
 	if len(pins) == 0 && !a.singleHostScope {

@@ -170,6 +170,9 @@ This is a directional comparison. Nuclei and ZAP are excellent at what they do; 
 | Live view | Tool calls, agent messages, findings, errors, HTTP and LLM activity as they happen |
 | Findings | One list across all scans, severity filters, CVSS details and verification status |
 | Reports | Branded PDFs with your company name and logo |
+| Access control | Two signed-in accounts and a signed-out visitor compared request by request, to find one user reaching another's data (IDOR/BOLA) |
+| API files | OpenAPI, Swagger and Postman files, HAR recordings, Burp exports and mobile apps as a starting map of the endpoints |
+| Your own assistant | An [MCP server](#use-your-own-ai-assistant-mcp) that lends the testing tools to a coding assistant you already use, with no API key |
 | Integrations | Discord and Telegram notifications, AgentMail test inboxes for verification emails and one-time codes |
 | Configuration | Model, notifications, proxy, runtime, browser, login, rate limits and resources, all from the dashboard |
 | Safe defaults | Local only until you set a login, and a limit on parallel scans that follows the machine's resources |
@@ -331,6 +334,10 @@ XALGORIX_API_BASE=https://your-provider.example/v1
 XALGORIX_API_KEY=your_provider_api_key
 ```
 
+### Sign in with an account instead of a key
+
+For some providers the dashboard can use an account instead of an API key: open **Settings > LLM**, pick the provider and set **Sign in with** to **Account sign-in**. Check first that your provider allows its subscription to be used from other tools. Several don't, and an API key is then the right choice. If you already use a coding assistant, you can also let it [drive Xalgorix's tools](#use-your-own-ai-assistant-mcp), which needs neither.
+
 ### LiteLLM and other gateways
 
 `XALGORIX_API_BASE` accepts any OpenAI-compatible `/v1/chat/completions` endpoint, so a [LiteLLM](https://docs.litellm.ai/) proxy works as it is. That covers GitHub Copilot, Claude Opus, Codex-style models, OpenRouter, Azure OpenAI and local models: LiteLLM handles the upstream login, and Xalgorix talks to the gateway.
@@ -415,6 +422,108 @@ With your own instructions:
 ```bash
 xalgorix --target https://app.example.com --instruction "Focus on SQL injection, IDOR, and auth bypass. Avoid destructive tests."
 ```
+
+### Test behind a login
+
+Give the scan a session and it tests what a signed-in user sees. In the dashboard, open **New scan > Options > Signed-in testing** and paste the headers your browser sends once you are signed in, one `Header: value` per line:
+
+```text
+Cookie: session=...
+```
+
+Add a **second account** if you can. Xalgorix then repeats requests as the first account, as the second and signed out, and compares the answers. That is how it proves that one user can open another user's order, invoice or profile (IDOR/BOLA). Use test accounts, not real customers' accounts.
+
+On the command line, set the same values in the environment or in `~/.xalgorix.env`:
+
+```bash
+XALGORIX_TARGET_AUTH="Cookie: session=..."
+XALGORIX_TARGET_AUTH_B="Cookie: session=..."
+```
+
+To have the agent work through menus, submenus, tabs and dialogs in a real browser, pick the scan type **Web app (DAST)**. The browser extension this needs is built in.
+
+### Test an API from its description
+
+A scan finds more when it knows the endpoints. Under **New scan > Options > API description or recording**, upload any of these:
+
+- an OpenAPI or Swagger file (`.json`, `.yaml`)
+- a Postman collection (`.json`)
+- a recording of your browser's traffic (`.har`), or a Burp export (`.xml`)
+- an Android app (`.apk`, `.apks`, `.xapk`, `.aab`), to read the addresses it calls
+
+On the command line, set `XALGORIX_SCAN_CONTEXT` to the file's path. Recordings can contain passwords and live sessions, so treat them like passwords.
+
+### Use your own AI assistant (MCP)
+
+Already working with a coding assistant? Xalgorix can lend it the testing tools over the [Model Context Protocol](https://modelcontextprotocol.io). Your assistant does the thinking, and Xalgorix sends the requests, drives the browser, proves findings and saves them. It never calls a model itself, so it needs no provider and no API key. Available in releases after v4.6.247.
+
+The assistant starts the server itself. Name the site you are allowed to test:
+
+```bash
+claude mcp add xalgorix -- xalgorix --mcp --target https://staging.example.com
+```
+
+```bash
+codex mcp add xalgorix -- xalgorix --mcp --target https://staging.example.com
+```
+
+<details>
+<summary><strong>Other assistants</strong></summary>
+
+Most of them read a JSON file with this entry. In Antigravity it is `mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "xalgorix": {
+      "command": "xalgorix",
+      "args": ["--mcp", "--target", "https://staging.example.com"]
+    }
+  }
+}
+```
+
+OpenCode uses its own form in `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "xalgorix": {
+        "type": "local",
+        "command": ["xalgorix", "--mcp", "--target", "https://staging.example.com"]
+      }
+    }
+  }
+}
+```
+
+</details>
+
+Then ask in your own words, for example: *"Use xalgorix. Open every menu, then check whether the second account can read the first account's orders."*
+
+**What it may reach**
+
+- The tools test only the hosts you name with `--target`. Everything else is refused where the request would leave, redirects and requests made by a page included. The assistant can't change this, and neither can text on a page that tries to trick it. Repeat `--target` for more hosts. A port in the address limits testing to that port.
+- If a page needs another host to work, such as a sign-in page or a CDN, add it with `--allow-host login.example.net` or `--allow-host '*.example.net'`. The browser may open it, for example to sign in, but no check runs against it. Allow only hosts you trust: scripts in a page can send them requests, and browsers send cookies to every port of the same host name.
+- It has no shell, file or search tools. Your assistant has its own, under its own permissions.
+- To test an app on this machine, put `XALGORIX_ALLOW_LOCAL_TARGETS=true` in your own `~/.xalgorix.env`. No `sudo` is needed here, because your assistant starts the server as you. It only takes effect when a target you name is on this machine.
+
+**Accounts, API files and rules**
+
+- `XALGORIX_TARGET_AUTH`, `XALGORIX_TARGET_AUTH_B` and `XALGORIX_SCAN_CONTEXT` work [as in a scan](#test-behind-a-login). Put them in `~/.xalgorix.env` rather than in the assistant's settings.
+- The browser starts signed in as the first account when its session is a cookie. The assistant can send a request as either account, or signed out, by name.
+- Sessions are taken out of what the tools return. That guards against accidents, not against a page built to reveal its own session, so use test accounts. A plain text file given as `XALGORIX_SCAN_CONTEXT` is shown to the assistant word for word.
+- If the API file names another host, such as `api.example.com`, add that host with its own `--target`. Otherwise requests to it are refused.
+- `--instruction "Leave the billing pages alone"` is shown to the assistant as your rules. If you name a request rate there, tool calls are spaced to keep to it. Opening a page still loads everything on it at once.
+
+**Good to know**
+
+- Findings are saved in `~/.xalgorix/data/mcp/`, one folder per session that has any. They don't appear in the dashboard, and there is no PDF report.
+- A finding is marked verified only when one of Xalgorix's own checks recorded the proof. What the assistant writes is not enough, and such a finding is marked for manual review. For access control the check proves that the second account got the same answer. Whether it should have is for you to judge.
+- What the tools return goes to your assistant's provider, like everything else in that chat.
+- Some checks take minutes. If your assistant gives up too early, raise its limit: `MCP_TOOL_TIMEOUT` (in milliseconds) for Claude Code, `tool_timeout_sec` for Codex.
+- Checks for blind vulnerabilities use a public callback service, as in a scan. Set your own with `XALGORIX_INTERACTSH_SERVER`, or turn them off with `XALGORIX_OOB_DISABLE=true`.
 
 ### Scan your code
 
@@ -573,6 +682,9 @@ Some settings need a restart, and the page marks them.
 | --- | --- | --- |
 | `XALGORIX_BIND` | `127.0.0.1` | Web server listen address. |
 | `XALGORIX_ALLOWED_HOSTS` | none | Extra hostnames (comma-separated) the dashboard answers to while no login is configured. Without a login it only serves requests addressed to `localhost` or an IP address, which blocks DNS rebinding from web pages. |
+| `XALGORIX_TARGET_AUTH` | none | Session of the first account, as `Header: value`. See [Test behind a login](#test-behind-a-login). |
+| `XALGORIX_TARGET_AUTH_B` | none | Session of a second account, to test access control between users. |
+| `XALGORIX_SCAN_CONTEXT` | none | Path to an API description or recording. See [Test an API from its description](#test-an-api-from-its-description). |
 | `XALGORIX_ALLOW_LOCAL_TARGETS` | `false` | Allow scanning locally-hosted apps (localhost / 127.0.0.1 / private IPs) on a self-hosted install. The dashboard's own listener is always protected. Leave off on shared/hosted deployments. |
 | `XALGORIX_DISABLE_AUTO_DELEGATE` | `false` | Skip the specialist wave entirely. The root agent does all testing itself (deeper, slower). |
 | `XALGORIX_CHECKLIST` | `full` | Methodology depth: `full` (comprehensive 22-phase, default) or `professional` (compact). The full checklist finds significantly more vulnerabilities. |
@@ -660,6 +772,8 @@ You are not limited to a fixed list of models. The Settings page accepts any mod
 | `--header <Name: value>` | `-H` | Identifying header on all target traffic. Repeatable. |
 | `--source <repo or path>` | `-s` | Codebase to scan: a Git URL or a local path. |
 | `--code-scan <mode>` | none | `review` or `provision`. See [Scan your code](#scan-your-code). |
+| `--mcp` | none | Lend the testing tools to your own AI assistant. See [Use your own AI assistant](#use-your-own-ai-assistant-mcp). |
+| `--allow-host <host>` | none | With `--mcp`: a host the browser may also open, such as a sign-in page. No check runs against it. Repeatable. |
 | `--model <model>` | `-m` | Override `XALGORIX_LLM` for this run. |
 | `--update` | `-up` | Update to the latest release. |
 | `--version` | `-v` | Print version. |
@@ -804,6 +918,10 @@ Yes. The engine is open source under the Apache 2.0 license and you can self-hos
 ### Which LLMs does Xalgorix support?
 
 OpenAI, Anthropic, Google Gemini, DeepSeek, Groq and other hosted providers, local models through Ollama, and any OpenAI-compatible endpoint, including [LiteLLM](#litellm-and-other-gateways), OpenRouter and Azure OpenAI. See [Provider prefixes](#provider-prefixes) for the full list. A current frontier model with strong reasoning and reliable tool calling gives the best results on long autonomous scans.
+
+### Can I use my own AI assistant instead of an API key?
+
+Yes. `xalgorix --mcp --target <url>` lends the testing tools to a coding assistant you already use, such as Claude Code, Codex, Antigravity or OpenCode. The assistant does the reasoning, so Xalgorix needs no API key. You steer the test yourself in the chat; for a long scan that runs on its own and ends in a report, use the dashboard. See [Use your own AI assistant](#use-your-own-ai-assistant-mcp).
 
 ### How is Xalgorix different from Nuclei or OWASP ZAP?
 

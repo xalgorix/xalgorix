@@ -91,6 +91,7 @@ func StartGuardedLocal(upstream *Proxy, guard GuardFunc, opts GuardedOptions) (*
 	}
 	h := &localHandler{
 		guard:   guard,
+		allowed: opts.Destination,
 		exempt:  map[string]bool{},
 		tunnels: &tunnelSet{conns: map[net.Conn]struct{}{}},
 	}
@@ -122,8 +123,19 @@ func StartGuardedLocal(upstream *Proxy, guard GuardFunc, opts GuardedOptions) (*
 	return &GuardedLocal{url: "http://" + ln.Addr().String(), server: srv, handler: h}, nil
 }
 
+// ErrOutOfScope marks a refusal by GuardedOptions.Destination, so the client
+// is told the destination is outside the session's scope rather than that it
+// belongs to this machine.
+var ErrOutOfScope = errors.New("it is outside the session's scope")
+
 // GuardedOptions adjusts a GuardedLocal.
 type GuardedOptions struct {
+	// Destination, when set, is asked about every destination once, as the
+	// client requested it ("host:port", before any name is resolved), ahead
+	// of the guard. Unlike the guard it never sees the addresses a name
+	// resolves to, so it can be a list of allowed host names. Exempt
+	// destinations are not checked.
+	Destination GuardFunc
 	// Exempt lists host:port CONNECT destinations that are dialed directly
 	// without the guard or an upstream, for a loopback service the client
 	// must reach (a browser extension's channel back to this process).
@@ -380,6 +392,17 @@ func guardedDialer(guard GuardFunc) *net.Dialer {
 	}
 }
 
+// checkDestination applies the destination check, then the guard, to a
+// destination as the client requested it.
+func (h *localHandler) checkDestination(target string) error {
+	if h.allowed != nil {
+		if err := h.allowed(target); err != nil {
+			return err
+		}
+	}
+	return h.guard(target)
+}
+
 // dialConnect opens the tunnel for a CONNECT to target.
 func (h *localHandler) dialConnect(ctx context.Context, target string) (net.Conn, io.Reader, error) {
 	if h.guard == nil {
@@ -397,7 +420,7 @@ func (h *localHandler) dialConnect(ctx context.Context, target string) (net.Conn
 		}
 		return conn, conn, nil
 	}
-	if err := h.guard(target); err != nil {
+	if err := h.checkDestination(target); err != nil {
 		return nil, nil, &refusedDestinationError{address: target, err: err}
 	}
 	route, err := h.routeFor("https", target)
@@ -482,7 +505,10 @@ const notFromTarget = " This response comes from the browser's local egress prox
 func refuseDestination(w http.ResponseWriter, address string, err error) {
 	log.Printf("[proxy] refused a guarded connection to %q: %v", address, err)
 	msg := "Forbidden: the local-network guard refused this destination because it is the machine running the scan, its dashboard, or an address that reaches only that machine's own environment (such as its cloud metadata service). Nothing was sent to it."
-	if errors.Is(err, errUnresolved) {
+	switch {
+	case errors.Is(err, ErrOutOfScope):
+		msg = "Forbidden: this destination is outside the hosts this session may reach. Nothing was sent to it."
+	case errors.Is(err, errUnresolved):
 		msg = "Forbidden: the name does not resolve on the machine running the scan, so the local-network guard could not check it. Nothing was sent."
 	}
 	http.Error(w, msg+notFromTarget, http.StatusForbidden)

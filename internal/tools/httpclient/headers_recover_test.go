@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -148,7 +149,7 @@ func TestExecuteXMLHeadersOverrideSessionAuth(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := executeWithContext(ctxID, nil, nil, map[string]string{"url": srv.URL, "headers": tc.headers})
+			res, err := executeWithContext(context.Background(), ctxID, nil, nil, map[string]string{"url": srv.URL, "headers": tc.headers})
 			if err != nil {
 				t.Fatalf("executeWithContext: %v", err)
 			}

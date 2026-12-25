@@ -72,6 +72,10 @@ func (a *Agent) probeHypothesisTool(args map[string]string) (tools.Result, error
 		return tools.Result{Error: fmt.Sprintf("probe_hypothesis: could not form a valid URL from %q", absURL)}, nil
 	}
 
+	if err := a.checkSessionRequest(absURL); err != nil {
+		return tools.Result{Error: "probe_hypothesis refused: " + err.Error()}, nil
+	}
+
 	// PRIMARY scope protection: the loop gate can't see this internally-resolved
 	// host, so refuse the operator's own machine/listener here.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {

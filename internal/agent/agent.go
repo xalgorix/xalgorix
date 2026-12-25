@@ -250,6 +250,7 @@ type Agent struct {
 	hooks                      *HookRegistry     // extensible lifecycle hooks
 	state                      *ScanState        // shared mutable scan state for hooks
 	localGuard                 scopeguard.Config // operator's listener identity, consulted by shouldBlockForOutOfScope to detect Local_Or_Listener_Host references in Gated_Tool args
+	hostScope                  *hostScope        // closed host list of a ToolSession; nil in scans
 	oobPollFn                  oobPollFunc       // optional per-agent poller; nil uses the live OOB backend
 
 	// Per-scan whitebox/auth config. Default to the global cfg values but can
@@ -270,6 +271,9 @@ type Agent struct {
 	// scanContextBriefing is built from scanContext in prepareScanEnvironment
 	// and injected as a high-priority user message at the start of Run.
 	scanContextBriefing string
+	// surfaceOrigins are the addresses scanContext names, such as
+	// https://api.example.com.
+	surfaceOrigins []string
 
 	// initialIter and resumeBriefing preserve iteration count and previous execution
 	// history when a scan is resumed/restarted across server restarts.
@@ -3188,6 +3192,7 @@ func (a *Agent) prepareScanEnvironment() {
 			log.Printf("[agent] scan context unavailable (%s): %v", a.scanContext, err)
 		} else if res != nil {
 			a.scanContextBriefing = res.Briefing()
+			a.surfaceOrigins = surfaceOrigins(res)
 			// Harvest auth captured in real requests (HAR/Postman) when the
 			// operator didn't already supply explicit target auth.
 			if len(res.AuthHeaders) > 0 && len(httpclient.ParseAuthHeaders(a.targetAuth)) == 0 {

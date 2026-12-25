@@ -110,6 +110,16 @@ func main() {
 		os.Exit(0)
 	}
 
+	// An assistant starts the MCP server and talks to it over stdout, so it
+	// takes none of the normal startup path, which updates and prints.
+	if args.mcp {
+		if err := runMCP(args); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Setup runs before the normal startup path. runSetup also synchronizes the
 	// singleton config because a transitive package initializer may have loaded
 	// it before main entered.
@@ -224,37 +234,7 @@ func main() {
 	cfg := config.Get()
 	resources.ProtectCurrentProcess()
 
-	// -------------------------------------------------------------------------
-	// Proxy initialisation — must run before any outbound HTTP requests.
-	// Reads XALGORIX_USE_PROXY, XALGORIX_PROXY_URL, XALGORIX_PROXY_FILE and
-	// XALGORIX_PROXY_ROTATION from the already-loaded config.
-	// When USE_PROXY is false (the default) this is a no-op and all existing
-	// behavior is preserved.
-	// -------------------------------------------------------------------------
-	if err := proxy.InitWithPolicy(
-		cfg.UseProxy,
-		cfg.ProxyRequired,
-		cfg.ProxyURL,
-		cfg.ProxyFile,
-		cfg.ProxyRotation,
-		30*time.Second,
-	); err != nil {
-		if cfg.ProxyRequired {
-			fmt.Fprintf(os.Stderr, "[proxy] required proxy unavailable: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "[proxy] init warning: %v\n", err)
-		// Non-fatal: continue without proxy rather than crashing.
-	}
-	if cfg.ProxyRequired {
-		if _, err := proxy.LocalURL(); err != nil {
-			fmt.Fprintf(os.Stderr, "[proxy] required local proxy unavailable: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	if proxy.Enabled() {
-		fmt.Fprintf(os.Stderr, "[proxy] proxy routing active\n")
-	}
+	initProxy(cfg)
 	defer func() { _ = proxy.Close() }()
 
 	// Set web package version from main — single source of truth
@@ -325,8 +305,41 @@ func main() {
 	tui.RunCLI(cfg, args.targets, args.instruction, codeScan)
 }
 
+// initProxy sets up outbound proxy routing. It must run before any outbound
+// HTTP request. It reads XALGORIX_USE_PROXY, XALGORIX_PROXY_URL,
+// XALGORIX_PROXY_FILE and XALGORIX_PROXY_ROTATION from the loaded config, does
+// nothing when USE_PROXY is false (the default), and exits when a required
+// proxy is unavailable.
+func initProxy(cfg *config.Config) {
+	if err := proxy.InitWithPolicy(
+		cfg.UseProxy,
+		cfg.ProxyRequired,
+		cfg.ProxyURL,
+		cfg.ProxyFile,
+		cfg.ProxyRotation,
+		30*time.Second,
+	); err != nil {
+		if cfg.ProxyRequired {
+			fmt.Fprintf(os.Stderr, "[proxy] required proxy unavailable: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "[proxy] init warning: %v\n", err)
+		// Non-fatal: continue without proxy rather than crashing.
+	}
+	if cfg.ProxyRequired {
+		if _, err := proxy.LocalURL(); err != nil {
+			fmt.Fprintf(os.Stderr, "[proxy] required local proxy unavailable: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if proxy.Enabled() {
+		fmt.Fprintf(os.Stderr, "[proxy] proxy routing active\n")
+	}
+}
+
 type cliArgs struct {
 	targets     []string
+	allowHosts  []string // --allow-host: hosts browser pages may load from in --mcp
 	instruction string
 	headers     []string
 	model       string
@@ -337,6 +350,7 @@ type cliArgs struct {
 	update      bool
 	setup       bool
 	webUI       bool
+	mcp         bool
 	port        int
 	start       bool
 	stop        bool
@@ -355,6 +369,11 @@ func parseArgs() cliArgs {
 			if i+1 < len(osArgs) {
 				i++
 				args.targets = append(args.targets, osArgs[i])
+			}
+		case "--allow-host":
+			if i+1 < len(osArgs) {
+				i++
+				args.allowHosts = append(args.allowHosts, osArgs[i])
 			}
 		case "--instruction", "-i":
 			if i+1 < len(osArgs) {
@@ -393,6 +412,8 @@ func parseArgs() cliArgs {
 			}
 		case "--web", "-w":
 			args.webUI = true
+		case "--mcp":
+			args.mcp = true
 		case "--bind":
 			if i+1 < len(osArgs) {
 				i++
@@ -420,6 +441,8 @@ func parseArgs() cliArgs {
 		default:
 			if strings.HasPrefix(osArgs[i], "--target=") {
 				args.targets = append(args.targets, strings.TrimPrefix(osArgs[i], "--target="))
+			} else if strings.HasPrefix(osArgs[i], "--allow-host=") {
+				args.allowHosts = append(args.allowHosts, strings.TrimPrefix(osArgs[i], "--allow-host="))
 			} else if strings.HasPrefix(osArgs[i], "--instruction=") {
 				args.instruction = strings.TrimPrefix(osArgs[i], "--instruction=")
 			} else if strings.HasPrefix(osArgs[i], "--header=") {
@@ -451,6 +474,7 @@ func printUsage() {
 	fmt.Println("  xalgorix --setup                Interactive first-time setup")
 	fmt.Printf("  xalgorix --web                  Start the Web UI (default port %d)\n", defaultWebPort)
 	fmt.Println("  xalgorix --target <url> [flags]  Run a scan in CLI mode")
+	fmt.Println("  xalgorix --mcp --target <url>    Lend the testing tools to your own AI assistant (MCP)")
 	fmt.Println()
 	fmt.Println("Modes:")
 	fmt.Println("      --setup               Configure provider, model, and API key interactively")
@@ -458,6 +482,12 @@ func printUsage() {
 	fmt.Printf("  -p, --port <port>         Web UI port (default: %d)\n", defaultWebPort)
 	fmt.Println("      --bind <addr>         Bind address (default: 127.0.0.1).")
 	fmt.Println("                            Use 0.0.0.0 to expose externally (REQUIRES auth).")
+	fmt.Println()
+	fmt.Println("MCP server (your assistant starts it; no API key needed):")
+	fmt.Println("      --mcp                 Serve the testing tools over stdin/stdout")
+	fmt.Println("  -t, --target <url>        The only hosts the tools may test (repeatable)")
+	fmt.Println("      --allow-host <host>   Host that browser pages may also load from, such as a")
+	fmt.Println("                            sign-in page or CDN; never tested (repeatable)")
 	fmt.Println()
 	fmt.Println("Service Commands:")
 	fmt.Println("  --start                   Install and start as systemd service")

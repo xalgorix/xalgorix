@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -109,6 +110,9 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 	}
 
 	identities := a.authzIdentities()
+	if len(identities) < 2 && a.hostScope != nil {
+		return tools.Result{Error: "authz_matrix needs an account to compare with signed-out requests, and none is set up. The person can set XALGORIX_TARGET_AUTH, and XALGORIX_TARGET_AUTH_B for a second account, and restart the server"}, nil
+	}
 	if len(identities) < 2 {
 		return tools.Result{Output: "authz_matrix needs at least two identities to compare, but this scan only has anonymous access configured. Provide a primary session — configure target auth, or run ingest_har on a logged-in HAR to register one — and ideally a second account, so the matrix can reveal a cross-identity access-control difference."}, nil
 	}
@@ -232,6 +236,9 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 			continue
 		}
 		verdict, broken, confidence := classifyAccess(baseline, r.resp)
+		if a.hostScope != nil && broken {
+			verdict, broken = sessionAccessVerdict(verdict, baseline, r, results)
+		}
 		fmt.Fprintf(&b, "  • %s: status %d, %d bytes  → %s\n", r.identity.label, r.resp.StatusCode, r.resp.BodyLen, verdict)
 
 		if broken && l != nil {
@@ -268,9 +275,14 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 		}
 	}
 
-	if recorded > 0 {
+	switch {
+	case recorded > 0 && a.hostScope != nil:
+		fmt.Fprintf(&b, "\nRecorded %d lead(s), see read_ledger. Confirm the resource is meant to be restricted, then report it with report_vulnerability and the lead's hypothesis_id.\n", recorded)
+	case recorded > 0:
 		fmt.Fprintf(&b, "\nRecorded %d broken-access-control hypothesis(es) in the ledger. Confirm the resource is restricted, then report with report_vulnerability and link the finding via add_hypothesis_evidence(kind=finding_ref).\n", recorded)
-	} else {
+	case a.hostScope != nil:
+		b.WriteString("\nNothing here shows broken access control.\n")
+	default:
 		b.WriteString("\nNo cross-identity access-control difference detected (lower identities were denied or returned their own content). This is evidence the endpoint enforces authorization for the tested object.\n")
 	}
 	return tools.Result{Output: b.String(), Metadata: map[string]any{"recorded_hypotheses": recorded}}
@@ -296,6 +308,46 @@ func classifyAccess(baseline, other *httpclient.RawResponse) (verdict string, br
 	default:
 		return fmt.Sprintf("status %d", other.StatusCode), false, 0
 	}
+}
+
+// sessionAuthzDescription describes authz_matrix to the caller of a
+// ToolSession, who has no engine prompt to explain it.
+const sessionAuthzDescription = "Tests access control: sends ONE request as the first account, as the second account if one is set up, and signed out, and compares the answers. Use it for one user reaching another's data (IDOR/BOLA) and for pages that forget to check the sign-in. Aim it at something only the first account should reach, such as its own order by id: if another account gets the same answer, access control is broken. What it finds is recorded as a lead with the proof. To read the answers themselves, use http_request with account=second or account=none."
+
+// sessionAccessVerdict judges a match more strictly for a ToolSession, where
+// this evidence alone makes a reported finding verified: "broken access
+// control" stands only for an identical answer that a signed-out visitor was
+// seen not to get.
+func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r authzResult, all []authzResult) (string, bool) {
+	if baseline == nil || baseline.StatusCode < 200 || baseline.StatusCode >= 300 {
+		return verdict, true
+	}
+	if r.identity.role == "anonymous" {
+		return "SAME answer without signing in: either this is public, or its sign-in check is missing. Decide which before reporting", true
+	}
+	refused := false
+	for _, other := range all {
+		if other.identity.role != "anonymous" || other.resp == nil {
+			continue
+		}
+		switch status := other.resp.StatusCode; {
+		case status >= 200 && status < 300:
+			if bodiesEquivalent(other.resp.Body, r.resp.Body) {
+				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", false
+			}
+			refused = true
+		case status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
+		case status >= 300 && status < 500:
+			refused = true
+		}
+	}
+	if !refused {
+		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", true
+	}
+	if !bytes.Equal(bytes.TrimSpace(baseline.Body), bytes.TrimSpace(r.resp.Body)) {
+		return "an answer of almost the same size, but not identical. Read both with http_request (account=first, account=second) before reporting", true
+	}
+	return verdict, true
 }
 
 // bodiesEquivalent reports whether two response bodies represent the same
