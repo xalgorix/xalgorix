@@ -3,6 +3,7 @@ package tools
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"regexp"
@@ -128,6 +129,9 @@ type Registry struct {
 	// requestGuard is consulted by the HTTP tools for every redirect hop
 	// (see request_guard.go).
 	requestGuard RequestGuard
+	// requestContext, when set, ends the HTTP tools' requests early (see
+	// SetRequestContext).
+	requestContext func() context.Context
 	// dialGuard is consulted by the HTTP tools for every direct connection
 	// (see request_guard.go).
 	dialGuard DialGuard

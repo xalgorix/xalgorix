@@ -36,6 +36,28 @@ func (r *Registry) RequestGuard() RequestGuard {
 	return r.requestGuard
 }
 
+// SetRequestContext makes the HTTP tools of this registry give up a request
+// when the context that current returns ends. Without one a request runs until
+// its own timeout.
+func (r *Registry) SetRequestContext(current func() context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requestContext = current
+}
+
+// RequestContext returns the context for a request sent now.
+func (r *Registry) RequestContext() context.Context {
+	r.mu.RLock()
+	current := r.requestContext
+	r.mu.RUnlock()
+	if current != nil {
+		if ctx := current(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
+}
+
 // GuardRedirects makes client check every redirect hop with guard before
 // following it. A refused hop is not followed: the client returns the
 // redirect response itself, and the returned function reports the refusal so

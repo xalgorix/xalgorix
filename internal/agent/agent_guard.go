@@ -616,6 +616,7 @@ func (a *Agent) sendRaw(req httpclient.RawRequest) (*httpclient.RawResponse, err
 			return nil, fmt.Errorf("request not sent: %w", err)
 		}
 		req.FollowRedirects = false
+		req.Context = a.ctx
 	}
 	req.DialGuard = a.checkDialAddr
 	return httpclient.SendRaw(req)

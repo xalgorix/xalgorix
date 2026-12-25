@@ -39,6 +39,16 @@ func discoverClientRoutesAtURLAction(ctxID, rawURL, proxy string) (tools.Result,
 	if err != nil || discovery.Error != "" {
 		return discovery, err
 	}
+	if s := getBrowserStoreByID(ctxID); s.destinationGuard != nil {
+		// The page may have led to a host that may be opened but not tested.
+		info, err := s.page.Info()
+		if err != nil {
+			return discovery, nil
+		}
+		if now, err := url.Parse(info.URL); err != nil || now.Host != u.Host {
+			return discovery, nil
+		}
+	}
 	return automaticallyVerifyPrioritizedPathXSS(ctxID, discovery), nil
 }
 

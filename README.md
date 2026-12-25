@@ -507,7 +507,7 @@ Then ask in your own words, for example: *"Use xalgorix. Open every menu, then c
 - The tools test only the hosts you name with `--target`. Everything else is refused where the request would leave, redirects and requests made by a page included. The assistant can't change this, and neither can text on a page that tries to trick it. Repeat `--target` for more hosts. A port in the address limits testing to that port.
 - If a page needs another host to work, such as a sign-in page or a CDN, add it with `--allow-host login.example.net` or `--allow-host '*.example.net'`. The browser may open it, for example to sign in, but no check runs against it. Allow only hosts you trust: scripts in a page can send them requests, and browsers send cookies to every port of the same host name.
 - It has no shell, file or search tools. Your assistant has its own, under its own permissions.
-- To test an app on this machine, put `XALGORIX_ALLOW_LOCAL_TARGETS=true` in your own `~/.xalgorix.env`. No `sudo` is needed here, because your assistant starts the server as you.
+- To test an app on this machine, put `XALGORIX_ALLOW_LOCAL_TARGETS=true` in your own `~/.xalgorix.env`. No `sudo` is needed here, because your assistant starts the server as you. It only takes effect when a target you name is on this machine.
 
 **Accounts, API files and rules**
 

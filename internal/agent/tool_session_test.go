@@ -300,33 +300,35 @@ func TestToolSessionRefusesUnknownCalls(t *testing.T) {
 	}
 }
 
-func TestToolSessionCancelReleasesTheNextCallOnlyWhenDone(t *testing.T) {
-	release := make(chan struct{})
-	var active, most atomic.Int32
+// A canceled request is dropped at once and does not hold up the next call.
+func TestToolSessionCancelEndsASlowRequest(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n := active.Add(1); n > most.Load() {
-			most.Store(n)
-		}
-		defer active.Add(-1)
 		if r.URL.Path == "/slow" {
-			<-release
+			<-r.Context().Done() // until the client gives up
+			return
 		}
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer target.Close()
 	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target.URL}})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if res := s.Call(ctx, "http_request", map[string]string{"url": target.URL + "/slow"}); !strings.Contains(res.Error, "canceled") {
-		t.Fatalf("canceled call returned %+v", res)
-	}
-	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	if res := call(t, s, "http_request", map[string]string{"url": target.URL + "/fast"}); res.Error != "" {
-		t.Fatalf("call after a canceled one: %s", res.Error)
-	}
-	if most.Load() != 1 {
-		t.Errorf("%d requests ran at once, want 1", most.Load())
+	for name, args := range map[string]map[string]string{
+		"http_request": {"url": target.URL + "/slow"},
+		"verify_ssti":  {"url": target.URL + "/slow?q=1", "parameter": "q"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		res := s.Call(ctx, name, args)
+		cancel()
+		if !strings.Contains(res.Error, "canceled") {
+			t.Fatalf("canceled %s returned %+v", name, res)
+		}
+		began := time.Now()
+		if res := call(t, s, "http_request", map[string]string{"url": target.URL}); res.Error != "" {
+			t.Fatalf("call after a canceled %s: %s", name, res.Error)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("the call after a canceled %s waited %s", name, took)
+		}
 	}
 }
 
@@ -374,19 +376,12 @@ func hangingPage(t *testing.T) string {
 	return srv.URL
 }
 
-func shortStopGrace(t *testing.T) {
-	t.Helper()
-	old := stopGrace
-	stopGrace = 2 * time.Second
-	t.Cleanup(func() { stopGrace = old })
-}
-
 // Giving up on a stuck browser action must free the session, and the browser
 // must start again afterwards.
 func TestToolSessionCancelFreesAStuckBrowser(t *testing.T) {
-	shortStopGrace(t)
 	target := hangingPage(t)
 	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target}})
+	s.grace = 2 * time.Second
 	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target + "/hang"}); res.Error != "" {
 		t.Fatalf("launch: %s", res.Error)
 	}
@@ -407,9 +402,9 @@ func TestToolSessionCancelFreesAStuckBrowser(t *testing.T) {
 }
 
 func TestToolSessionCloseEndsAStuckBrowser(t *testing.T) {
-	shortStopGrace(t)
 	target := hangingPage(t)
 	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target}})
+	s.grace = 2 * time.Second
 	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target + "/hang"}); res.Error != "" {
 		t.Fatalf("launch: %s", res.Error)
 	}
@@ -523,7 +518,9 @@ func TestToolSessionVerifiesOnlyWhatItProved(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		switch {
-		case r.URL.Path == "/open/1":
+		case r.URL.Path == "/busy/1" && auth == "":
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		case r.URL.Path == "/open/1" || r.URL.Path == "/busy/1":
 			_, _ = io.WriteString(w, "the same page for everyone, signed in or not, with some more text to be long enough")
 		case auth == "":
 			http.Error(w, "sign in", http.StatusUnauthorized)
@@ -581,6 +578,9 @@ func TestToolSessionVerifiesOnlyWhatItProved(t *testing.T) {
 	}
 	if id := lead("/open/1"); id != "" {
 		t.Errorf("a public page was recorded as one account reaching another's data (%s)", id)
+	}
+	if res := report("/busy/1", "IDOR on busy", "CWE-639", claim, lead("/busy/1")); res.Metadata["verified"] != false {
+		t.Errorf("a page whose signed-out answer is unknown counts as proof: %s", res.Output)
 	}
 	if res := report("/profile/1", "IDOR on profile", "CWE-639", claim, lead("/profile/1")); res.Metadata["verified"] != false {
 		t.Errorf("answers that differ between the accounts count as proof: %s", res.Output)
@@ -689,12 +689,56 @@ func TestRedactCutSecrets(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
-	if got := secretParts([]string{"consent=accepted; theme=dark-mode; sid=a1b2c3d4e5"}); len(got) != 1 || got[0] != "a1b2c3d4e5" {
+	if got := secretParts([]string{"consent=accepted; theme=dark-mode; back=https://app.example.com/; sid=a1b2c3d4e5"}); len(got) != 1 || got[0] != "a1b2c3d4e5" {
 		t.Errorf("secretParts = %q, want only the session id", got)
 	}
-	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:S3cretBasicPw"))
-	if got := secretParts([]string{basic}); !slices.Contains(got, "S3cretBasicPw") {
-		t.Errorf("secretParts(%q) = %q, want the password in it", basic, got)
+	for value, want := range map[string]string{
+		"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:S3cretBasicPw")): "S3cretBasicPw",
+		"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:letmeinplease")): "letmeinplease",
+		"Bearer a1b2/c3d4/e5f6": `a1b2\/c3d4\/e5f6`,
+	} {
+		if got := secretParts([]string{value}); !slices.Contains(got, want) {
+			t.Errorf("secretParts(%q) = %q, want %q in it", value, got, want)
+		}
+	}
+}
+
+// A site may give a signed-in visitor a new session at any time.
+func TestToolSessionHidesARenewedSession(t *testing.T) {
+	const renewed = "renewed-7f3e9a1c5b"
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: renewed, Path: "/", HttpOnly: true})
+		http.SetCookie(w, &http.Cookie{Name: "lang", Value: "de", Path: "/"})
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<h1 id="sid">page</h1>`)
+	}))
+	defer target.Close()
+	s := newTestSession(t, &config.Config{TargetAuth: "Cookie: sid=" + sessionTokenA}, ToolSessionOptions{Targets: []string{target.URL}})
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": target.URL}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	for name, args := range map[string]map[string]string{
+		"http_request": {"url": target.URL}, "browser_action": {"command": "get_cookies"},
+	} {
+		res := call(t, s, name, args)
+		if strings.Contains(res.Output+res.Error, renewed) {
+			t.Errorf("%s shows the new session: %s", name, res.Output)
+		}
+		if !strings.Contains(res.Output, "sid") || !strings.Contains(res.Output, "HttpOnly") || !strings.Contains(res.Output, "de") {
+			t.Errorf("%s hides more than the session: %s", name, res.Output)
+		}
+	}
+}
+
+// The setting for local targets does not open this machine to a session that
+// names none.
+func TestToolSessionLocalSettingNeedsALocalTarget(t *testing.T) {
+	cfg := func() *config.Config { return &config.Config{} }
+	if s := newTestSession(t, cfg(), ToolSessionOptions{Targets: []string{"https://app.example.com"}}); s.agent.localGuard.AllowLocalTargets {
+		t.Error("a session without a local target may reach this machine")
+	}
+	if s := newTestSession(t, cfg(), ToolSessionOptions{Targets: []string{"http://127.0.0.1:8080"}}); !s.agent.localGuard.AllowLocalTargets {
+		t.Error("a session with a local target may not reach it")
 	}
 }
 
@@ -749,9 +793,12 @@ func TestToolSessionBrowserSendsNoUDP(t *testing.T) {
 	}
 }
 
+// A page cannot save files, and the browser uses a profile folder of its own,
+// which it does not leave behind.
 func TestToolSessionBrowserSavesNoFiles(t *testing.T) {
-	home := t.TempDir()
+	home, tmp := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", tmp)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = io.WriteString(w, "<h1>page</h1>")
@@ -779,6 +826,13 @@ func TestToolSessionBrowserSavesNoFiles(t *testing.T) {
 		}
 		return nil
 	})
+	if left, _ := filepath.Glob(filepath.Join(home, ".config", "*", "Default")); len(left) > 0 {
+		t.Errorf("the browser used the person's own profile: %s", left)
+	}
+	s.Close()
+	if left, _ := filepath.Glob(filepath.Join(tmp, "*browser*")); len(left) > 0 {
+		t.Errorf("the browser left its profile behind: %s", left)
+	}
 }
 
 // get_cookies shows a long value by its first 80 characters.

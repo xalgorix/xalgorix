@@ -88,7 +88,7 @@ func New(session *agent.ToolSession, version string) *mcp.Server {
 	})
 	server.AddTool(&mcp.Tool{
 		Name:        "list_findings",
-		Description: "Lists the findings reported in this session, in full, as JSON.",
+		Description: "Lists the findings reported in this session as JSON, or in one line each when they are too many for that.",
 		InputSchema: inputSchema(nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

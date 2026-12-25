@@ -29,6 +29,7 @@ import (
 type hostScope struct {
 	targets []hostRule // hosts the tools may test
 	pages   []hostRule // more hosts browser pages may load from, never tested
+	local   bool       // a target is this machine
 
 	mu       sync.Mutex
 	refused  []string // page destinations refused in this session

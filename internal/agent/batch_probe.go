@@ -238,6 +238,9 @@ func (a *Agent) resolveBatchTarget(l *scanctx.LedgerStore, t batchProbeTarget) (
 	if perr != nil || u.Host == "" {
 		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, note: fmt.Sprintf("could not form a valid URL from %q", absURL)}, false
 	}
+	if err := a.checkSessionRequest(absURL); err != nil {
+		return nil, batchProbeOutcome{state: batchProbeError, parameter: t.Parameter, endpoint: u.EscapedPath(), note: err.Error()}, false
+	}
 	// PRIMARY scope protection: the loop gate can't see this internally-resolved
 	// host, so refuse the operator's own machine/listener here.
 	if scopeguard.IsLocalOrListener(a.localGuard, u.Host) {

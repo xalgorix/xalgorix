@@ -46,11 +46,13 @@ type ToolSession struct {
 	names   []string
 	running chan struct{} // holds one token while a tool runs
 	rate    time.Duration
+	grace   time.Duration // see stopGrace
 	info    string
 	rules   string // the person's own instruction
 
-	firstHeaders map[string]string // the first account's session
-	cookiesNoted bool              // the caller was told that a sign-in cookie is missing
+	signInCookies *regexp.Regexp    // see signInCookies
+	firstHeaders  map[string]string // the first account's session
+	cookiesNoted  bool              // the caller was told that a sign-in cookie is missing
 }
 
 // ToolSessionOptions configures a ToolSession.
@@ -128,6 +130,10 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 		return nil, err
 	}
 
+	// The setting stays on between sessions. Without a local target it would
+	// let a public name that starts to point here reach this machine.
+	guard.AllowLocalTargets = scope.local
+
 	if cfg.DataDir == "" {
 		return nil, errors.New("no data directory: set XALGORIX_DATA_DIR")
 	}
@@ -159,6 +165,7 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 	sc.SetTargets(targets)
 	a.registry.SetDestinationGuard(scope.checkDestination)
 	a.registry.SetLeanSchema(true)
+	a.registry.SetRequestContext(func() context.Context { return a.ctx })
 	reporting.RegisterEngineProof(a.registry)
 	a.prepareScanEnvironment()
 	a.secretValues = append(a.secretValues, secretParts(a.secretValues)...)
@@ -175,6 +182,7 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 		tools:   map[string]tools.ToolSnapshot{},
 		running: make(chan struct{}, 1),
 		rate:    policy.Delay(),
+		grace:   stopGrace,
 		rules:   strings.TrimSpace(opts.Instruction),
 	}
 	// From XALGORIX_TARGET_AUTH, or captured in an API recording.
@@ -201,6 +209,7 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 		s.tools[t.Name] = t
 		s.names = append(s.names, t.Name)
 	}
+	s.signInCookies = signInCookies(s.firstAccount(), s.secondAccount())
 	s.signInBrowser()
 	s.info = s.describe(policy)
 	return s, nil
@@ -237,6 +246,7 @@ func newHostScope(guard scopeguard.Config, rawTargets, rawPages []string) (*host
 			if !guard.AllowLocalTargets {
 				return nil, nil, fmt.Errorf("target %q is this machine: set XALGORIX_ALLOW_LOCAL_TARGETS=true to test an app running here", raw)
 			}
+			scope.local = true
 			if rule.port == "" {
 				// Every port of this machine would include unrelated
 				// services, so hold a local target to the one it means.
@@ -277,15 +287,22 @@ func secretParts(values []string) []string {
 			if name, value, ok := strings.Cut(part, "="); ok && name != "" && len(value) >= shortest {
 				part = value
 			}
-			forms := []string{part, url.QueryEscape(part), strings.ToLower(part)} // a host name is lower case
-			if login, err := base64.StdEncoding.DecodeString(part); err == nil {
-				if _, password, ok := strings.Cut(string(login), ":"); ok && strings.HasPrefix(v, "Basic ") {
-					forms = append(forms, string(login), password)
+			if strings.HasPrefix(part, "http://") || strings.HasPrefix(part, "https://") || strings.HasPrefix(part, "http%3A") || strings.HasPrefix(part, "https%3A") {
+				continue // a cookie that remembers a page
+			}
+			add := func(secret string, isPassword bool) {
+				// As it is, in a URL, as a host name and in some JSON.
+				for _, form := range []string{secret, url.QueryEscape(secret), strings.ToLower(secret), strings.ReplaceAll(secret, "/", `\/`)} {
+					if len(form) >= shortest && form != v && (isPassword || !plainWord.MatchString(form)) && !slices.Contains(out, form) {
+						out = append(out, form)
+					}
 				}
 			}
-			for _, form := range forms {
-				if len(form) >= shortest && form != v && !plainWord.MatchString(form) && !slices.Contains(out, form) {
-					out = append(out, form)
+			add(part, false)
+			if login, err := base64.StdEncoding.DecodeString(part); err == nil {
+				if _, password, ok := strings.Cut(string(login), ":"); ok && strings.HasPrefix(v, "Basic ") {
+					add(string(login), true)
+					add(password, true)
 				}
 			}
 		}
@@ -380,7 +397,7 @@ func (s *ToolSession) Close() {
 	s.agent.scanCtx.Close() // ends what a browser action waits for
 	select {
 	case s.running <- struct{}{}: // kept, so no tool starts from here on
-	case <-time.After(stopGrace / 2):
+	case <-time.After(s.grace / 2):
 		browser.Interrupt(id)
 	}
 	s.agent.Stop()
@@ -410,15 +427,23 @@ func (s *ToolSession) Call(ctx context.Context, name string, args map[string]str
 	if (name == "browser_action" || name == "page_agent") && limit > browserCallLimit {
 		limit = browserCallLimit
 	}
-	callCtx, cancel := context.WithTimeout(s.ctx, limit)
+	waitCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	defer context.AfterFunc(ctx, cancel)()
 
+	const tooLate = "canceled before the tool started"
 	select {
 	case s.running <- struct{}{}:
-	case <-callCtx.Done():
-		return tools.Result{Error: "canceled before the tool started"}
+	case <-waitCtx.Done():
+		return tools.Result{Error: tooLate}
 	}
+	if waitCtx.Err() != nil {
+		<-s.running
+		return tools.Result{Error: tooLate}
+	}
+	// From here on, so that waiting for another tool does not count.
+	callCtx, stop := context.WithTimeout(waitCtx, limit)
+	defer stop()
 	done := make(chan tools.Result, 1)
 	ended := make(chan struct{})
 	go func() {
@@ -440,7 +465,9 @@ func (s *ToolSession) Call(ctx context.Context, name string, args map[string]str
 	case result := <-done:
 		return s.finish(result)
 	case <-callCtx.Done():
-		go s.endBrowserCall(ended)
+		if usesBrowser(name) {
+			go s.endBrowserCall(ended)
+		}
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			return tools.Result{Error: fmt.Sprintf("%s did not finish within %s", name, limit)}
 		}
@@ -452,8 +479,13 @@ func (s *ToolSession) Call(ctx context.Context, name string, args map[string]str
 // nothing else runs meanwhile.
 const browserCallLimit = 3 * time.Minute
 
-// stopGrace is how long a canceled tool may take to end by itself.
-var stopGrace = 10 * time.Second
+// stopGrace is how long a canceled browser action may take to end by itself.
+const stopGrace = 10 * time.Second
+
+// usesBrowser reports whether a tool drives the browser.
+func usesBrowser(tool string) bool {
+	return tool == "browser_action" || tool == "page_agent" || tool == "discover_client_routes"
+}
 
 // endBrowserCall kills the browser when a call that was given up on does not
 // end by itself: a page can keep an action waiting for as long as it was asked
@@ -461,7 +493,7 @@ var stopGrace = 10 * time.Second
 func (s *ToolSession) endBrowserCall(ended <-chan struct{}) {
 	select {
 	case <-ended:
-	case <-time.After(stopGrace):
+	case <-time.After(s.grace):
 		browser.Interrupt(s.agent.scanCtx.ID)
 	}
 }
@@ -674,6 +706,24 @@ func cookiePairs(headers map[string]string) [][2]string {
 	return out
 }
 
+// signInCookies matches the value of each sign-in cookie where http_request
+// and get_cookies show cookies. A site that renews a session gives it a value
+// that is not among the stored secrets.
+func signInCookies(accounts ...map[string]string) *regexp.Regexp {
+	var names []string
+	for _, account := range accounts {
+		for _, c := range cookiePairs(account) {
+			if len(secretParts([]string{c[0] + "=" + c[1]})) > 0 {
+				names = append(names, regexp.QuoteMeta(c[0]))
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return regexp.MustCompile(`(?m)^((?:Set-Cookie:|  ) ?(?:` + strings.Join(names, "|") + `) ?= ?)[^;\s]+`)
+}
+
 // MaxResultBytes caps one result. Assistants put a whole result into their
 // context, and some move a longer one to a file instead.
 const MaxResultBytes = 48000
@@ -682,6 +732,9 @@ const MaxResultBytes = 48000
 // redacted, length capped. hint says how to get at what was left out.
 func (s *ToolSession) Present(text, hint string) string {
 	text = s.agent.redactSecrets(sessionWording.Replace(text))
+	if s.signInCookies != nil {
+		text = s.signInCookies.ReplaceAllString(text, "${1}"+redacted)
+	}
 	return capText(redactCutSecrets(text, s.agent.secretValues), hint)
 }
 
@@ -761,9 +814,9 @@ func (s *ToolSession) describe(policy scanctx.RequestRatePolicy) string {
 	return s.Present(b.String(), "The full list is in the API description the person gave.")
 }
 
-// urlLogin matches the user name and password in a URL, which an API
+// urlLogin matches the login in a URL, which an API
 // description can carry.
-var urlLogin = regexp.MustCompile(`://[^/\s:@]*:[^/\s@]+@`)
+var urlLogin = regexp.MustCompile(`://[^/\s@]+@`)
 
 // otherAPIHosts lists the addresses the API description names that are not
 // targets, or "".

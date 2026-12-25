@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,6 +34,8 @@ type RawRequest struct {
 	// resolution (see tools.GuardDials), so a host the caller checked by
 	// name cannot resolve somewhere else when the request connects.
 	DialGuard tools.DialGuard
+	// Context, when non-nil, ends the request early.
+	Context context.Context
 }
 
 // RawResponse is the structured result of SendRaw.
@@ -81,7 +84,11 @@ func SendRaw(req RawRequest) (*RawResponse, error) {
 		bodyReader = strings.NewReader(req.Body)
 	}
 
-	httpReq, err := http.NewRequest(method, targetURL, bodyReader)
+	ctx := req.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

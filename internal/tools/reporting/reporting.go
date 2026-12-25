@@ -1012,6 +1012,8 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	}
 	if verifierConfirmed {
 		msg += "\n✅ Independently CONFIRMED by the verifier."
+	} else if exploitProven && !verifierRan && !verifierProven {
+		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: your proof shows a concrete exploitation outcome. Do NOT re-report this — it is already saved."
 	} else if exploitProven && !verifierRan {
 		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: a check of the engine recorded concrete proof. Do NOT re-report this — it is already saved."
 	} else if exploitProven {
@@ -1022,7 +1024,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the independent verifier could not re-confirm it within its budget, and your proof does not yet show a concrete exploitation outcome, so the finding is preserved rather than dropped. Do NOT re-report this — it is already saved. If you can strengthen the proof (e.g. an OOB callback hit or extracted data), add it via add_note."
 	}
 	if engineProofOnly && !exploitProven && requiresValidation {
-		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): none of the checks here has proven it at this endpoint. It is saved, so do not report it again as it is. To verify it, run the matching verify_ tool or authz_matrix on that endpoint, then report it once more with the hypothesis_id that check returns."
+		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): none of the checks here has proven it at this endpoint. It is saved, so do not report it again as it is. To verify it, run the matching verify_ tool or authz_matrix on that endpoint, then report it once more with the hypothesis_id that check returns. If you have done that, the result left room for doubt: leave the finding to the person's review."
 	}
 	if originalSeverity != "" {
 		if cvss > 0 {

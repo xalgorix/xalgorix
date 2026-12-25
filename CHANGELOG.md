@@ -19,7 +19,8 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
-- **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores.
+- **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores. Pages can no longer carry data out in the name of a WebRTC server either.
+- **The browser never opens your own Chromium profile.** When its temporary folder belonged to another user, for example after the service had run as root, Chromium quietly used the everyday profile and its logins. Each browser now gets a private folder, which is removed when it closes. Old ones used to pile up in `/tmp/rod` and can be deleted.
 - **Pages can no longer save files.** A page could put a file into the Downloads folder of the user the scanner runs as.
 - **A "wait for navigation" ends when the browser is gone**, instead of waiting out its full time.
 - **Report result wording.** When a finding was already proven by an engine check, the agent was told that the independent verifier could not confirm it, although no verifier had run. It now says that the proof stands.

@@ -40,13 +40,13 @@ func Register(r *tools.Registry) {
 			{Name: "max_bytes", Description: "Max response body bytes to return (default 51200, max 524288). Raise it to read large client-side JS bundles when hunting hidden API endpoints, routes, and secrets on SPAs.", Required: false},
 		},
 		Execute: func(args map[string]string) (tools.Result, error) {
-			return executeWithContext(r.GetScanContextID(), r.RequestGuard(), r.DialGuard(), args)
+			return executeWithContext(r.RequestContext(), r.GetScanContextID(), r.RequestGuard(), r.DialGuard(), args)
 		},
 	})
 }
 
 func execute(args map[string]string) (tools.Result, error) {
-	return executeWithContext("", nil, nil, args)
+	return executeWithContext(context.Background(), "", nil, nil, args)
 }
 
 // ProbeTarget makes a bounded, read-only availability request using the same
@@ -87,7 +87,7 @@ func ProbeTarget(ctx context.Context, contextID, targetURL string, dialGuard too
 // executeWithContext runs one http_request call. guard, when non-nil, is
 // applied to every redirect hop before it is followed; dialGuard, when
 // non-nil, to every direct connection (see tools.GuardDials).
-func executeWithContext(contextID string, guard tools.RequestGuard, dialGuard tools.DialGuard, args map[string]string) (tools.Result, error) {
+func executeWithContext(ctx context.Context, contextID string, guard tools.RequestGuard, dialGuard tools.DialGuard, args map[string]string) (tools.Result, error) {
 	targetURL := strings.TrimSpace(args["url"])
 	if targetURL == "" {
 		return tools.Result{}, fmt.Errorf("url is required")
@@ -135,7 +135,7 @@ func executeWithContext(contextID string, guard tools.RequestGuard, dialGuard to
 		parsedURL.Scheme = "https"
 	}
 
-	req, err := http.NewRequest(method, parsedURL.String(), bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, parsedURL.String(), bodyReader)
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("failed to create request: %w", err)
 	}

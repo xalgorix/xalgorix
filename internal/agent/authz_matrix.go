@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -315,8 +316,8 @@ const sessionAuthzDescription = "Tests access control: sends ONE request as the 
 
 // sessionAccessVerdict judges a match more strictly for a ToolSession, where
 // this evidence alone makes a reported finding verified: "broken access
-// control" stands only for an identical answer that a signed-out visitor does
-// not get.
+// control" stands only for an identical answer that a signed-out visitor was
+// seen not to get.
 func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r authzResult, all []authzResult) (string, bool) {
 	if baseline == nil || baseline.StatusCode < 200 || baseline.StatusCode >= 300 {
 		return verdict, true
@@ -324,11 +325,24 @@ func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r au
 	if r.identity.role == "anonymous" {
 		return "SAME answer without signing in: either this is public, or its sign-in check is missing. Decide which before reporting", true
 	}
+	refused := false
 	for _, other := range all {
-		if other.identity.role == "anonymous" && other.resp != nil &&
-			other.resp.StatusCode >= 200 && other.resp.StatusCode < 300 && bodiesEquivalent(other.resp.Body, r.resp.Body) {
-			return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", false
+		if other.identity.role != "anonymous" || other.resp == nil {
+			continue
 		}
+		switch status := other.resp.StatusCode; {
+		case status >= 200 && status < 300:
+			if bodiesEquivalent(other.resp.Body, r.resp.Body) {
+				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", false
+			}
+			refused = true
+		case status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
+		case status >= 300 && status < 500:
+			refused = true
+		}
+	}
+	if !refused {
+		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", true
 	}
 	if !bytes.Equal(bytes.TrimSpace(baseline.Body), bytes.TrimSpace(r.resp.Body)) {
 		return "an answer of almost the same size, but not identical. Read both with http_request (account=first, account=second) before reporting", true

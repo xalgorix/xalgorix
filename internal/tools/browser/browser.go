@@ -73,6 +73,7 @@ type browserStore struct {
 	mu              sync.Mutex
 	browser         *rod.Browser
 	browserLauncher *launcher.Launcher
+	profileGone     <-chan struct{} // closed once the browser's profile folder is removed
 	requiredProxy   bool
 	// dialGuard is the scan's local-network guard (see bindGuards). When
 	// set, the browser is launched behind egress, which applies it to every
@@ -622,8 +623,23 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 	}()
 
+	// Chromium opens this user's everyday profile, with its logins, when it
+	// cannot write to the folder it is given. The launcher's own choice lies
+	// below a fixed folder that may belong to another user, so make one here.
+	profile, err := os.MkdirTemp("", profilePrefix)
+	if err != nil {
+		return fmt.Errorf("browser profile folder: %w", err)
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			_ = os.RemoveAll(profile)
+		}
+	}()
+
 	// 4. Configure launcher
 	ln := launcher.New().
+		UserDataDir(profile).
 		Bin(path).
 		Headless(true).
 		Set("no-sandbox").
@@ -709,6 +725,10 @@ func ensureBrowser(ctxID, proxy string) error {
 		// Chromium only knows this name; it ignores the older
 		// force-webrtc-ip-handling-policy without a warning.
 		ln = ln.Set("webrtc-ip-handling-policy", "disable_non_proxied_udp")
+		// The proxy looks up the names pages use. Anything the browser would
+		// look up itself, such as a WebRTC server, could carry page data out
+		// in the name.
+		ln = ln.Set("host-resolver-rules", "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
 	}
 
 	// Acquire a Tool_Lease before the first browser context for this scan.
@@ -739,6 +759,16 @@ func ensureBrowser(ctxID, proxy string) error {
 	if err != nil {
 		return fmt.Errorf("launch browser: %w", err)
 	}
+	launched = true
+	profileGone := make(chan struct{})
+	go func() {
+		defer close(profileGone)
+		ln.Cleanup() // waits for the browser to exit, however it ends
+		// Its last child processes may still be writing.
+		for i := 0; i < 20 && os.RemoveAll(profile) != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
 	if controlGuard != nil {
 		// Before any page loads: refuse page traffic to the DevTools port.
 		if err := controlGuard.refuseDevTools(u); err != nil {
@@ -803,6 +833,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	s.transport = transport
 	s.browser = br
 	s.browserLauncher = ln
+	s.profileGone = profileGone
 	s.requiredProxy = requiredProxy
 	s.egress = egress
 	s.controlGuard = controlGuard
@@ -825,6 +856,9 @@ func ensureBrowser(ctxID, proxy string) error {
 	log.Printf("[browser] Standalone browser launched (extension=%v, lease_acquired=%v, egress_guard=%v)", extDir != "", leaseAcquired, egress != nil)
 	return nil
 }
+
+// profilePrefix starts the name of each browser's temporary profile folder.
+const profilePrefix = "xalgorix-browser-"
 
 func browserWaitContext(ctxID string) context.Context {
 	if sc := scanctx.Get(ctxID); sc != nil && sc.Ctx != nil {
@@ -2052,6 +2086,13 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 		s.browserLauncher.Kill()
 	}
 	s.browserLauncher = nil
+	if s.profileGone != nil {
+		select { // the process may end right after this
+		case <-s.profileGone:
+		case <-time.After(3 * time.Second):
+		}
+		s.profileGone = nil
+	}
 	s.requiredProxy = false
 	// The browser is gone: retire its extension channel and its copy of the
 	// extension.
