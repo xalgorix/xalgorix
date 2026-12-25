@@ -5,9 +5,10 @@ package terminal
 // Scan process isolation.
 //
 // Every terminal_execute and python_action command of a scan runs inside a PID
-// namespace that belongs to that scan, with its own /proc. Inside it, ps, top,
-// pgrep, kill, pkill and killall see and reach only the scan's processes:
-// never the host's services, the engine, or another scan. Without it, a command
+// namespace that belongs to that scan, with its own /proc and its own copy of
+// the resolver files (scanPrivateEtcFiles). Inside it, ps, top, pgrep, kill,
+// pkill and killall see and reach only the scan's processes: never the host's
+// services, the engine, or another scan. Without it, a command
 // run as root can list and SIGKILL every process on the machine. A model that
 // mistakes the host's processes for its own leftovers ("ps aux | ... | xargs
 // kill -9") then takes down whatever else runs there.
@@ -70,10 +71,52 @@ func scanNamespaceInitScript(netIsolate bool) string {
 	}
 	return `mount --make-rslave / || exit 96
 mount -t proc -o nosuid,nodev,noexec proc /proc || exit 97
-` + loUp + `trap '' HUP INT QUIT TERM PIPE USR1 USR2 ALRM
+` + scanNamespacePrivateEtcScript() + loUp + `trap '' HUP INT QUIT TERM PIPE USR1 USR2 ALRM
 echo ready
 exec >/dev/null 2>&1
 while read -r _; do :; done
+`
+}
+
+// scanPrivateEtcFiles are the resolver files each scan namespace gets its own
+// copy of. A model often pins a virtual host by appending to /etc/hosts. In
+// the host's copy that pin would apply to every scan on the machine and to the
+// engine itself, including the egress proxy that resolves the scans' requests:
+// one scan could send another scan's traffic, credentials included, to an
+// address of its choosing, and a stale pin would outlive the scan that wrote
+// it. Inside the namespace the copy is bind-mounted over the original. It
+// starts with the host's content and keeps the scan's own edits (>>, >, tee)
+// for the rest of the scan. An edit that replaces a regular file instead of
+// writing to it (sed -i, a rename over it) fails with "Device or resource
+// busy", as it does in a container, whose /etc/hosts is a bind mount too.
+//
+// This guards against a confused command, not a hostile one, and has gaps:
+//   - When the file is a symlink (resolv.conf often is), the copy is mounted on
+//     the symlink's target. Appends stay private, but a rename over the
+//     symlink itself (sed -i) still replaces the host's /etc entry.
+//   - When the host replaces the file during a scan (a DHCP client, a resolver
+//     daemon, an admin's sed -i), the kernel detaches the copy in every
+//     namespace, and the scan sees the host's file again.
+//   - A root command can unmount the copy, as it can the private /proc.
+var scanPrivateEtcFiles = []string{"/etc/hosts", "/etc/resolv.conf"}
+
+// scanNamespacePrivateEtcScript gives the namespace its copies of
+// scanPrivateEtcFiles. The temporary file is removed as soon as it is mounted,
+// which leaves the copy reachable only through the mount. Best-effort: when a
+// copy cannot be made the file stays shared, as it was before, rather than
+// failing the scan. Nothing here may print or read stdin: the engine reads
+// PID 1's first line as the ready signal and keeps PID 1 alive through its
+// stdin, so the whole loop is redirected, including errors bash itself
+// reports when a redirection fails.
+func scanNamespacePrivateEtcScript() string {
+	return `{
+for f in ` + strings.Join(scanPrivateEtcFiles, " ") + `; do
+	[ -f "$f" ] || continue
+	t=$(mktemp /tmp/.xalgorix-scan-etc.XXXXXX) || continue
+	cat "$f" >"$t" && chmod 644 "$t" && mount --bind "$t" "$f"
+	rm -f "$t"
+done
+} </dev/null >/dev/null 2>&1
 `
 }
 
