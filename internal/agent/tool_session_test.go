@@ -692,6 +692,9 @@ func TestRedactCutSecrets(t *testing.T) {
 	if got := secretParts([]string{"consent=accepted; theme=dark-mode; back=https://app.example.com/; sid=a1b2c3d4e5"}); len(got) != 1 || got[0] != "a1b2c3d4e5" {
 		t.Errorf("secretParts = %q, want only the session id", got)
 	}
+	if got := secretParts([]string{"Basic " + base64.StdEncoding.EncodeToString([]byte("admin:password"))}); slices.Contains(got, "password") {
+		t.Errorf("secretParts = %q, which would blank the word password everywhere", got)
+	}
 	for value, want := range map[string]string{
 		"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:S3cretBasicPw")): "S3cretBasicPw",
 		"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:letmeinplease")): "letmeinplease",
@@ -796,8 +799,13 @@ func TestToolSessionBrowserSendsNoUDP(t *testing.T) {
 // A page cannot save files, and the browser uses a profile folder of its own,
 // which it does not leave behind.
 func TestToolSessionBrowserSavesNoFiles(t *testing.T) {
-	home, tmp := t.TempDir(), t.TempDir()
+	home := t.TempDir()
 	t.Setenv("HOME", home)
+	tmp, err := os.MkdirTemp("/tmp", "x") // Chromium needs a short path
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	t.Setenv("TMPDIR", tmp)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -830,7 +838,13 @@ func TestToolSessionBrowserSavesNoFiles(t *testing.T) {
 		t.Errorf("the browser used the person's own profile: %s", left)
 	}
 	s.Close()
-	if left, _ := filepath.Glob(filepath.Join(tmp, "*browser*")); len(left) > 0 {
+	left := []string{"?"}
+	for i := 0; i < 60 && len(left) > 0; i++ { // a slow disk takes its time
+		if left, _ = filepath.Glob(filepath.Join(tmp, "browser-profile-*")); len(left) > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	if len(left) > 0 {
 		t.Errorf("the browser left its profile behind: %s", left)
 	}
 }

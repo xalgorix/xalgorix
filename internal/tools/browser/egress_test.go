@@ -113,6 +113,9 @@ fetch(%[4]q).then(r => r.text()).then(t => { document.title = t; }).catch(() => 
 	run(map[string]string{"command": "launch", "url": public.URL + "/redirect"})
 	if s := getBrowserStoreByID(ctxID); s.egress == nil {
 		t.Fatal("browser launched for a guarded registry without the egress guard")
+	} else if !s.browserLauncher.Has("host-resolver-rules") {
+		// A page cannot tell the difference, so check the switch itself.
+		t.Error("the browser may look names up itself, past the egress guard")
 	}
 	for _, path := range []string{"/redirect", "/redirect-localhost"} {
 		run(map[string]string{"command": "goto", "url": public.URL + path})

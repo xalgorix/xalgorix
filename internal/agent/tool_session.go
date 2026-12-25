@@ -276,6 +276,9 @@ func newHostScope(guard scopeguard.Config, rawTargets, rawPages []string) (*host
 // cookie. Redacting it would blank an ordinary word in every result.
 var plainWord = regexp.MustCompile(`^[A-Za-z]?[a-z_-]{0,18}$`)
 
+// commonPassword holds passwords that are ordinary words on a web page.
+var commonPassword = map[string]bool{"password": true, "username": true, "security": true, "administrator": true}
+
 // secretParts returns the parts of stored header values that can turn up on
 // their own in a response: the token of "Bearer <token>", the password of a
 // "Basic" login and the value of each cookie.
@@ -302,7 +305,9 @@ func secretParts(values []string) []string {
 			if login, err := base64.StdEncoding.DecodeString(part); err == nil {
 				if _, password, ok := strings.Cut(string(login), ":"); ok && strings.HasPrefix(v, "Basic ") {
 					add(string(login), true)
-					add(password, true)
+					// A test login may use an ordinary word, which would then
+					// be missing from every result.
+					add(password, !commonPassword[strings.ToLower(password)])
 				}
 			}
 		}

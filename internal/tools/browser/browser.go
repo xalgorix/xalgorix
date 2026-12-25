@@ -858,7 +858,7 @@ func ensureBrowser(ctxID, proxy string) error {
 }
 
 // profilePrefix starts the name of each browser's temporary profile folder.
-const profilePrefix = "xalgorix-browser-"
+const profilePrefix = "browser-profile-"
 
 func browserWaitContext(ctxID string) context.Context {
 	if sc := scanctx.Get(ctxID); sc != nil && sc.Ctx != nil {
@@ -2082,17 +2082,17 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 	s.page = nil
 	s.pages = make(map[string]*rod.Page)
 	s.currentTab = ""
-	if !closed && s.browserLauncher != nil {
-		s.browserLauncher.Kill()
+	if s.browserLauncher != nil {
+		// Asked to close, Chromium first writes its profile, which can take
+		// long on a slow disk. Nothing in there is needed again.
+		if !closed || !doneWithin(s.profileGone, time.Second) {
+			s.browserLauncher.Kill()
+		}
+		// This process may end right after, and then nothing would remove it.
+		doneWithin(s.profileGone, 5*time.Second)
 	}
 	s.browserLauncher = nil
-	if s.profileGone != nil {
-		select { // the process may end right after this
-		case <-s.profileGone:
-		case <-time.After(3 * time.Second):
-		}
-		s.profileGone = nil
-	}
+	s.profileGone = nil
 	s.requiredProxy = false
 	// The browser is gone: retire its extension channel and its copy of the
 	// extension.
@@ -2121,6 +2121,15 @@ func resetBrowserConnectionLocked(ctxID string, s *browserStore) {
 	// semaphore.
 	if sc := scanctx.Get(ctxID); sc != nil && sc.Browser != nil {
 		sc.Browser.DropLease()
+	}
+}
+
+func doneWithin(done <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 
