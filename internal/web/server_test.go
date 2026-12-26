@@ -89,6 +89,22 @@ func bestEffortDataDir(t *testing.T, s *Server) {
 	s.dataDir = dir
 }
 
+// waitForRunExit waits until the scan run that holds instanceID's queue lock
+// has returned. A run marks itself finished before it writes its terminal
+// snapshot, clears its queue state and pauses, and releases the lock last, so
+// a finished status alone does not mean it has stopped writing under
+// s.dataDir. Call it only once the run holds the lock: handleScan takes it
+// before it acks, and registerMultiScan before it installs the instance.
+func waitForRunExit(t *testing.T, s *Server, instanceID string) {
+	t.Helper()
+	const limit = 30 * time.Second
+	ownership, owned, err := s.acquireQueueOwnershipWithin(context.Background(), instanceID, limit)
+	if err != nil || !owned {
+		t.Fatalf("scan run %s still running after %v (owned=%v, err=%v)", instanceID, limit, owned, err)
+	}
+	ownership.release()
+}
+
 func resetAuthSessionsForTest() {
 	authSessionsMu.Lock()
 	defer authSessionsMu.Unlock()
