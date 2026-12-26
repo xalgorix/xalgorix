@@ -401,6 +401,46 @@ func TestToolSessionCancelFreesAStuckBrowser(t *testing.T) {
 	}
 }
 
+// A call given up on is interrupted after the grace period unless it ended.
+// It releases the session's slot only after it is marked over, which waits
+// for an interrupt in progress, so the interrupt never reaches the next call.
+func TestSessionCallInterruptStaysWithItsCall(t *testing.T) {
+	t.Parallel()
+	over := newSessionCall()
+	over.end()
+	over.interrupt(func() { t.Error("a call that was over was interrupted") })
+
+	running := newSessionCall()
+	stopped := false
+	running.interrupt(func() { stopped = true })
+	if !stopped {
+		t.Error("a running call was not interrupted")
+	}
+
+	busy := newSessionCall()
+	inStop, release := make(chan struct{}), make(chan struct{})
+	go busy.interrupt(func() { close(inStop); <-release })
+	<-inStop
+	ended := make(chan struct{})
+	go func() { busy.end(); close(ended) }()
+	select {
+	case <-ended:
+		t.Error("the call was marked over while its interrupt was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call was not marked over after its interrupt")
+	}
+	select {
+	case <-busy.ended:
+	default:
+		t.Error("ended is still open after end")
+	}
+}
+
 func TestToolSessionCloseEndsAStuckBrowser(t *testing.T) {
 	target := hangingPage(t)
 	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{target}})

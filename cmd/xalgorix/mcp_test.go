@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -96,6 +98,56 @@ func TestMCPKeepsStdoutForTheProtocol(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "login.example.net") {
 		t.Error("scan_info does not show the --allow-host value")
+	}
+}
+
+// A client that goes away closes the pipes the server writes to. The next
+// write must fail rather than kill the server, which still has a browser
+// and a session folder to clean up.
+func TestMCPSurvivesItsClientLeaving(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGPIPE on Windows")
+	}
+	cmd := mcpCommand(t, "--target", "https://app.example.com")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errOut, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(stdin, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatalf("no reply to initialize: %v", err)
+	}
+	// The client leaves: its ends of stdout and stderr close, then its last
+	// request still arrives, so the server has a reply to write.
+	_ = out.Close()
+	_ = errOut.Close()
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	time.Sleep(time.Second)
+	_ = stdin.Close()
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			t.Fatalf("the server was killed by %v when its client left", status.Signal())
+		}
 	}
 }
 
