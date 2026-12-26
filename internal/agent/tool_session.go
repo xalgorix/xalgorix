@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -715,37 +716,69 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 // post anywhere.
 type callbackSend struct{ token, path string }
 
+// sendUnconfirmed lists tools that report a failed request in their output
+// rather than as an error, so a call that ran does not show that an address
+// reached the target.
+var sendUnconfirmed = map[string]bool{"authz_matrix": true}
+
 // callbackSends returns the callback addresses a call carries to a target.
 // The browser may also be on an allowed page host, which is not one. A call
 // that names no URL, such as a batch_probe list or a hypothesis_id, does not
 // say which endpoint received the address, so it is left out: recording it
 // with an empty path would let verify_oob accept any endpoint.
 func (s *ToolSession) callbackSends(name string, args map[string]string) []callbackSend {
-	if !sessionTools[name] {
+	if !sessionTools[name] || sendUnconfirmed[name] {
 		return nil
 	}
-	var sends []callbackSend
-	for _, token := range s.agent.oobSends.carriedBy(args) {
-		address := strings.TrimSpace(args["url"])
-		switch {
-		case address != "":
-			if !strings.HasPrefix(address, "/") && s.scope.checkRequest(address) != nil {
-				continue
-			}
-			sends = append(sends, callbackSend{token, endpointPath(address)})
-		case name == "browser_action" || name == "page_agent":
-			page := browser.GetCurrentPageForCtx(s.agent.scanCtx.ID)
-			if page == nil {
-				continue
-			}
-			info, err := page.Timeout(5 * time.Second).Info()
-			if err != nil || s.scope.checkRequest(info.URL) != nil {
-				continue
-			}
-			sends = append(sends, callbackSend{token, ""})
+	address := strings.TrimSpace(args["url"])
+	if name == "browser_action" && !browserLoadsURL(args) {
+		// This command does not go to url, so an address there is not sent.
+		args = maps.Clone(args)
+		delete(args, "url")
+		address = ""
+	}
+	tokens := s.agent.oobSends.carriedBy(args)
+	if len(tokens) == 0 {
+		return nil
+	}
+	var path string
+	switch {
+	case address != "":
+		if !strings.HasPrefix(address, "/") && s.scope.checkRequest(address) != nil {
+			return nil
 		}
+		path = endpointPath(address)
+	case name == "browser_action" || name == "page_agent":
+		page := browser.GetCurrentPageForCtx(s.agent.scanCtx.ID)
+		if page == nil {
+			return nil
+		}
+		info, err := page.Timeout(5 * time.Second).Info()
+		if err != nil || s.scope.checkRequest(info.URL) != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	sends := make([]callbackSend, 0, len(tokens))
+	for _, token := range tokens {
+		sends = append(sends, callbackSend{token, path})
 	}
 	return sends
+}
+
+// browserLoadsURL reports whether a browser_action call goes to its url, as
+// dispatchBrowserAction runs it. With no command, a url means verify_xss,
+// launch or goto, unless code or fields name another action first.
+func browserLoadsURL(args map[string]string) bool {
+	switch strings.TrimSpace(args["command"]) {
+	case "launch", "goto", "new_tab", "verify_xss", "verify_path_template_xss":
+		return true
+	case "":
+		return strings.TrimSpace(args["nonce"]) != "" ||
+			(strings.TrimSpace(args["code"]) == "" && strings.TrimSpace(args["fields"]) == "")
+	}
+	return false
 }
 
 // signInBrowser gives the browser the first account's cookies, so its pages

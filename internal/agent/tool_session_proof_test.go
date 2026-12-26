@@ -14,6 +14,7 @@ import (
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	oobsrv "github.com/xalgord/xalgorix/v4/internal/oob"
+	"github.com/xalgord/xalgorix/v4/internal/tools"
 )
 
 // xssPages serves pages that repeat q without running it, and pages that do
@@ -179,10 +180,11 @@ func TestToolSessionBlindProofNeedsBothEnds(t *testing.T) {
 	}
 }
 
-// A callback counts as sent only by a call that reached the target at an
-// endpoint it names. A call that names no URL, such as a batch_probe list,
-// does not say which endpoint received it, and a request that failed reached
-// nothing. Neither may let verify_oob accept the endpoint it is given.
+// A callback counts as sent only by a call that names the endpoint and
+// completed. A call that names no URL, such as a batch_probe list, does not
+// say which endpoint received it. A failed request may not have reached the
+// target, and authz_matrix reports failed requests only in its output. None
+// of them may let verify_oob accept the endpoint it is given.
 func TestToolSessionCallbackSendNeedsItsEndpoint(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,20 +206,60 @@ func TestToolSessionCallbackSendNeedsItsEndpoint(t *testing.T) {
 	for _, c := range []struct {
 		name, tool, endpoint string
 		args                 map[string]string
+		ran                  bool // the call itself returns no error
 	}{
-		{"call names no URL", "batch_probe", "/import", map[string]string{"class": "sqli", "targets": string(targets)}},
-		{"request failed", "http_request", "/drop", map[string]string{"url": srv.URL + "/drop?u=http://" + token + ".oast.test/"}},
+		{"call names no URL", "batch_probe", "/import", map[string]string{"class": "sqli", "targets": string(targets)}, true},
+		{"request failed", "http_request", "/drop", map[string]string{"url": srv.URL + "/drop?u=http://" + token + ".oast.test/"}, false},
+		{"failure only in the output", "authz_matrix", "/drop", map[string]string{"url": srv.URL + "/drop?u=http://" + token + ".oast.test/"}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := newTestSession(t, &config.Config{BatchProbe: true}, ToolSessionOptions{Targets: []string{srv.URL}})
+			cfg := &config.Config{BatchProbe: true, TargetAuth: "Cookie: sid=" + sessionTokenA}
+			s := newTestSession(t, cfg, ToolSessionOptions{Targets: []string{srv.URL}})
 			s.agent.oobSends.created(token)
 			s.agent.oobPollFn = func(string) []oobsrv.Interaction { return []oobsrv.Interaction{other} }
 			sent := call(t, s, c.tool, c.args)
+			if (sent.Error == "") != c.ran {
+				t.Fatalf("%s: error %q, want an error: %v", c.tool, sent.Error, !c.ran)
+			}
 			res := call(t, s, "verify_oob", map[string]string{"token": token, "vuln_class": "blind-ssrf", "endpoint": c.endpoint})
 			if got, _ := res.Metadata["oob_confirmed"].(bool); got || !strings.Contains(res.Output, "None of this session's tools") {
 				t.Errorf("%s (%s%s) then verify_oob at %s: confirmed=%v: %s%s", c.tool, sent.Output, sent.Error, c.endpoint, got, res.Output, res.Error)
 			}
 		})
+	}
+}
+
+// browser_action goes to its url only for some commands. An address in the
+// url of any other command, such as get_url, was not sent anywhere.
+func TestToolSessionBrowserCallbackNeedsANavigation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "<html><body>ok</body></html>")
+	}))
+	defer srv.Close()
+	const token = "c9tokenq5"
+	s := newTestSession(t, &config.Config{}, ToolSessionOptions{Targets: []string{srv.URL}})
+	s.agent.oobSends.created(token)
+	s.agent.oobPollFn = func(string) []oobsrv.Interaction {
+		return []oobsrv.Interaction{{Protocol: "http", Method: "GET", OriginAssessed: true, Time: time.Now()}}
+	}
+	verify := func() tools.Result {
+		return call(t, s, "verify_oob", map[string]string{"token": token, "vuln_class": "blind-ssrf", "endpoint": "/import"})
+	}
+	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": srv.URL + "/"}); res.Error != "" {
+		t.Fatalf("launch: %s", res.Error)
+	}
+	payload := srv.URL + "/import?u=http://" + token + ".oast.test/"
+	if res := call(t, s, "browser_action", map[string]string{"command": "get_url", "url": payload}); res.Error != "" {
+		t.Fatalf("get_url: %s", res.Error)
+	}
+	if res := verify(); res.Metadata["oob_confirmed"] == true {
+		t.Errorf("an address in get_url's ignored url counted as sent: %s", res.Output)
+	}
+	if res := call(t, s, "browser_action", map[string]string{"command": "goto", "url": payload}); res.Error != "" {
+		t.Fatalf("goto: %s", res.Error)
+	}
+	if res := verify(); res.Metadata["oob_confirmed"] != true {
+		t.Errorf("an address the browser went to did not count: %s%s", res.Output, res.Error)
 	}
 }
 

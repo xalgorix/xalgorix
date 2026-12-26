@@ -425,7 +425,7 @@ func TestSessionCallInterruptStaysWithItsCall(t *testing.T) {
 	go func() { busy.end(); close(ended) }()
 	select {
 	case <-ended:
-		t.Fatal("the call was marked over while its interrupt was still running")
+		t.Error("the call was marked over while its interrupt was still running")
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
