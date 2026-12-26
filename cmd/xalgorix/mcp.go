@@ -21,6 +21,11 @@ func runMCP(args cliArgs) error {
 	// there to stderr, which clients keep as the server's log.
 	out := os.Stdout
 	os.Stdout = os.Stderr
+	// When the client goes away, a write to its stdout or stderr pipe would
+	// end the process at once, before the browser and the session folder are
+	// cleaned up. With SIGPIPE caught, such writes fail instead. Caught
+	// rather than ignored, so the processes this one starts keep the default.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	cfg := config.Get()
 	resources.ProtectCurrentProcess()

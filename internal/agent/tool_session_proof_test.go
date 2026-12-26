@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -173,6 +174,48 @@ func TestToolSessionBlindProofNeedsBothEnds(t *testing.T) {
 			}
 			if f := s.Findings(); len(f) != 1 || f[0].Verified != c.want {
 				t.Errorf("want one finding with verified=%v, got %+v", c.want, f)
+			}
+		})
+	}
+}
+
+// A callback counts as sent only by a call that reached the target at an
+// endpoint it names. A call that names no URL, such as a batch_probe list,
+// does not say which endpoint received it, and a request that failed reached
+// nothing. Neither may let verify_oob accept the endpoint it is given.
+func TestToolSessionCallbackSendNeedsItsEndpoint(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/drop" {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	const token = "c9tokenq3"
+	other := oobsrv.Interaction{Protocol: "http", Method: "GET", OriginAssessed: true, Time: time.Now()}
+	targets, err := json.Marshal([]map[string]string{{"url": srv.URL + "/search?u=http://" + token + ".oast.test/", "parameter": "u"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, tool, endpoint string
+		args                 map[string]string
+	}{
+		{"call names no URL", "batch_probe", "/import", map[string]string{"class": "sqli", "targets": string(targets)}},
+		{"request failed", "http_request", "/drop", map[string]string{"url": srv.URL + "/drop?u=http://" + token + ".oast.test/"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newTestSession(t, &config.Config{BatchProbe: true}, ToolSessionOptions{Targets: []string{srv.URL}})
+			s.agent.oobSends.created(token)
+			s.agent.oobPollFn = func(string) []oobsrv.Interaction { return []oobsrv.Interaction{other} }
+			sent := call(t, s, c.tool, c.args)
+			res := call(t, s, "verify_oob", map[string]string{"token": token, "vuln_class": "blind-ssrf", "endpoint": c.endpoint})
+			if got, _ := res.Metadata["oob_confirmed"].(bool); got || !strings.Contains(res.Output, "None of this session's tools") {
+				t.Errorf("%s (%s%s) then verify_oob at %s: confirmed=%v: %s%s", c.tool, sent.Output, sent.Error, c.endpoint, got, res.Output, res.Error)
 			}
 		})
 	}

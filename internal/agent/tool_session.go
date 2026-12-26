@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
@@ -473,11 +474,13 @@ func (s *ToolSession) Call(ctx context.Context, name string, args map[string]str
 	callCtx, stop := context.WithTimeout(waitCtx, limit)
 	defer stop()
 	done := make(chan tools.Result, 1)
-	ended := make(chan struct{})
+	call := newSessionCall()
 	go func() {
 		// Held until the tool really ends, so a canceled or timed-out call
-		// never overlaps the next one.
-		defer func() { <-s.running; close(ended) }()
+		// never overlaps the next one. The call is marked over first, so
+		// once the next call holds the slot, a late endBrowserCall cannot
+		// interrupt that call's browser.
+		defer func() { call.end(); <-s.running }()
 		s.agent.ctx = callCtx // the tools stop sending when it ends
 		if s.rate > 0 && sessionTools[name] {
 			select {
@@ -494,7 +497,7 @@ func (s *ToolSession) Call(ctx context.Context, name string, args map[string]str
 		return s.finish(result)
 	case <-callCtx.Done():
 		if usesBrowser(name) {
-			go s.endBrowserCall(ended)
+			go s.endBrowserCall(call)
 		}
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			return tools.Result{Error: fmt.Sprintf("%s did not finish within %s", name, limit)}
@@ -518,11 +521,42 @@ func usesBrowser(tool string) bool {
 // endBrowserCall kills the browser when a call that was given up on does not
 // end by itself: a page can keep an action waiting for as long as it was asked
 // to, and until then no other tool could run.
-func (s *ToolSession) endBrowserCall(ended <-chan struct{}) {
+func (s *ToolSession) endBrowserCall(call *sessionCall) {
 	select {
-	case <-ended:
+	case <-call.ended:
 	case <-time.After(s.grace):
-		browser.Interrupt(s.agent.scanCtx.ID)
+		call.interrupt(func() { browser.Interrupt(s.agent.scanCtx.ID) })
+	}
+}
+
+// sessionCall is one tool call that holds the session's slot.
+type sessionCall struct {
+	mu    sync.Mutex
+	over  bool
+	ended chan struct{}
+}
+
+func newSessionCall() *sessionCall {
+	return &sessionCall{ended: make(chan struct{})}
+}
+
+// end marks the call over. The call releases the slot only after this, and
+// this waits for an interrupt in progress, so an interrupt never reaches
+// the call that runs next.
+func (c *sessionCall) end() {
+	c.mu.Lock()
+	c.over = true
+	c.mu.Unlock()
+	close(c.ended)
+}
+
+// interrupt runs stop unless the call is already over. A timer and the end
+// of the call can be ready at the same moment, and select picks either.
+func (c *sessionCall) interrupt(stop func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.over {
+		stop()
 	}
 }
 
@@ -650,8 +684,14 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 		}
 		delete(copied, "account")
 	}
-	s.noteCallbacks(name, copied)
+	sends := s.callbackSends(name, copied)
 	result, err := s.agent.registry.Execute(name, copied)
+	if err == nil && result.Error == "" {
+		// A refused or failed request never reached the target.
+		for _, c := range sends {
+			s.agent.oobSends.sent(c.token, c.path)
+		}
+	}
 	if name == "oob_callback" {
 		token, _ := result.Metadata["oob_token"].(string)
 		s.agent.oobSends.created(token)
@@ -670,20 +710,29 @@ func (s *ToolSession) execute(name string, args map[string]string) (result tools
 	return result
 }
 
-// noteCallbacks remembers that a call carries callback addresses to a target.
-// The browser may also be on an allowed page host, which is not one.
-func (s *ToolSession) noteCallbacks(name string, args map[string]string) {
+// callbackSend is a callback address that a call carries to a target, and the
+// path it goes to: "" when it is typed into the open page, whose forms may
+// post anywhere.
+type callbackSend struct{ token, path string }
+
+// callbackSends returns the callback addresses a call carries to a target.
+// The browser may also be on an allowed page host, which is not one. A call
+// that names no URL, such as a batch_probe list or a hypothesis_id, does not
+// say which endpoint received the address, so it is left out: recording it
+// with an empty path would let verify_oob accept any endpoint.
+func (s *ToolSession) callbackSends(name string, args map[string]string) []callbackSend {
 	if !sessionTools[name] {
-		return
+		return nil
 	}
+	var sends []callbackSend
 	for _, token := range s.agent.oobSends.carriedBy(args) {
-		address, path := strings.TrimSpace(args["url"]), ""
+		address := strings.TrimSpace(args["url"])
 		switch {
 		case address != "":
-			path = endpointPath(address)
 			if !strings.HasPrefix(address, "/") && s.scope.checkRequest(address) != nil {
 				continue
 			}
+			sends = append(sends, callbackSend{token, endpointPath(address)})
 		case name == "browser_action" || name == "page_agent":
 			page := browser.GetCurrentPageForCtx(s.agent.scanCtx.ID)
 			if page == nil {
@@ -693,9 +742,10 @@ func (s *ToolSession) noteCallbacks(name string, args map[string]string) {
 			if err != nil || s.scope.checkRequest(info.URL) != nil {
 				continue
 			}
+			sends = append(sends, callbackSend{token, ""})
 		}
-		s.agent.oobSends.sent(token, path)
 	}
+	return sends
 }
 
 // signInBrowser gives the browser the first account's cookies, so its pages
