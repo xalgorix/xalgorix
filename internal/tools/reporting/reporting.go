@@ -702,7 +702,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	// authoritative base score and severity directly from a valid CVSS v3 vector.
 	// The original severity is retained for the audit/output trail below.
 	claimSeverity := severity
-	cvssFix := reconcileCVSS(args["cvss_vector"], args["cvss"], severity, proof)
+	cvssFix := reconcileCVSS(args["cvss_vector"], args["cvss"], severity, title, proof)
 	cvssOriginalSeverity := ""
 	if cvssFix.Valid {
 		args["cvss_vector"] = cvssFix.Vector
@@ -1605,54 +1605,6 @@ func anyContains(s string, subs ...string) bool {
 	return false
 }
 
-var integrityProofMarkers = []string{
-	"deleted", "modified", "created", "updated", "overwrote", "overwritten",
-	"changed", "wrote", "inserted", "tampered", "state change", "reset", "added",
-	"removed", "poisoned",
-}
-
-var highIntegrityProofMarkers = []string{
-	"rce", "remote code execution", "command execution", "root shell", "uid=",
-	"arbitrary file write", "privilege escalation", "administrator takeover",
-	"admin takeover", "full database write", "mass modification", "system configuration changed",
-}
-
-var availabilityProofMarkers = []string{
-	"service degraded", "performance degraded", "resource exhaustion", "memory exhaustion",
-	"cpu exhaustion", "redos", "timed out for", "stopped responding",
-}
-
-var highAvailabilityProofMarkers = []string{
-	"rce", "command execution", "remote code execution", "shell", "uid=", "whoami",
-	"denial of service", "service unavailable", "service outage", "server crashed",
-	"process crashed", "became unavailable",
-}
-
-// Remove explicitly negated impact statements before looking for evidence.
-// Without this, phrases such as "no actual state change" accidentally match
-// the positive marker "state change" and preserve an inflated I:H vector.
-var negatedImpactEvidenceRe = regexp.MustCompile(`(?i)\b(?:no|not|never|without|did\s+not|does\s+not|was\s+not|were\s+not|failed\s+to|unable\s+to|could\s+not)\b[^.;\n]{0,64}\b(?:deleted?|modified?|created?|updated?|overwrit(?:e|ten)|changed?|wrote|written|inserted?|tampered?|state\s+change|reset|added?|removed?|poisoned?|service\s+(?:degraded|unavailable|outage)|performance\s+degraded|resource\s+exhaustion|memory\s+exhaustion|cpu\s+exhaustion|redos|timed\s+out|crashed?|stopped\s+responding)\b`)
-
-func positiveImpactEvidence(proof string) string {
-	return negatedImpactEvidenceRe.ReplaceAllString(strings.ToLower(proof), "")
-}
-
-func hasIntegrityProof(proof string) bool {
-	return anyContains(positiveImpactEvidence(proof), integrityProofMarkers...)
-}
-
-func hasHighIntegrityProof(proof string) bool {
-	return anyContains(positiveImpactEvidence(proof), highIntegrityProofMarkers...)
-}
-
-func hasAvailabilityProof(proof string) bool {
-	return anyContains(positiveImpactEvidence(proof), availabilityProofMarkers...)
-}
-
-func hasHighAvailabilityProof(proof string) bool {
-	return anyContains(positiveImpactEvidence(proof), highAvailabilityProofMarkers...)
-}
-
 type parsedCVSSBaseVector struct {
 	parts   []string
 	metrics map[string]string
@@ -1785,7 +1737,7 @@ type cvssReconciliation struct {
 // reconcileCVSS preserves a proven finding while removing unsupported high
 // integrity/availability claims. The vector-derived score is authoritative,
 // preventing combinations such as C:H/I:N/A:N being persisted as 9.8 Critical.
-func reconcileCVSS(vector, scoreText, severity, proof string) cvssReconciliation {
+func reconcileCVSS(vector, scoreText, severity, title, proof string) cvssReconciliation {
 	parsed, ok := parseCVSSBaseVector(vector)
 	if !ok {
 		return cvssReconciliation{}
@@ -1796,21 +1748,35 @@ func reconcileCVSS(vector, scoreText, severity, proof string) cvssReconciliation
 		OriginalVector:   strings.TrimSpace(vector),
 		OriginalSeverity: strings.ToLower(strings.TrimSpace(severity)),
 	}
-	if parsed.metrics["I"] == "H" && !hasHighIntegrityProof(proof) {
-		normalized := "N"
+	lowerI := parsed.metrics["I"] == "H" && !hasHighIntegrityProof(title, proof)
+	lowerA := parsed.metrics["A"] == "H" && !hasHighAvailabilityProof(proof)
+	if lowerI {
+		parsed.set("I", "N")
 		if hasIntegrityProof(proof) {
-			normalized = "L"
+			parsed.set("I", "L")
 		}
-		parsed.set("I", normalized)
-		r.ImpactChanges = append(r.ImpactChanges, "I:H → I:"+normalized)
 	}
-	if parsed.metrics["A"] == "H" && !hasHighAvailabilityProof(proof) {
-		normalized := "N"
+	if lowerA {
+		parsed.set("A", "N")
 		if hasAvailabilityProof(proof) {
-			normalized = "L"
+			parsed.set("A", "L")
 		}
-		parsed.set("A", normalized)
-		r.ImpactChanges = append(r.ImpactChanges, "A:H → A:"+normalized)
+	}
+	if parsed.metrics["C"] == "N" && parsed.metrics["I"] == "N" && parsed.metrics["A"] == "N" {
+		// The rule corrects how much impact is claimed. "None at all" would turn
+		// the finding into an informational note, which nobody verifies.
+		if lowerI {
+			parsed.set("I", "L")
+		}
+		if lowerA {
+			parsed.set("A", "L")
+		}
+	}
+	if lowerI {
+		r.ImpactChanges = append(r.ImpactChanges, "I:H → I:"+parsed.metrics["I"])
+	}
+	if lowerA {
+		r.ImpactChanges = append(r.ImpactChanges, "A:H → A:"+parsed.metrics["A"])
 	}
 
 	r.Vector = parsed.String()
@@ -1905,7 +1871,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 		// hypothetical follow-on impact (for example, "the leaked signing key can
 		// enable takeover"); that is not evidence that integrity impact was
 		// actually demonstrated and must not inflate a read-only primitive.
-		if !hasHighIntegrityProof(proofL) {
+		if !hasHighIntegrityProof(title, proofL) {
 			return "❌ REJECTED (claim consistency): the CVSS vector claims High Integrity impact (I:H) but the proof shows no actual state change. Lower the vector to I:L/I:N or provide integrity-impact evidence."
 		}
 	}

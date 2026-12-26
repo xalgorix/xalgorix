@@ -25,6 +25,9 @@
 - **Proof words inside other words no longer count as proof.** A report could be marked proven because `uuid=` contains `uid=`, `webroot:` contains `root:` or `toast` contains `oast`. The words now count only where a word starts, and `uid=` does not count as the name of a request parameter. Command output counts as before.
   - Two different findings on one address are no longer merged as the same code execution because both mention `uuid=` or end a remark with "resource)".
   - An SQL injection report is no longer refused as code execution because its proof contains a word such as "resource".
+- **Severity follows what the proof shows.** The scanner lowers a report that claims full control over data or accounts when its proof does not show it. That check was fooled by "rce" inside words such as "resource", so some findings stayed critical by accident, while a proven account takeover without such a word was rated too low.
+  - It now recognizes a takeover, a changed password, a forged login, a new admin role and writing files anywhere, and ignores wording such as "could lead to" or "is denied".
+  - A lowered finding keeps at least a low impact. It is no longer turned into an informational note.
 - **Server-side request forgery and blind XSS proven by a callback are marked verified.** The proof was recorded but not matched to the report, so the finding could stay marked for manual review.
 - **The browser starts when a tool memory limit is set.** With `XALGORIX_HEAVY_TOOL_MEM_LIMIT_MB` every browser launch failed with "browser connection closed", so a scan could not prove XSS in a browser or take screenshots. The limit now applies to command-line and Python tools only, as its description says. When memory runs out, the browser is still stopped before Xalgorix is.
 - **Menu tools work when Xalgorix runs more than once on a machine.** A second process started its browser without the page helper, and the way around it failed as well.
