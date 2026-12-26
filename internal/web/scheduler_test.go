@@ -1,6 +1,8 @@
 package web
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -339,8 +341,10 @@ func TestCheckAndRunSchedules(t *testing.T) {
 
 	// The run goes on writing into the TempDir-backed data directory after it
 	// reports a terminal status, and t.TempDir's cleanup raced those writes
-	// ("unlinkat ... directory not empty" in CI). Wait for the run to return.
+	// ("unlinkat ... directory not empty" in CI). Stop it, in case admission
+	// keeps it pending (a busy machine), and wait for the run to return.
 	for _, id := range ids {
+		s.handleInstanceAction(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/instances/"+id+"/stop", nil))
 		waitForRunExit(t, s, id)
 	}
 }

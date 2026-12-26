@@ -77,8 +77,9 @@ func newTestServer(t *testing.T, cfg *config.Config) *Server {
 // and runs the scan in a *detached* goroutine that keeps writing scan records
 // under s.dataDir after the test returns. A plain t.TempDir() cleans up with a
 // strict os.RemoveAll that races that late write and flakes with
-// "directory not empty" (observed on TestHandleScanAckIsPendingNotStarted).
-// A best-effort cleanup tolerates the leftover files instead.
+// "directory not empty". A best-effort cleanup tolerates the leftover files
+// instead. A test whose scan really starts should rather stop it and wait
+// for it with waitForRunExit, and keep the strict cleanup.
 func bestEffortDataDir(t *testing.T, s *Server) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "xalgorix-scan-test-")
@@ -97,7 +98,7 @@ func bestEffortDataDir(t *testing.T, s *Server) {
 // before it acks, and registerMultiScan before it installs the instance.
 func waitForRunExit(t *testing.T, s *Server, instanceID string) {
 	t.Helper()
-	const limit = 30 * time.Second
+	const limit = 60 * time.Second
 	ownership, owned, err := s.acquireQueueOwnershipWithin(context.Background(), instanceID, limit)
 	if err != nil || !owned {
 		t.Fatalf("scan run %s still running after %v (owned=%v, err=%v)", instanceID, limit, owned, err)

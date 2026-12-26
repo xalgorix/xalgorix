@@ -270,9 +270,11 @@ func TestStopReqGlobalFlagDoesNotInterruptPendingScan(t *testing.T) {
 func TestHandleScanAckIsPendingNotStarted(t *testing.T) {
 	// handleScan acks and then really starts the scan, which this test stops
 	// once the ack is checked. Until then it gets an LLM endpoint that refuses
-	// at once and a target that never resolves, so it reaches no host outside
-	// this machine. It used to scan example.com with the default provider's
-	// API and run on after the test.
+	// at once and a target under .invalid, which never resolves: the only
+	// traffic leaving this machine is the DNS lookup of that name. It used to
+	// scan example.com with the default provider's API and run on after the
+	// test. The data dir keeps its strict cleanup, which fails if the scan
+	// still writes after waitForRunExit.
 	llmStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -280,7 +282,6 @@ func TestHandleScanAckIsPendingNotStarted(t *testing.T) {
 	}))
 	t.Cleanup(llmStub.Close)
 	s := newTestServer(t, &config.Config{LLM: "custom/test-model", APIBase: llmStub.URL + "/v1", APIKey: "test-key"})
-	bestEffortDataDir(t, s)
 
 	body := `{"targets":["https://scan-ack.invalid"],"scan_mode":"quick"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/scan", strings.NewReader(body))
