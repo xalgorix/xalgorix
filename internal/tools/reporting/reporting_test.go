@@ -2895,12 +2895,102 @@ func TestFindDuplicateVulnerability_UnmappedCWENotMerged(t *testing.T) {
 	}
 }
 
+// bareSQLiteErrors has a whole message for the signatures that count only in
+// the shape SQLite gives them.
+var bareSQLiteErrors = map[string]string{
+	"unrecognized token: ": `unrecognized token: "'"`,
+	": syntax error":       `near "FROM": syntax error`,
+}
+
+func TestBareSQLiteErrors(t *testing.T) {
+	for _, s := range []string{
+		`SQL error: unrecognized token: "'"`,
+		`unrecognized token: "'1'' where id=1"`,
+		`unrecognized token: "x'"`,
+		`{"error":"unrecognized token: \"') and 1\""}`,
+		"{\"error\":\"unrecognized token: \\u0022\\u0027\\u0022\"}",
+		`<p>unrecognized token: &quot;&#x27;&quot;</p>`,
+		`<p>unrecognized token: &#34;&#39; order by id&#34;</p>`,
+		`near "' and cat='": syntax error`,
+		`near "''": syntax error`,
+		`{"error":"near \")\": syntax error"}`,
+		`<p>near &#34;)&#34;: syntax error</p>`,
+		`D1_ERROR: near "','": syntax error at offset 27: SQLITE_ERROR`,
+	} {
+		if !LooksLikeSQLError(s) || !HasConcreteImpact(s) {
+			t.Errorf("not taken for a database error: %s", s)
+		}
+	}
+	for _, s := range []string{
+		`JSON Parse error: Unrecognized token '<'`,
+		`Unrecognized token 'abc': was expecting ('true', 'false' or 'null')`,
+		`Unrecognized token: "@" in the filter`,
+		`Unrecognized token: ''`,
+		`Uncaught SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON`,
+		"bash: syntax error near unexpected token `('",
+		`fts5: syntax error near "'"`,
+		"Parse error: syntax error, unexpected end of file",
+		"config.yaml line 3: syntax error",
+		`the shop near "Central Station" is open: syntax errors are listed below`,
+	} {
+		if LooksLikeSQLError(s) {
+			t.Errorf("taken for a database error: %s", s)
+		}
+	}
+}
+
+func TestLooksLikeSQLParserError(t *testing.T) {
+	for _, s := range []string{
+		`near ")": syntax error`,
+		"You have an error in your SQL syntax; check the manual near ')' at line 1",
+		`ERROR:  syntax error at or near ")"`,
+		"Incorrect syntax near ')'.",
+		"ORA-00933: SQL command not properly ended",
+	} {
+		if !LooksLikeSQLParserError(s) {
+			t.Errorf("not taken for a query the database could not read: %s", s)
+		}
+	}
+	// A bound value causes these too.
+	for _, s := range []string{
+		`sqlite3.OperationalError: fts5: syntax error near ")"`,
+		`SQLSTATE[42601]: Syntax error: 7 ERROR: syntax error in tsquery: "1)"`,
+		`ERROR: syntax error at or near ")" of jsonpath input`,
+		`ERROR: invalid input syntax for type integer: "1)"`,
+		"Conversion failed when converting the varchar value '1)' to data type int.",
+	} {
+		if LooksLikeSQLParserError(s) {
+			t.Errorf("an error about a value was taken for one about the query: %s", s)
+		}
+	}
+}
+
+// The report checks accept the database error that verify_sqli accepts.
+func TestReportVuln_BareSQLiteErrorIsProof(t *testing.T) {
+	ctx := "bare-sqlite-proof"
+	CleanupContext(ctx)
+	defer CleanupContext(ctx)
+	res, err := reportVulnWithContextID(ctx, map[string]string{
+		"title": "SQL injection in the id parameter", "severity": "high", "cwe_id": "CWE-89",
+		"description":        "The id parameter of /items is put in the query as it is.",
+		"exploitation_proof": `id=1 returns the item. id=1' returns status 500: unrecognized token: "'"`,
+		"target":             "https://example.com", "endpoint": "/items?id=1", "method": "GET",
+		"verification_method": "error_based", "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	})
+	if err != nil || len(GetVulnerabilitiesForContext(ctx)) != 1 {
+		t.Fatalf("the finding was not saved: %v %s", err, res.Output)
+	}
+}
+
 // TestLooksLikeSQLError verifies the shared DBMS-error detector matches every
 // signature case-insensitively, that each signature is ALSO a concrete-impact
 // indicator (the append refactor keeps verify_sqli and the reporting impact-gate
 // in lockstep), and that benign / generic-error text is not flagged.
 func TestLooksLikeSQLError(t *testing.T) {
 	for _, sig := range dbmsErrorSignatures {
+		if message := bareSQLiteErrors[sig]; message != "" {
+			sig = message
+		}
 		if !LooksLikeSQLError("HTTP 500\n" + strings.ToUpper(sig) + " — query failed") {
 			t.Errorf("LooksLikeSQLError should match signature %q (case-insensitive)", sig)
 		}

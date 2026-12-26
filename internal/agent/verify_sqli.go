@@ -17,8 +17,11 @@
 //
 // The balanced request must recover before this tool confirms the error-based
 // signature. If both quote variants fail, a validator or filter can explain the
-// result; preserve the candidate for a different proof method. A clean baseline
-// also rejects pages that display the same error regardless of input.
+// result, or the value stands in the query as a number, where a doubled quote is
+// an error too. For a number, 1) must then break the query and (1) must give the
+// normal answer again (see numberControl); without that the candidate is
+// preserved for a different proof method. A clean baseline also rejects pages
+// that display the same error regardless of input.
 //
 // On confirmation it records exploit-proven evidence in the shared ledger
 // (mirroring verify_xss) and tells the agent to report it as High CWE-89; it
@@ -33,8 +36,10 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -117,63 +122,130 @@ func (a *Agent) verifySQLiTool(args map[string]string) (tools.Result, error) {
 		baseVal = "1"
 	}
 
-	headers := a.probeAuthHeaders()
-	authed := len(headers) > 0
-
-	// Three payloads: benign baseline, single-quote (breaks syntax), doubled-quote
-	// (re-balances it). A real error-based injection errors on the broken one and
-	// stays clean on the baseline. Each is placed at the chosen injection point
-	// (query parameter, or a JSON/form body field).
-	baselineReqURL, baselineReqBody, contentType, e1 := ip.buildRequest(u, parameter, baseVal)
-	brokenReqURL, brokenReqBody, _, e2 := ip.buildRequest(u, parameter, baseVal+"'")
-	balancedReqURL, balancedReqBody, _, e3 := ip.buildRequest(u, parameter, baseVal+"''")
-	if e1 != nil || e2 != nil || e3 != nil {
-		return tools.Result{Error: fmt.Sprintf("verify_sqli: could not build injection requests for parameter %s: %v", parameter, firstErr(e1, e2, e3))}, nil
+	probe, err := a.probeSQLi(u, ip, method, parameter, baseVal)
+	if err != nil {
+		return tools.Result{Error: "verify_sqli: " + err.Error()}, nil
 	}
-
-	if stop := a.injectionRateGate(); stop != "" {
-		return tools.Result{Error: stop}, nil
-	}
-	baselineBody, _, bErr := a.sendInjectionRequest(method, baselineReqURL, baselineReqBody, contentType, headers)
-	if bErr != nil {
-		return tools.Result{Error: fmt.Sprintf("verify_sqli: baseline request failed: %v", bErr)}, nil
-	}
-	if stop := a.injectionRateGate(); stop != "" {
-		return tools.Result{Error: stop}, nil
-	}
-	brokenBody, brokenReqLine, kErr := a.sendInjectionRequest(method, brokenReqURL, brokenReqBody, contentType, headers)
-	if kErr != nil {
-		return tools.Result{Error: fmt.Sprintf("verify_sqli: single-quote request failed: %v", kErr)}, nil
-	}
-	if stop := a.injectionRateGate(); stop != "" {
-		return tools.Result{Error: stop}, nil
-	}
-	balancedBody, _, lErr := a.sendInjectionRequest(method, balancedReqURL, balancedReqBody, contentType, headers)
-	if lErr != nil {
-		return tools.Result{Error: fmt.Sprintf("verify_sqli: doubled-quote request failed: %v", lErr)}, nil
-	}
-
-	confirmed, confidence, note := sqliErrorVerdict(baselineBody, brokenBody, balancedBody)
 	endpoint := u.EscapedPath()
-	authTag := ""
-	if authed {
-		authTag = " [authenticated]"
-	}
-
-	if !confirmed {
+	if !probe.confirmed {
+		authTag := ""
+		if probe.authed {
+			authTag = " [authenticated]"
+		}
 		return tools.Result{
-			Output:   fmt.Sprintf("SQLi NOT confirmed on %q at %s%s: %s", parameter, endpoint, authTag, note),
+			Output:   fmt.Sprintf("SQLi NOT confirmed on %q at %s%s: %s", parameter, endpoint, authTag, probe.note),
 			Metadata: map[string]any{"sqli_confirmed": false, "parameter": parameter, "endpoint": endpoint},
 		}, nil
 	}
 
-	brokenExcerpt := boundedText(brokenBody, 600)
-	confirm := fmt.Sprintf("Error-based SQL injection CONFIRMED on parameter %q at %s%s: a single-quote payload provoked a DBMS error absent from the benign baseline — the input reaches a SQL query unsanitized (CWE-89).", parameter, endpoint, authTag)
-	proof := fmt.Sprintf("Baseline  %s=%s   → no SQL error.\nBroken    %s=%s'  → DBMS error:\n%s\nBalanced  %s=%s'' → %s\n%s",
-		parameter, baseVal,
-		parameter, baseVal, brokenExcerpt,
-		parameter, baseVal, ternary(reporting.LooksLikeSQLError(balancedBody), "still errored", "no SQL error (quote re-balanced)"),
-		note)
+	id, confirm, proof := a.recordSQLi(l, u, parameter, baseVal, probe, "verify_sqli")
+	return tools.Result{
+		Output:   confirm + fmt.Sprintf(" Recorded exploit-proven in the ledger (%s, confidence %.2f) — report it as High CWE-89 and link the finding.\n\n%s", id, probe.confidence, proof),
+		Metadata: map[string]any{"sqli_confirmed": true, "parameter": parameter, "endpoint": endpoint, "hypothesis_id": id, "confidence": probe.confidence},
+	}, nil
+}
+
+// sqliProbe is what the requests of verify_sqli showed about one parameter.
+type sqliProbe struct {
+	confirmed  bool
+	confidence float64
+	note       string
+	authed     bool
+	payload    string // what kind of value broke the query
+	broken     string // the value that broke it
+	balanced   string // the value that did not
+	brokenBody string
+	brokenLine string // the request that sent broken
+}
+
+var plainNumberRe = regexp.MustCompile(`^\d{1,18}$`)
+
+// probeSQLi sends the baseline, broken and balanced requests for one parameter,
+// with the scan's session, rate and cancellation, and judges the answers.
+// verify_sqli and batch_probe share it.
+func (a *Agent) probeSQLi(u *url.URL, ip injectionPoint, method, parameter, base string) (sqliProbe, error) {
+	headers := a.probeAuthHeaders()
+	send := func(name, value string) (body, line string, err error) {
+		reqURL, reqBody, contentType, err := ip.buildRequest(u, parameter, value)
+		if err != nil {
+			return "", "", fmt.Errorf("could not build injection requests for parameter %s: %w", parameter, err)
+		}
+		if stop := a.injectionRateGate(); stop != "" {
+			return "", "", errors.New(stop)
+		}
+		body, line, err = a.sendInjectionRequest(method, reqURL, reqBody, contentType, headers)
+		if err != nil {
+			return "", "", fmt.Errorf("%s request failed: %w", name, err)
+		}
+		return body, line, nil
+	}
+
+	p := sqliProbe{authed: len(headers) > 0, payload: "a single-quote payload", broken: base + "'", balanced: base + "''"}
+	baseline, _, err := send("baseline", base)
+	if err != nil {
+		return p, err
+	}
+	if p.brokenBody, p.brokenLine, err = send("single-quote", p.broken); err != nil {
+		return p, err
+	}
+	balanced, _, err := send("doubled-quote", p.balanced)
+	if err != nil {
+		return p, err
+	}
+	p.confirmed, p.confidence, p.note = sqliErrorVerdict(baseline, p.brokenBody, balanced)
+
+	bothQuotesFail := reporting.LooksLikeSQLError(p.brokenBody) && reporting.LooksLikeSQLError(balanced) && !reporting.LooksLikeSQLError(baseline)
+	if bothQuotesFail && plainNumberRe.MatchString(base) {
+		if number, ok := numberControl(send, base, baseline); ok {
+			number.authed = p.authed
+			return number, nil
+		}
+	}
+	return p, nil
+}
+
+// numberControl settles a value that stands in the query as a number, as in
+// "where id = 1". There both quote variants are errors, which a filter that
+// refuses quotes can cause as well. So it uses none: 1) must be refused by the
+// database as a query it cannot read, and (1), with the same characters, must
+// give the normal answer again.
+func numberControl(send func(name, value string) (body, line string, err error), base, baseline string) (sqliProbe, bool) {
+	p := sqliProbe{
+		payload: "a closing parenthesis without a quote", broken: base + ")", balanced: "(" + base + ")",
+		confirmed: true, confidence: 0.95,
+		note: "the value stands in the query as a number, so both quote variants broke it. Without any quote, the closing parenthesis alone broke the query too, and the pair of them gave the normal answer again, so the input is read as SQL and no quote filter explains the error.",
+	}
+	var err error
+	if p.brokenBody, p.brokenLine, err = send("number control", p.broken); err != nil || !reporting.LooksLikeSQLParserError(p.brokenBody) {
+		return p, false
+	}
+	recovered, _, err := send("number control", p.balanced)
+	if err != nil || reporting.LooksLikeSQLError(recovered) {
+		return p, false
+	}
+	// A page may show the value it was sent.
+	plain := strings.NewReplacer(p.balanced, base, url.QueryEscape(p.balanced), base)
+	first, other := plain.Replace(baseline), plain.Replace(recovered)
+	if first == other {
+		return p, true
+	}
+	again, _, err := send("number control", base)
+	return p, err == nil && sameApartFromChanges(first, plain.Replace(again), other)
+}
+
+// recordSQLi writes a confirmed probe to the ledger as proven, on behalf of
+// the tool named source, and returns the hypothesis id with the texts for the
+// tool's answer.
+func (a *Agent) recordSQLi(l *scanctx.LedgerStore, u *url.URL, parameter, base string, p sqliProbe, source string) (id, confirm, proof string) {
+	endpoint := u.EscapedPath()
+	authTag := ""
+	if p.authed {
+		authTag = " [authenticated]"
+	}
+	excerpt := boundedText(p.brokenBody, 600)
+	confirm = fmt.Sprintf("Error-based SQL injection CONFIRMED on parameter %q at %s%s: %s provoked a DBMS error absent from the benign baseline — the input reaches a SQL query unsanitized (CWE-89).", parameter, endpoint, authTag, p.payload)
+	proof = fmt.Sprintf("Baseline  %s=%s   → no SQL error.\nBroken    %s=%s  → DBMS error:\n%s\nBalanced  %s=%s → no SQL error (re-balanced)\n%s",
+		parameter, base, parameter, p.broken, excerpt, parameter, p.balanced, p.note)
 
 	h := l.Upsert(scanctx.Hypothesis{
 		Title:      "Error-based SQL injection at " + endpoint,
@@ -181,26 +253,22 @@ func (a *Agent) verifySQLiTool(args map[string]string) (tools.Result, error) {
 		Endpoint:   endpoint,
 		Parameter:  parameter,
 		Target:     baseURLOf(u),
-		Confidence: confidence,
+		Confidence: p.confidence,
 		Status:     scanctx.HypothesisTesting,
-		Origin:     "verify_sqli",
+		Origin:     source,
 		NextAction: "Report as High SQL injection (CWE-89, CVSS vector with C:H) using the DBMS error as proof, then link the finding via add_hypothesis_evidence(kind=finding_ref).",
 	})
 	l.AddEvidence(h.ID, scanctx.Evidence{
 		Kind:       "exploit",
 		Summary:    confirm,
-		Request:    brokenReqLine,
-		Response:   brokenExcerpt,
-		Confidence: confidence,
+		Request:    p.brokenLine,
+		Response:   excerpt,
+		Confidence: p.confidence,
 		AgentID:    a.ledgerOrigin(),
-		Source:     "verify_sqli",
+		Source:     source,
 	})
 	a.settleVerifierHypothesis(l, h.ID, true, "")
-
-	return tools.Result{
-		Output:   confirm + fmt.Sprintf(" Recorded exploit-proven in the ledger (%s, confidence %.2f) — report it as High CWE-89 and link the finding.\n\n%s", h.ID, confidence, proof),
-		Metadata: map[string]any{"sqli_confirmed": true, "parameter": parameter, "endpoint": endpoint, "hypothesis_id": h.ID, "confidence": confidence},
-	}, nil
+	return h.ID, confirm, proof
 }
 
 // sqliErrorVerdict decides error-based SQLi from the three response bodies. The
@@ -309,12 +377,4 @@ func boundedText(s string, max int) string {
 		return s[:max] + "…"
 	}
 	return s
-}
-
-// ternary returns a when cond else b (small readability helper for proof text).
-func ternary(cond bool, a, b string) string {
-	if cond {
-		return a
-	}
-	return b
 }

@@ -582,7 +582,7 @@ var archiveIDRe = regexp.MustCompile(`to_[0-9]{6,12}`)
 var securitySignalSubstrings = []string{
 	// SQL / database errors
 	"sql syntax", "mysql", "sqlstate", "postgresql", "psql", "sqlite",
-	"syntax error", "unterminated", "pg_query", "odbc", "quoted string",
+	"syntax error", "unrecognized token", "unterminated", "pg_query", "odbc", "quoted string",
 	// injection / reflected XSS / template / command execution
 	"<script", "onerror=", "onload=", "javascript:", "alert(", "<svg",
 	"{{", "system(", "eval(", "sleep(",

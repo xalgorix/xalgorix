@@ -25,6 +25,9 @@
 - **Proof words inside other words no longer count as proof.** A report could be marked proven because `uuid=` contains `uid=`, `webroot:` contains `root:` or `toast` contains `oast`. The words now count only where a word starts, and `uid=` does not count as the name of a request parameter. Command output counts as before.
   - Two different findings on one address are no longer merged as the same code execution because both mention `uuid=` or end a remark with "resource)".
   - An SQL injection report is no longer refused as code execution because its proof contains a word such as "resource".
+- **SQL injection is recognized in two more cases.** `verify_sqli` missed databases whose error is shown without a library name, such as SQLite's `unrecognized token: "'"` or `near "x": syntax error`. It also missed every value that stands in the query as a number (`where id = 1`), because there a doubled quote is an error too. For a number it now checks that `1)` breaks the query and `(1)` gives the normal answer again.
+  - A page that only refuses quotes is still not confirmed, and neither are errors from a full-text search that gets the value separately.
+  - A report whose proof is one of these SQLite messages is no longer refused for showing no obtained data.
 - **Severity follows what the proof shows.** The scanner lowers a report that claims full control over data or accounts when its proof does not show it. That check was fooled by "rce" inside words such as "resource", so some findings stayed critical by accident, while a proven account takeover without such a word was rated too low.
   - It now recognizes a takeover, a changed password, a forged login, a new admin role and writing files anywhere, and ignores wording such as "could lead to" or "is denied".
   - A lowered finding keeps at least a low impact. It is no longer turned into an informational note.

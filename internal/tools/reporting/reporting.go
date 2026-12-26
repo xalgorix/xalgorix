@@ -1898,9 +1898,9 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 	if strings.Contains(vec, "C:H") {
 		sqliClaim := cweL == "cwe-89" || strings.Contains(strings.ToLower(title), "sql injection") ||
 			strings.Contains(strings.ToLower(title), "sqli")
-		sqliProof := sqliClaim && anyContains(lp, "sql syntax", "you have an error in your sql",
+		sqliProof := sqliClaim && (LooksLikeSQLError(lp) || anyContains(lp, "sql syntax", "you have an error in your sql",
 			"syntax error", "sqlstate", "ora-0", "extractvalue", "updatexml", "union select",
-			"information_schema", "sqlmap", "unclosed quotation mark", "quoted string not properly")
+			"information_schema", "sqlmap", "unclosed quotation mark", "quoted string not properly"))
 		if !sqliProof && !anyContains(lp, "extracted", "extraction", "dumped", "leaked", "exfiltrat", "retrieved",
 			"read /etc", "/etc/passwd", "password", "credential", "token", "api key", "secret",
 			"pii", "ssn", "credit card", "information_schema", "union select", "another user",
@@ -1919,7 +1919,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 	isSQLi := cweL == "cwe-89" || strings.Contains(strings.ToLower(title), "sql injection") ||
 		strings.Contains(strings.ToLower(title), "sqli")
 	if isSQLi {
-		sqliNative := anyContains(lp, "union select", "information_schema", "sqlmap", "sql syntax",
+		sqliNative := LooksLikeSQLError(lp) || anyContains(lp, "union select", "information_schema", "sqlmap", "sql syntax",
 			"syntax error", "sqlstate", "ora-0", "' or 1=1", "' or '1'='1", "sleep(", "pg_sleep",
 			"benchmark(", "waitfor delay", "extractvalue", "updatexml", "error-based", "boolean-based",
 			"time-based", "differential")
@@ -3168,7 +3168,7 @@ func checkFalsePositive(title, description, severity, proof string) string {
 		hardTerms := []string{"union select", "information_schema", "@@version", "dumped",
 			"extracted", "sqlmap", "sqlstate", "sql syntax", "syntax error",
 			"you have an error in your sql", "ora-0", "group_concat", "current_user", "database()"}
-		isHard := false
+		isHard := LooksLikeSQLError(lp)
 		for _, t := range hardTerms {
 			if strings.Contains(lp, t) {
 				isHard = true
@@ -3362,7 +3362,9 @@ func checkFalsePositive(title, description, severity, proof string) string {
 //	Postgres          → "psqlexception", "quoted string not properly terminated",
 //	                    "syntax error at or near", "unterminated quoted string",
 //	                    "invalid input syntax for"
-//	SQLite            → "sqlite3::"
+//	SQLite            → "sqlite3::", and its own messages, which a program often
+//	                    shows without a library name in front:
+//	                    unrecognized token: "'"  and  near "x": syntax error
 //	MSSQL             → "unclosed quotation mark after the character string",
 //	                    "incorrect syntax near", "conversion failed when converting",
 //	                    "microsoft ole db provider for sql server",
@@ -3378,6 +3380,7 @@ var dbmsErrorSignatures = []string{
 	"you have an error in your sql", "sql syntax", "sqlstate", "ora-0",
 	"psqlexception", "sqlite3::", "unclosed quotation mark after the character string",
 	"sqlite3.operationalerror:", "sqlite3.programmingerror:", "sqlite_error:",
+	"unrecognized token: ", ": syntax error", // only in SQLite's shape, see proofWordRes
 	"quoted string not properly terminated", "warning: mysql",
 	// PostgreSQL
 	"syntax error at or near", "unterminated quoted string", "invalid input syntax for",
@@ -3394,6 +3397,22 @@ func LooksLikeSQLError(text string) bool {
 	return containsProofWord(strings.ToLower(text), dbmsErrorSignatures)
 }
 
+// sqlParserErrors are the dbmsErrorSignatures a database gives for a query it
+// cannot read, not for a value it does not like.
+var sqlParserErrors = []string{
+	"error in your sql syntax", "syntax error at or near", "incorrect syntax near",
+	"sql command not properly ended", ": syntax error",
+}
+
+// LooksLikeSQLParserError reports whether a database refused text as SQL. It
+// leaves out what a bound parameter can cause as well: a number column that is
+// given letters, and the languages a database reads inside a value (full-text
+// search, JSON paths).
+func LooksLikeSQLParserError(text string) bool {
+	lower := strings.ToLower(text)
+	return containsProofWord(lower, sqlParserErrors) && !strings.Contains(lower, "jsonpath")
+}
+
 // proofWordRes holds the proof words that also occur inside ordinary words and
 // names: "uid=" in "uuid=", "root:" in "webroot:", "oast" in "toast", "ora-0"
 // in "aurora-01", "pingback" in the "X-Pingback" header. They count only where
@@ -3402,8 +3421,15 @@ func LooksLikeSQLError(text string) bool {
 // Quoted output often has an escape directly in front, as in "\nuid=0" or
 // "%0Auid=0", whose last character is not part of the word. Output that can be
 // nothing else, such as "uid=0(root)", counts wherever it is.
+//
+// JSON, JavaScript and shell parsers also speak of an unrecognized token or a
+// syntax error. The two bare SQLite messages count only as SQLite writes them:
+// the token in double quotes, starting with the quote that was left open, and
+// near "x": syntax error. The quotes may be escaped for JSON or HTML.
 var proofWordRes = func() map[string]*regexp.Regexp {
 	const escape = `\\[abefnrtv0]|\\u[0-9a-f]{4}|\\x[0-9a-f]{2}|%[0-9a-f]{2}`
+	const quote = `(?:\\*"|&quot;|&#34;|&#x22;|\\u0022)`
+	const apostrophe = `(?:'|&#0?39;|&#x27;|&apos;|\\u0027)`
 	starts := func(notAfter, word string) string { return `(?:^|[^` + notAfter + `]|` + escape + `)` + word }
 	return map[string]*regexp.Regexp{
 		"uid=":     regexp.MustCompile(starts(`a-z0-9_?&-`, `uid=`) + `|uid=\d+\(`),
@@ -3412,6 +3438,9 @@ var proofWordRes = func() map[string]*regexp.Regexp {
 		"pingback": regexp.MustCompile(starts(`a-z0-9_-`, `pingback`)),
 		"ora-0":    regexp.MustCompile(starts(`a-z0-9`, `ora-0`)),
 		"oast":     regexp.MustCompile(starts(`a-z`, `oast`)),
+
+		"unrecognized token: ": regexp.MustCompile(`unrecognized token: ` + quote + `x?` + apostrophe),
+		": syntax error":       regexp.MustCompile(`\bnear ` + quote + `[^\n]{1,200}?` + quote + `: syntax error`),
 	}
 }()
 

@@ -39,7 +39,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 	"github.com/xalgord/xalgorix/v4/internal/tools/httpclient"
-	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
 // batchProbeMaxTargets bounds one call so a single sweep cannot run unbounded
@@ -271,68 +270,16 @@ func (a *Agent) batchProbeSQLiOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 	if baseVal == "" {
 		baseVal = "1"
 	}
-	headers := a.probeAuthHeaders()
-	authed := len(headers) > 0
-
-	baselineReqURL, baselineReqBody, contentType, e1 := ip.buildRequest(u, parameter, baseVal)
-	brokenReqURL, brokenReqBody, _, e2 := ip.buildRequest(u, parameter, baseVal+"'")
-	balancedReqURL, balancedReqBody, _, e3 := ip.buildRequest(u, parameter, baseVal+"''")
-	if e1 != nil || e2 != nil || e3 != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("could not build injection requests: %v", firstErr(e1, e2, e3))}
-	}
-
-	if stop := a.injectionRateGate(); stop != "" {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: stop}
-	}
-	baselineBody, _, bErr := a.sendInjectionRequest(method, baselineReqURL, baselineReqBody, contentType, headers)
-	if bErr != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("baseline request failed: %v", bErr)}
-	}
-	if stop := a.injectionRateGate(); stop != "" {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: stop}
-	}
-	brokenBody, brokenReqLine, kErr := a.sendInjectionRequest(method, brokenReqURL, brokenReqBody, contentType, headers)
-	if kErr != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("single-quote request failed: %v", kErr)}
-	}
-	if stop := a.injectionRateGate(); stop != "" {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: stop}
-	}
-	balancedBody, _, lErr := a.sendInjectionRequest(method, balancedReqURL, balancedReqBody, contentType, headers)
-	if lErr != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: u.EscapedPath(), note: fmt.Sprintf("doubled-quote request failed: %v", lErr)}
-	}
-
-	confirmed, confidence, note := sqliErrorVerdict(baselineBody, brokenBody, balancedBody)
 	endpoint := u.EscapedPath()
-	if !confirmed {
-		return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, parameter: parameter, note: note}
+	probe, err := a.probeSQLi(u, ip, method, parameter, baseVal)
+	if err != nil {
+		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: err.Error()}
 	}
-	authTag := ""
-	if authed {
-		authTag = " [authenticated]"
+	if !probe.confirmed {
+		return batchProbeOutcome{state: batchProbeReview, endpoint: endpoint, parameter: parameter, note: probe.note}
 	}
-	brokenExcerpt := boundedText(brokenBody, 600)
-	confirm := fmt.Sprintf("Error-based SQL injection CONFIRMED on parameter %q at %s%s: a single-quote payload provoked a DBMS error absent from the benign baseline — the input reaches a SQL query unsanitized (CWE-89).", parameter, endpoint, authTag)
-	proof := fmt.Sprintf("Baseline  %s=%s   → no SQL error.\nBroken    %s=%s'  → DBMS error:\n%s\nBalanced  %s=%s'' → %s\n%s",
-		parameter, baseVal, parameter, baseVal, brokenExcerpt,
-		parameter, baseVal, ternary(reporting.LooksLikeSQLError(balancedBody), "still errored", "no SQL error (quote re-balanced)"), note)
-
-	h := l.Upsert(scanctx.Hypothesis{
-		Title:      "Error-based SQL injection at " + endpoint,
-		VulnClass:  "sqli",
-		Endpoint:   endpoint,
-		Parameter:  parameter,
-		Target:     baseURLOf(u),
-		Confidence: confidence,
-		Status:     scanctx.HypothesisTesting,
-		Origin:     "batch_probe",
-		NextAction: "Report as High SQL injection (CWE-89, CVSS vector with C:H) using the DBMS error as proof, then link the finding via add_hypothesis_evidence(kind=finding_ref).",
-	})
-	l.AddEvidence(h.ID, scanctx.Evidence{Kind: "exploit", Summary: confirm, Request: brokenReqLine, Response: brokenExcerpt, Confidence: confidence, AgentID: a.ledgerOrigin(), Source: "batch_probe"})
-	a.settleVerifierHypothesis(l, h.ID, true, "")
-
-	return batchProbeOutcome{state: batchProbeConfirmed, endpoint: endpoint, parameter: parameter, cwe: "CWE-89", proof: proof, hypothesisID: h.ID, confidence: confidence}
+	id, _, proof := a.recordSQLi(l, u, parameter, baseVal, probe, "batch_probe")
+	return batchProbeOutcome{state: batchProbeConfirmed, endpoint: endpoint, parameter: parameter, cwe: "CWE-89", proof: proof, hypothesisID: id, confidence: probe.confidence}
 }
 
 // batchProbeSSTIOne runs the verify_ssti baseline + {{a*b}}/${a*b} probe sequence

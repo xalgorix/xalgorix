@@ -1,8 +1,10 @@
 """Loopback-only vulnerable/patched application controls. No real user data."""
+import html
 import http.server
 import json
 import pathlib
 import re
+import secrets
 import sqlite3
 import sys
 import tempfile
@@ -58,12 +60,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.respond(400, "SQLSTATE: quotes are prohibited by validation; no query was run")
                         return
                     rows = []
+                elif parsed.path in {"/sql/number", "/sql/number-page"}:
+                    rows = connection.execute("select id, label from users where id = " + value).fetchall()
+                elif parsed.path == "/sql/text":
+                    rows = connection.execute("select label from users where id = '" + value + "' and label <> ''").fetchall()
+                elif parsed.path == "/sql/number-validator":
+                    if not value.isdigit():
+                        self.respond(400, 'filter near "' + value + '": syntax error')
+                        return
+                    rows = []
+                elif parsed.path == "/sql/number-quote-filter":
+                    if "'" in value:
+                        self.respond(400, "SQLSTATE: quotes are prohibited by validation; no query was run")
+                        return
+                    rows = []
+                elif parsed.path == "/sql/bound-search":
+                    # The value is bound, but full-text search has a syntax of its own.
+                    connection.execute("create virtual table notes using fts5(body)")
+                    connection.execute("insert into notes values ('1 fixture note')")
+                    rows = connection.execute("select body from notes where notes match ?", (value,)).fetchall()
                 else:
                     self.respond(200, value)
                     return
+                if parsed.path == "/sql/number-page":
+                    filler = "<p>fixture text that is the same on every visit</p>" * 8
+                    self.respond(200, "<html>" + filler + "<input name=csrf value=" + secrets.token_hex(16) + ">"
+                                 + html.escape(value + " " + json.dumps(rows)) + "</html>", "text/html")
+                    return
                 self.respond(200, json.dumps(rows))
             except sqlite3.Error as error:
-                self.respond(500, "sqlite3." + type(error).__name__ + ": " + str(error))
+                if parsed.path == "/sql/number":
+                    self.respond(500, "SQL error: " + str(error))
+                elif parsed.path == "/sql/number-page":
+                    self.respond(500, "<p>" + html.escape(str(error)) + "</p>", "text/html")
+                elif parsed.path == "/sql/text":
+                    self.respond(500, json.dumps({"error": str(error)}), "application/json")
+                else:
+                    self.respond(500, "sqlite3." + type(error).__name__ + ": " + str(error))
             finally:
                 connection.close()
         elif parsed.path.startswith("/ssti/"):
