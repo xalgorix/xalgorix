@@ -1,6 +1,6 @@
 # xalgorix
 
-![Version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 4.6.91](https://img.shields.io/badge/AppVersion-4.6.91-informational?style=flat-square)
+![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 4.6.253](https://img.shields.io/badge/AppVersion-4.6.253-informational?style=flat-square)
 
 Xalgorix autonomous AI penetration testing platform (dashboard on port 9137, persistent /data volume, optional Ingress or Gateway API exposure)
 
@@ -40,9 +40,9 @@ Kubernetes: `>=1.19.0-0`
 | httproute.hostname | string | Matches all traffic on the Gateway. | Hostname to match. A hostname prefixed with a dot (e.g. `.example.com`) matches all subdomains. |
 | httproute.hostnames | list | `[]` | Additional hostnames to match. |
 | httproute.matches | list | Matches the `/` path prefix. | Match rules for the route. An empty list matches all traffic. |
-| image | object | `{"pullPolicy":"IfNotPresent","repository":"ghcr.io/xalgord/xalgorix","tag":""}` | Container image settings. |
+| image | object | `{"pullPolicy":"IfNotPresent","repository":"docker.io/xalgord/xalgorix","tag":""}` | Container image settings. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
-| image.repository | string | `"ghcr.io/xalgord/xalgorix"` | Image repository. |
+| image.repository | string | `"docker.io/xalgord/xalgorix"` | Image repository. |
 | image.tag | string | The chart `appVersion`. | Image tag. |
 | imagePullSecrets | list | `[]` | Names of existing secrets with registry credentials for private images. |
 | ingress | object | `{"annotations":{},"className":"traefik","enabled":false,"hosts":[{"host":"xalgorix.local","paths":[{"path":"/","pathType":"Prefix"}]}],"tls":[]}` | Ingress resource for exposing the dashboard. Requires an ingress controller installed in the cluster. Add dashboard auth before exposing the dashboard beyond loopback. |
