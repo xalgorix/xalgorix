@@ -253,7 +253,7 @@ docker run --rm -p 9137:9137 \
   xalgord/xalgorix:latest
 ```
 
-Pass `-e XALGORIX_LLM=openai/gpt-5.6 -e XALGORIX_API_KEY=your_key` to set the model up front. The same image is published as `ghcr.io/xalgord/xalgorix:latest`, for `linux/amd64` and `linux/arm64`.
+Pass `-e XALGORIX_LLM=openai/gpt-5.6 -e XALGORIX_API_KEY=your_key` to set the model up front. The image is published for `linux/amd64` and `linux/arm64`.
 
 <details>
 <summary><strong>Why <code>--privileged</code>, what the image contains, and how to update it</strong></summary>
