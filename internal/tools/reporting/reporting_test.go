@@ -1318,7 +1318,7 @@ func TestReportAutoNormalizesUnsupportedCVSSImpact(t *testing.T) {
 func TestReconcileCVSSKeepsProvenRCEImpact(t *testing.T) {
 	r := reconcileCVSS(
 		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-		"9.8", "critical", "command execution returned uid=0(root)",
+		"9.8", "critical", "Finding", "command execution returned uid=0(root)",
 	)
 	if !r.Valid || r.Changed {
 		t.Fatalf("proven RCE vector should remain unchanged: %#v", r)
@@ -1328,7 +1328,7 @@ func TestReconcileCVSSKeepsProvenRCEImpact(t *testing.T) {
 func TestReconcileCVSSDowngradesLimitedStateChangeToLowIntegrity(t *testing.T) {
 	r := reconcileCVSS(
 		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:H",
-		"9.8", "critical", "The request updated the current user's display-name field; the service stayed healthy.",
+		"9.8", "critical", "Finding", "The request updated the current user's display-name field; the service stayed healthy.",
 	)
 	if !r.Valid || !r.Changed {
 		t.Fatalf("limited state change should be reconciled: %#v", r)
@@ -1341,7 +1341,7 @@ func TestReconcileCVSSDowngradesLimitedStateChangeToLowIntegrity(t *testing.T) {
 func TestReconcileCVSSDoesNotTreatNegatedStateChangeAsEvidence(t *testing.T) {
 	r := reconcileCVSS(
 		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-		"9.8", "critical", "The response exposed records, but no actual state change was observed.",
+		"9.8", "critical", "Finding", "The response exposed records, but no actual state change was observed.",
 	)
 	if !r.Valid || !r.Changed || !strings.Contains(r.Vector, "/I:N/A:N") {
 		t.Fatalf("negated state-change phrase must not preserve integrity impact: %#v", r)
@@ -1351,7 +1351,7 @@ func TestReconcileCVSSDoesNotTreatNegatedStateChangeAsEvidence(t *testing.T) {
 func TestReconcileCVSSCorrectsScoreWithoutChangingVector(t *testing.T) {
 	r := reconcileCVSS(
 		"CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
-		"8.1", "high", "UNION SELECT dumped password records from the users table",
+		"8.1", "high", "Finding", "UNION SELECT dumped password records from the users table",
 	)
 	if !r.Valid || !r.Changed || r.VectorChanged {
 		t.Fatalf("expected score-only reconciliation: %#v", r)
