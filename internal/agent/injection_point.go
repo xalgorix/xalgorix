@@ -94,17 +94,6 @@ func (ip injectionPoint) buildRequest(u *url.URL, param, value string) (reqURL, 
 	}
 }
 
-// firstErr returns the first non-nil error, for compactly reporting which of
-// several build steps failed.
-func firstErr(errs ...error) error {
-	for _, e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return nil
-}
-
 // injectionReqLine renders a request line for ledger proof, appending a bounded
 // body excerpt when one is present.
 func injectionReqLine(method, reqURL, body string) string {

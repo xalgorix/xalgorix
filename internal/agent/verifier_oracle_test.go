@@ -124,10 +124,21 @@ func TestVerifierApplicationOracleSQLi(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		want bool
-	}{{"vulnerable", true}, {"patched", false}, {"validator", false}, {"reflection", false}} {
+	}{
+		{"vulnerable", true}, {"patched", false}, {"validator", false}, {"reflection", false},
+		// SQLite's own messages without a library name in front, in plain text,
+		// in JSON and escaped in a page. "number" puts the value in the query
+		// without quotes, where a doubled quote is an error too.
+		{"text", true}, {"number", true}, {"number-page", true},
+		{"number-validator", false}, {"number-quote-filter", false}, {"bound-search", false},
+	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.name == "vulnerable" || test.name == "patched" {
-				body := oracleRead(t, base+"/sql/"+test.name+"?q="+url.QueryEscape("nomatch' OR '1'='1"))
+			extract := map[string]string{
+				"vulnerable": "nomatch' OR '1'='1", "patched": "nomatch' OR '1'='1", "text": "nomatch' OR '1'='1",
+				"number": "0 OR 1=1", "number-page": "0 OR 1=1", "number-validator": "0 OR 1=1", "number-quote-filter": "0 OR 1=1",
+			}[test.name]
+			if extract != "" {
+				body := oracleRead(t, base+"/sql/"+test.name+"?q="+url.QueryEscape(extract))
 				if strings.Contains(body, "fixture account") != test.want {
 					t.Fatal("independent SQL data-extraction ground truth disagreed with fixture manifest")
 				}
@@ -135,6 +146,15 @@ func TestVerifierApplicationOracleSQLi(t *testing.T) {
 			a := verifierOracleAgent(t)
 			result, err := a.verifySQLiTool(map[string]string{"url": base + "/sql/" + test.name, "parameter": "q"})
 			checkOracleVerdict(t, a, result, err, "sqli", test.want)
+
+			a = verifierOracleAgent(t)
+			result, err = a.batchProbeTool(map[string]string{"class": "sqli", "targets": `[{"url":"` + base + "/sql/" + test.name + `","parameter":"q"}]`})
+			if err != nil || result.Error != "" {
+				t.Fatalf("batch_probe: %v / %s", err, result.Error)
+			}
+			if got := result.Metadata["confirmed"] == 1; got != test.want {
+				t.Errorf("batch_probe confirmed=%v want=%v; %s", got, test.want, result.Output)
+			}
 		})
 	}
 }
