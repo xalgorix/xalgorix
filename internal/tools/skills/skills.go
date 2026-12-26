@@ -593,6 +593,7 @@ var skillAliases = map[string]string{
 
 	// ── API security ─────────────────────────────────────────────────
 	"api-security":             "conducting-api-security-testing",
+	"api-security-testing":     "conducting-api-security-testing",
 	"api-gateway":              "api-security-misconfiguration",
 	"api-rate-limiting":        "api-resource-consumption",
 	"api-schema":               "api-security-misconfiguration",
@@ -1054,11 +1055,15 @@ func makeReadSkillWithState(fsys fs.FS, r *tools.Registry, state *agentSkillStat
 			found         bool
 		)
 
-		// Lookup is literal-first, alias-fallback: if a real skill matches the
-		// name as given we use it; only when no literal match exists do we
-		// resolve an alias and retry. This keeps short aliases (lfi, sqli,
-		// graphql, rce, …) working without shadowing any skill whose directory
-		// name happens to equal an alias key.
+		// Lookup order:
+		//   1. Literal match (and lowercase-kebab normalized literal match).
+		//   2. Explicit alias table (resolveAlias).
+		//   3. Unique verb-stripped match (e.g. "api-security-testing" →
+		//      "conducting-api-security-testing") so omitting a standard leading
+		//      gerund does not burn a model turn on "Did you mean: …".
+		// Literal-first keeps short aliases (lfi, sqli, graphql, rce, …) from
+		// shadowing any real skill whose directory name equals an alias key.
+		normName := strings.ReplaceAll(strings.ToLower(name), "_", "-")
 		if out, where, ok := lookupSkill(fsys, category, name); ok {
 			rawContent = out
 			foundCategory = where
@@ -1068,12 +1073,36 @@ func makeReadSkillWithState(fsys fs.FS, r *tools.Registry, state *agentSkillStat
 			} else {
 				canonicalName = name
 			}
-		} else if alias := resolveAlias(name); alias != name {
-			if out, where, ok := lookupSkill(fsys, category, alias); ok {
+		} else if normName != name {
+			if out, where, ok := lookupSkill(fsys, category, normName); ok {
 				rawContent = out
 				foundCategory = where
 				found = true
-				canonicalName = alias
+				if alias := resolveAlias(normName); alias != normName {
+					canonicalName = alias
+				} else {
+					canonicalName = normName
+				}
+			}
+		}
+		if !found {
+			if alias := resolveAlias(name); alias != name {
+				if out, where, ok := lookupSkill(fsys, category, alias); ok {
+					rawContent = out
+					foundCategory = where
+					found = true
+					canonicalName = alias
+				}
+			}
+		}
+		if !found {
+			if matchedName, where, ok := lookupVerbStrippedUnique(fsys, category, normName); ok {
+				if out, readWhere, ok := lookupSkill(fsys, where, matchedName); ok {
+					rawContent = out
+					foundCategory = readWhere
+					found = true
+					canonicalName = matchedName
+				}
 			}
 		}
 
@@ -1257,11 +1286,91 @@ func searchAllCategories(fsys fs.FS, name string) (string, string) {
 	return "", ""
 }
 
+// skillVerbPrefixes lists the standard leading gerund prefixes used in
+// canonical catalog directory names. Ordered longest-first so compound
+// prefixes ("testing-for-", "hunting-for-") strip before their single-word
+// counterparts ("testing-", "hunting-").
+var skillVerbPrefixes = []string{
+	"testing-for-", "hunting-for-",
+	"conducting-", "performing-", "exploiting-", "testing-",
+	"implementing-", "auditing-", "building-", "configuring-",
+	"detecting-", "executing-", "integrating-", "managing-",
+	"scanning-", "securing-", "triaging-", "analyzing-",
+	"bypassing-", "hunting-", "abusing-", "pentesting-",
+	"prioritizing-", "monitoring-", "tracking-",
+}
+
+// stripSkillVerbPrefix removes a single standard leading gerund prefix from a
+// lowercased skill directory name. It returns the stripped slug and true when
+// a prefix matched, or ("", false) otherwise.
+func stripSkillVerbPrefix(skillName string) (string, bool) {
+	lower := strings.ToLower(skillName)
+	for _, prefix := range skillVerbPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return lower[len(prefix):], true
+		}
+	}
+	return "", false
+}
+
+// lookupVerbStrippedUnique looks for a single unambiguous skill whose
+// verb-stripped slug equals normName. When category is set, a unique match
+// inside that category wins before scanning all categories. If zero or more
+// than one skill matches, it returns ok=false so read_skill falls through to
+// fuzzyHint instead of guessing.
+func lookupVerbStrippedUnique(fsys fs.FS, category, normName string) (string, string, bool) {
+	if normName == "" {
+		return "", "", false
+	}
+	scan := func(cats []string) (string, string, int) {
+		var matchedName, matchedCat string
+		count := 0
+		for _, cat := range cats {
+			entries, err := fs.ReadDir(fsys, cat)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				if stripped, ok := stripSkillVerbPrefix(e.Name()); !ok || stripped != normName {
+					continue
+				}
+				if _, err := fs.Stat(fsys, cat+"/"+e.Name()+"/SKILL.md"); err != nil {
+					continue
+				}
+				count++
+				if count > 1 {
+					return "", "", count
+				}
+				matchedName = e.Name()
+				matchedCat = cat
+			}
+		}
+		return matchedName, matchedCat, count
+	}
+	if category != "" {
+		name, cat, count := scan([]string{category})
+		if count == 1 {
+			return name, cat, true
+		}
+		if count > 1 {
+			return "", "", false
+		}
+	}
+	name, cat, count := scan(listCategories(fsys))
+	if count == 1 {
+		return name, cat, true
+	}
+	return "", "", false
+}
+
 // fuzzyHint returns up to 3 skill names whose lowercase form contains the
 // query as a substring. Used to nudge the LLM toward a valid name when a
 // lookup fails. Empty string when no candidates match.
 func fuzzyHint(fsys fs.FS, query string) string {
-	q := strings.ToLower(query)
+	q := strings.ReplaceAll(strings.ToLower(query), "_", "-")
 	if q == "" {
 		return ""
 	}
