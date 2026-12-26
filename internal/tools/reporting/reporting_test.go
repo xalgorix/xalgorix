@@ -3622,11 +3622,10 @@ func TestLedgerVerifierProof(t *testing.T) {
 	if got := ledgerVerifierProof(sc.ID, "rce", hr2.ID, "https://example.com", "https://example.com/one"); got != "" {
 		t.Fatalf("proof from /two must not validate /one, got %q", got)
 	}
-	// authz_matrix's HIGH-confidence BOLA/IDOR signal (a lower identity got the
-	// SAME successful response — its exploit summary says "broken access
-	// control") counts as an idor confirmation.
+	// authz_matrix's proof that one account got another account's answer counts
+	// as an idor confirmation.
 	ha := sc.Ledger.Upsert(scanctx.Hypothesis{Title: "role B can access /api/orders/1001", VulnClass: "idor", Endpoint: "/api/orders/1001", Origin: "authz_matrix"})
-	sc.Ledger.AddEvidence(ha.ID, scanctx.Evidence{Kind: "exploit", Source: "authz_matrix", Summary: "role A → status 200, 88 bytes; role B (second account) got status 200 / 88 bytes for the same request — SAME successful response as the authorized identity — likely broken access control"})
+	sc.Ledger.AddEvidence(ha.ID, scanctx.Evidence{Kind: "exploit", Source: "authz_matrix", Summary: "role A → status 200, 88 bytes; role B (second account) got status 200 / 88 bytes for the same request — " + CrossAccountProof})
 	if got := ledgerVerifierProof(sc.ID, "idor"); !strings.Contains(got, "broken access control") {
 		t.Fatalf("expected the authz_matrix broken-access confirmation, got %q", got)
 	}
@@ -3701,19 +3700,26 @@ func TestReportVuln_TimingLedgerProofMarksRCEExploitProven(t *testing.T) {
 	}
 }
 
-// TestLedgerVerifierProof_AuthzMatrixWeakSignalIgnored ensures the authz_matrix
-// WEAK heuristic ("accessible while the baseline was not successful — verify")
-// is NOT treated as proof — that differential can simply be the other
-// identity's own object, so it must not auto-mark a finding exploit-proven.
+// TestLedgerVerifierProof_AuthzMatrixWeakSignalIgnored ensures that the matches
+// authz_matrix records only as leads are NOT treated as proof: the page can be
+// public, or the answer the other identity's own object.
 func TestLedgerVerifierProof_AuthzMatrixWeakSignalIgnored(t *testing.T) {
 	sc := scanctx.New("rep-authz-weak", "")
 	scanctx.Activate(sc)
 	defer scanctx.Deactivate(sc.ID)
 
 	hw := sc.Ledger.Upsert(scanctx.Hypothesis{Title: "role B can access /api/orders/2002", VulnClass: "idor", Endpoint: "/api/orders/2002", Origin: "authz_matrix"})
-	sc.Ledger.AddEvidence(hw.ID, scanctx.Evidence{Kind: "exploit", Source: "authz_matrix", Summary: "role A → status 403, 0 bytes; role B got status 200 / 90 bytes for the same request — accessible (2xx) while the authorized baseline was not successful — verify"})
+	for _, verdict := range []string{
+		"accessible (2xx) while the authorized baseline was not successful — verify",
+		"SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts",
+		// The wording of earlier versions, which public pages got as well. It can
+		// still be in the ledger of a scan that is resumed.
+		"SAME successful response as the authorized identity — likely broken access control",
+	} {
+		sc.Ledger.AddEvidence(hw.ID, scanctx.Evidence{Kind: "exploit", Source: "authz_matrix", Summary: "role A → status 200, 90 bytes; role B got status 200 / 90 bytes for the same request — " + verdict})
+	}
 	if got := ledgerVerifierProof(sc.ID, "idor"); got != "" {
-		t.Fatalf("authz_matrix weak heuristic must NOT count as proof, got %q", got)
+		t.Fatalf("a match that a public page gives too must NOT count as proof, got %q", got)
 	}
 }
 
@@ -3812,7 +3818,7 @@ func TestReportVuln_AuthzMatrixIDORExploitProven(t *testing.T) {
 	sc.Ledger.AddEvidence(h.ID, scanctx.Evidence{
 		Kind:    "exploit",
 		Source:  "authz_matrix",
-		Summary: "role A → status 200, 88 bytes; role B (second account) got status 200 / 88 bytes for the same request — SAME successful response as the authorized identity — likely broken access control",
+		Summary: "role A → status 200, 88 bytes; role B (second account) got status 200 / 88 bytes for the same request — " + CrossAccountProof,
 		AgentID: "authz_matrix",
 	})
 

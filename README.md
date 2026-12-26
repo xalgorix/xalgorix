@@ -520,7 +520,7 @@ Then ask in your own words, for example: *"Use xalgorix. Open every menu, then c
 **Good to know**
 
 - Findings are saved in `~/.xalgorix/data/mcp/`, one folder per session that has any. They don't appear in the dashboard, and there is no PDF report.
-- A finding is marked verified only when one of Xalgorix's own checks recorded the proof. What the assistant writes is not enough, and such a finding is marked for manual review. For access control the check proves that the second account got the same answer. Whether it should have is for you to judge.
+- A finding is marked verified only when one of Xalgorix's own checks recorded the proof. What the assistant writes is not enough, and such a finding is marked for manual review. For access control the check proves that the second account got the first account's answer and that signed-out visitors do not. Whether it should have is for you to judge.
 - What the tools return goes to your assistant's provider, like everything else in that chat.
 - Some checks take minutes. If your assistant gives up too early, raise its limit: `MCP_TOOL_TIMEOUT` (in milliseconds) for Claude Code, `tool_timeout_sec` for Codex.
 - Checks for blind vulnerabilities use a public callback service, as in a scan. A callback counts as proof only when one of these tools sent the address to the target and another machine then opened it. An app on your own machine can't be proven this way. Set your own with `XALGORIX_INTERACTSH_SERVER`, or turn them off with `XALGORIX_OOB_DISABLE=true`.

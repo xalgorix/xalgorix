@@ -9,9 +9,10 @@
 // authorized", it deterministically sends the SAME request as each identity and
 // compares the outcomes: if a lower-privileged identity gets the same successful
 // response as the authorized one on a resource that should be restricted, that
-// is broken access control. Positive signals are recorded as role-scoped
-// hypotheses in the shared ledger (with the differential as evidence) so the
-// coordinator/specialist can confirm and report them.
+// is broken access control. Every match is recorded as a role-scoped hypothesis
+// in the shared ledger (with the differential as evidence) so the
+// coordinator/specialist can confirm and report it. Only a match that a public
+// page cannot give counts as proof, see judgeMatch.
 package agent
 
 import (
@@ -20,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 	"github.com/xalgord/xalgorix/v4/internal/tools/httpclient"
+	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
 // authzIdentity is one identity the matrix replays a request as.
@@ -121,6 +124,16 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 	if a.scanCtx != nil {
 		delay = a.scanCtx.RequestRatePolicy().Delay()
 	}
+	send := func(id authzIdentity) (*httpclient.RawResponse, error) {
+		return a.sendRaw(httpclient.RawRequest{
+			Method:          method,
+			URL:             u.String(),
+			Headers:         mergeHeaders(extra, id.headers),
+			Body:            body,
+			FollowRedirects: false, // observe 3xx→login as a restriction signal
+			TimeoutSec:      30,
+		})
+	}
 	results := make([]authzResult, 0, len(identities))
 	for i, id := range identities {
 		if a.ctx != nil && a.ctx.Err() != nil {
@@ -129,18 +142,22 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 		if i > 0 && delay > 0 {
 			time.Sleep(delay)
 		}
-		resp, sErr := a.sendRaw(httpclient.RawRequest{
-			Method:          method,
-			URL:             u.String(),
-			Headers:         mergeHeaders(extra, id.headers),
-			Body:            body,
-			FollowRedirects: false, // observe 3xx→login as a restriction signal
-			TimeoutSec:      30,
-		})
+		resp, sErr := send(id)
 		results = append(results, authzResult{identity: id, resp: resp, err: sErr})
 	}
 
-	return a.analyzeAuthzMatrix(u, method, parameter, expect, results), nil
+	repeat := func(id authzIdentity) *httpclient.RawResponse {
+		if (method != "GET" && method != "HEAD") || (a.ctx != nil && a.ctx.Err() != nil) {
+			return nil // sending an action once more could change something
+		}
+		time.Sleep(delay)
+		resp, sErr := send(id)
+		if sErr != nil {
+			return nil
+		}
+		return resp
+	}
+	return a.analyzeAuthzMatrix(u, method, parameter, expect, results, repeat), nil
 }
 
 // authzIdentities returns the identities to test, highest privilege first.
@@ -195,15 +212,18 @@ func (a *Agent) sessionAuthBHeaders() map[string]string {
 
 // analyzeAuthzMatrix compares each identity against the authorized baseline
 // (role A, or the first authenticated identity), renders a report, and records
-// broken-access-control signals as role-scoped ledger hypotheses.
-func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string, results []authzResult) tools.Result {
+// broken-access-control signals as role-scoped ledger hypotheses. repeat sends
+// the request once more as one identity, or returns nil if that is not possible.
+func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string, results []authzResult, repeat func(authzIdentity) *httpclient.RawResponse) tools.Result {
 	// Baseline = the first authenticated identity (role A preferred).
 	var baseline *httpclient.RawResponse
 	var baselineLabel string
+	var again func() *httpclient.RawResponse
 	for _, r := range results {
 		if r.identity.role != "anonymous" && r.resp != nil {
 			baseline = r.resp
 			baselineLabel = r.identity.label
+			again = func() *httpclient.RawResponse { return repeat(r.identity) }
 			break
 		}
 	}
@@ -236,8 +256,17 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 			continue
 		}
 		verdict, broken, confidence := classifyAccess(baseline, r.resp)
-		if a.hostScope != nil && broken {
-			verdict, broken = sessionAccessVerdict(verdict, baseline, r, results)
+		next := "Confirm the resource is meant to be restricted, then report as broken access control using this cross-identity differential as proof."
+		if broken && isSuccess(baseline) {
+			var match accessMatch
+			verdict, match = judgeMatch(baseline, r, results, again)
+			if match != matchProven {
+				confidence = 0.5
+				next = "Not proven yet: find out whether this identity is meant to get this answer. Report it only if not, and show what it got that only the authorized identity should have."
+			}
+			// A scan keeps every match as a lead. For a public page a
+			// ToolSession keeps only the signed-out one.
+			broken = match != matchPublic || a.hostScope == nil
 		}
 		fmt.Fprintf(&b, "  • %s: status %d, %d bytes  → %s\n", r.identity.label, r.resp.StatusCode, r.resp.BodyLen, verdict)
 
@@ -257,7 +286,7 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 				Confidence: confidence,
 				Status:     scanctx.HypothesisTesting,
 				Origin:     "authz_matrix",
-				NextAction: "Confirm the resource is meant to be restricted, then report as broken access control using this cross-identity differential as proof.",
+				NextAction: next,
 			})
 			l.AddEvidence(h.ID, scanctx.Evidence{
 				Kind:       "exploit",
@@ -298,9 +327,9 @@ func classifyAccess(baseline, other *httpclient.RawResponse) (verdict string, br
 	case other.StatusCode >= 300 && other.StatusCode < 400:
 		return "redirected (likely to authentication) — restricted", false, 0
 	case other.StatusCode >= 200 && other.StatusCode < 300:
-		if baseline != nil && baseline.StatusCode >= 200 && baseline.StatusCode < 300 {
+		if isSuccess(baseline) {
 			if bodiesEquivalent(baseline.Body, other.Body) {
-				return "SAME successful response as the authorized identity — likely broken access control", true, 0.85
+				return "SAME successful response as the authorized identity", true, 0.85
 			}
 			return "accessible (2xx) but different content — may be this identity's own data; verify before reporting", false, 0.4
 		}
@@ -314,16 +343,27 @@ func classifyAccess(baseline, other *httpclient.RawResponse) (verdict string, br
 // ToolSession, who has no engine prompt to explain it.
 const sessionAuthzDescription = "Tests access control: sends ONE request as the first account, as the second account if one is set up, and signed out, and compares the answers. Use it for one user reaching another's data (IDOR/BOLA) and for pages that forget to check the sign-in. Aim it at something only the first account should reach, such as its own order by id: if another account gets the same answer, access control is broken. What it finds is recorded as a lead with the proof. To read the answers themselves, use http_request with account=second or account=none."
 
-// sessionAccessVerdict judges a match more strictly for a ToolSession, where
-// this evidence alone makes a reported finding verified: "broken access
-// control" stands only for an identical answer that a signed-out visitor was
-// seen not to get.
-func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r authzResult, all []authzResult) (string, bool) {
-	if baseline == nil || baseline.StatusCode < 200 || baseline.StatusCode >= 300 {
-		return verdict, true
-	}
+func isSuccess(r *httpclient.RawResponse) bool {
+	return r != nil && r.StatusCode >= 200 && r.StatusCode < 300
+}
+
+// accessMatch says what it means that an identity got the authorized answer.
+type accessMatch int
+
+const (
+	matchLead   accessMatch = iota // someone has to look at it
+	matchPublic                    // signed-out visitors get the answer too
+	matchProven                    // one account got the answer of the other
+)
+
+// judgeMatch looks closer at an answer that classifyAccess found equivalent to
+// the authorized one. A reported finding is verified on this evidence alone, so
+// only what a public page or an account's own data cannot give is proof: the
+// answer of the other account, with data in it, that a signed-out visitor was
+// seen not to get. again repeats the authorized request.
+func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResult, again func() *httpclient.RawResponse) (string, accessMatch) {
 	if r.identity.role == "anonymous" {
-		return "SAME answer without signing in: either this is public, or its sign-in check is missing. Decide which before reporting", true
+		return "SAME answer without signing in: either this is public, or its sign-in check is missing. Decide which before reporting", matchLead
 	}
 	refused := false
 	for _, other := range all {
@@ -331,9 +371,9 @@ func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r au
 			continue
 		}
 		switch status := other.resp.StatusCode; {
-		case status >= 200 && status < 300:
+		case isSuccess(other.resp):
 			if bodiesEquivalent(other.resp.Body, r.resp.Body) {
-				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", false
+				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", matchPublic
 			}
 			refused = true
 		case status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
@@ -341,13 +381,56 @@ func sessionAccessVerdict(verdict string, baseline *httpclient.RawResponse, r au
 			refused = true
 		}
 	}
-	if !refused {
-		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", true
+	switch {
+	case !refused:
+		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", matchLead
+	case !hasData(r.resp.Body):
+		return "SAME answer, but there is no data in it, so it shows nothing of the other account. Use an object that has data, or show what the request changed", matchLead
+	case !sameObject(baseline, r.resp, again):
+		return "an answer of almost the same size, but not identical, so it may be this account's own data. Read both answers and compare what they contain before reporting", matchLead
 	}
-	if !bytes.Equal(bytes.TrimSpace(baseline.Body), bytes.TrimSpace(r.resp.Body)) {
-		return "an answer of almost the same size, but not identical. Read both with http_request (account=first, account=second) before reporting", true
+	return reporting.CrossAccountProof, matchProven
+}
+
+// sameObject reports whether other is the answer that first is. Pages carry a
+// token or a time that differs on every request, so when the two are not
+// identical, again shows which parts change without a change of account.
+func sameObject(first, other *httpclient.RawResponse, again func() *httpclient.RawResponse) bool {
+	if (first.Truncated || other.Truncated) && first.BodyLen != other.BodyLen {
+		return false
 	}
-	return verdict, true
+	a, b := string(bytes.TrimSpace(first.Body)), string(bytes.TrimSpace(other.Body))
+	if a == b {
+		return true
+	}
+	repeated := again()
+	return isSuccess(repeated) && sameApartFromChanges(a, string(bytes.TrimSpace(repeated.Body)), b)
+}
+
+// hasData reports whether an answer holds anything at all. Two accounts that
+// both get an empty list get the same answer, each its own.
+func hasData(body []byte) bool {
+	body = bytes.TrimSpace(body)
+	var value any
+	if json.Unmarshal(body, &value) != nil {
+		return len(body) > 0
+	}
+	var filled func(any) bool
+	filled = func(value any) bool {
+		switch v := value.(type) {
+		case map[string]any:
+			for _, item := range v {
+				if filled(item) {
+					return true
+				}
+			}
+			return false
+		case []any:
+			return slices.ContainsFunc(v, filled)
+		}
+		return value != nil && value != "" && value != false && value != float64(0)
+	}
+	return filled(value)
 }
 
 // bodiesEquivalent reports whether two response bodies represent the same

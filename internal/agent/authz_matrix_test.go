@@ -2,14 +2,18 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
+	"github.com/xalgord/xalgorix/v4/internal/tools"
 	"github.com/xalgord/xalgorix/v4/internal/tools/httpclient"
+	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
 // authzTestServer returns a server with a /broken endpoint (no authorization
@@ -48,7 +52,7 @@ func newAuthzAgent(t *testing.T, allowLocal bool) *Agent {
 	}
 }
 
-func TestAuthzMatrixDetectsBrokenAccessControl(t *testing.T) {
+func TestAuthzMatrixRecordsEveryMatch(t *testing.T) {
 	srv := authzTestServer()
 	defer srv.Close()
 	ag := newAuthzAgent(t, true)
@@ -60,8 +64,8 @@ func TestAuthzMatrixDetectsBrokenAccessControl(t *testing.T) {
 	if res.Error != "" {
 		t.Fatalf("unexpected tool error: %s", res.Error)
 	}
-	if !strings.Contains(res.Output, "likely broken access control") {
-		t.Fatalf("expected a broken-access-control verdict, got:\n%s", res.Output)
+	if !strings.Contains(res.Output, "SAME answer without signing in") {
+		t.Fatalf("expected the signed-out match to be named, got:\n%s", res.Output)
 	}
 	if got, _ := res.Metadata["recorded_hypotheses"].(int); got != 2 {
 		t.Fatalf("expected 2 recorded hypotheses (role B + anonymous), got %v", res.Metadata["recorded_hypotheses"])
@@ -200,8 +204,8 @@ func TestAuthzMatrixRunsWithIngestedSession(t *testing.T) {
 	if strings.Contains(res.Output, "at least two identities") {
 		t.Fatalf("expected the matrix to run with an ingested session, got:\n%s", res.Output)
 	}
-	if !strings.Contains(res.Output, "likely broken access control") {
-		t.Fatalf("expected a broken-access-control verdict, got:\n%s", res.Output)
+	if !strings.Contains(res.Output, "SAME answer without signing in") {
+		t.Fatalf("expected the signed-out match to be named, got:\n%s", res.Output)
 	}
 	if got, _ := res.Metadata["recorded_hypotheses"].(int); got != 1 {
 		t.Fatalf("expected 1 recorded hypothesis (anonymous vs ingested role A), got %v", res.Metadata["recorded_hypotheses"])
@@ -279,5 +283,133 @@ func TestAuthzMatrixTwoIngestedAccounts(t *testing.T) {
 	}
 	if !contains(roles, "role-b") {
 		t.Fatalf("expected a role-b hypothesis, got roles %v", roles)
+	}
+}
+
+// Only an answer that belongs to the other account verifies a report. A page
+// that is public, or that shows each account its own data, matches as well: it
+// stays a lead, and its report goes to the independent verifier.
+func TestAuthzMatrixProof(t *testing.T) {
+	page := strings.Repeat("<p>text that is the same on every visit</p>", 40)
+	var visits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		visit := visits.Add(1)
+		switch r.URL.Path {
+		case "/public":
+			_, _ = fmt.Fprint(w, page)
+			return
+		case "/public-token":
+			_, _ = fmt.Fprintf(w, "%s<input name=csrf value=%032d>", page, visit)
+			return
+		case "/public-name":
+			_, _ = fmt.Fprintf(w, "%s<nav>Hello %s</nav>", page, map[string]string{"": "guest", "Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth])
+			return
+		case "/busy":
+			if auth == "" {
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+				return
+			}
+			_, _ = fmt.Fprint(w, page)
+			return
+		}
+		if auth == "" {
+			http.Error(w, "sign in", http.StatusUnauthorized)
+			return
+		}
+		const order = `{"order":1042,"owner":"alice","address":"1 Main Street"}`
+		switch r.URL.Path {
+		case "/own-name":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth])
+		case "/own-name-token":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1><input name=csrf value=%032d>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth], visit)
+		case "/empty":
+			_, _ = fmt.Fprint(w, `{"orders":[],"total":0,"next":null}`)
+		case "/idor":
+			_, _ = fmt.Fprint(w, order)
+		case "/idor-token":
+			_, _ = fmt.Fprintf(w, "%s%s<input name=csrf value=%032d>", page, order, visit)
+		}
+	}))
+	defer srv.Close()
+
+	for _, test := range []struct {
+		path, method string
+		proven       bool
+	}{
+		{"/idor", "GET", true},
+		{"/idor", "POST", true},
+		{"/idor-token", "GET", true},
+		{"/idor-token", "POST", false}, // not sent again to learn what changes
+		{"/public", "GET", false},
+		{"/public-token", "GET", false},
+		{"/public-name", "GET", false},
+		{"/own-name", "GET", false},
+		{"/own-name-token", "GET", false},
+		{"/empty", "GET", false},
+		{"/busy", "GET", false},
+	} {
+		t.Run(test.method+test.path, func(t *testing.T) {
+			ag := newAuthzAgent(t, true)
+			scanctx.Activate(ag.scanCtx)
+			defer scanctx.Deactivate(ag.scanCtx.ID)
+			defer reporting.CleanupContext(ag.scanCtx.ID)
+			asked := 0
+			reporting.SetFindingVerifier(ag.scanCtx.ID, func(reporting.VerificationRequest) reporting.VerificationVerdict {
+				asked++
+				return reporting.VerificationVerdict{Inconclusive: true, Reason: "no second account"}
+			})
+
+			before := visits.Load()
+			res, err := ag.authzMatrixTool(map[string]string{"url": srv.URL + test.path, "method": test.method, "parameter": "id"})
+			if err != nil || res.Error != "" {
+				t.Fatalf("authz_matrix: %v %s", err, res.Error)
+			}
+			if sent := visits.Load() - before; test.method != "GET" && sent != 3 {
+				t.Errorf("an action was sent %d times for 3 identities", sent)
+			}
+			var lead scanctx.Hypothesis
+			for _, h := range ag.scanCtx.Ledger.All() {
+				if h.Role == "role-b" {
+					lead = h
+				}
+			}
+			if lead.ID == "" {
+				t.Fatalf("no lead was kept:\n%s", res.Output)
+			}
+			if got := strings.Contains(res.Output, reporting.CrossAccountProof); got != test.proven {
+				t.Errorf("proven=%v want=%v:\n%s", got, test.proven, res.Output)
+			}
+
+			reg := tools.NewRegistry()
+			reg.SetScanContextID(ag.scanCtx.ID)
+			reporting.Register(reg)
+			report, err := reg.Execute("report_vulnerability", map[string]string{
+				"title": "IDOR on the order page", "severity": "high", "cwe_id": "CWE-639",
+				"target": srv.URL, "endpoint": test.path, "method": test.method, "hypothesis_id": lead.ID,
+				"description":         "The second account gets the first account's page.",
+				"exploitation_proof":  "The second account got the same page as the first account, with the first account's data.",
+				"verification_method": "data_extracted",
+			})
+			if err != nil || report.Metadata["vuln_id"] == nil {
+				t.Fatalf("the report was not saved: %v %+v", err, report)
+			}
+			if report.Metadata["verified"] != test.proven || (asked == 0) != test.proven {
+				t.Errorf("verified=%v, verifier asked %d times, want proven=%v:\n%s", report.Metadata["verified"], asked, test.proven, report.Output)
+			}
+		})
+	}
+}
+
+func TestAccessAnswerHasData(t *testing.T) {
+	for body, want := range map[string]bool{
+		"": false, "  \n": false, "[]": false, "{}": false, "null": false, "0": false,
+		`{"items":[],"total":0,"next":null,"more":false,"note":""}`: false,
+		`[[],{}]`:              false,
+		`{"items":[{"id":7}]}`: true, `{"status":"ok"}`: true, `true`: true, "plain text": true,
+	} {
+		if got := hasData([]byte(body)); got != want {
+			t.Errorf("hasData(%q) = %v", body, got)
+		}
 	}
 }
