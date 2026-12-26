@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/auth"
@@ -3573,14 +3574,10 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 // handleVersion returns the current Xalgorix version
 func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	ai := s.versionAIStatus(r.Context())
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"version": Version,
-		"ai": map[string]any{
-			"configured": s.cfg.APIKey != "" && s.cfg.LLM != "",
-			"provider":   llmProviderLabel(s.cfg.LLM, s.cfg.APIBase),
-			"model":      s.cfg.LLM,
-			"gateway":    llmGatewayName(s.cfg.LLM, s.cfg.APIBase),
-		},
+		"ai":      ai,
 	})
 }
 
@@ -4006,8 +4003,123 @@ func logMemStats(label string) {
 	)
 }
 
-func llmProviderLabel(model, apiBase string) string {
-	provider := llmProviderKey(model, apiBase)
+type versionAIStatusInfo struct {
+	Configured bool   `json:"configured"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	Gateway    string `json:"gateway"`
+}
+
+func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
+	s.settingsMu.Lock()
+	var llmModel, llmProvider, llmProfile, apiBase, apiKey string
+	var apiKeys []string
+	if s.cfg != nil {
+		llmModel = strings.TrimSpace(s.cfg.LLM)
+		llmProvider = strings.TrimSpace(s.cfg.LLMProvider)
+		llmProfile = strings.TrimSpace(s.cfg.LLMProfile)
+		apiBase = strings.TrimSpace(s.cfg.APIBase)
+		apiKey = strings.TrimSpace(s.cfg.APIKey)
+		apiKeys = append([]string(nil), s.cfg.APIKeys...)
+	}
+	s.settingsMu.Unlock()
+
+	providerKey := llmProviderKey(llmModel, apiBase, llmProvider, llmProfile)
+	configured := s.isLLMConfigured(ctx, llmModel, llmProvider, llmProfile, apiBase, apiKey, apiKeys)
+
+	return versionAIStatusInfo{
+		Configured: configured,
+		Provider:   llmProviderLabel(providerKey),
+		Model:      llmModel,
+		Gateway:    llmGatewayName(providerKey),
+	}
+}
+
+func isAbsoluteHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme == "http" || scheme == "https"
+}
+
+func providerAllowsNoAuthByID(providerID string) bool {
+	entry, ok := providers.LookupBuiltin(providerID)
+	if !ok {
+		return false
+	}
+	for _, method := range entry.AuthMethods {
+		if method == "none" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isLLMConfigured(ctx context.Context, model, explicitProvider, profileKey, apiBase, apiKey string, apiKeys []string) bool {
+	if model == "" {
+		return false
+	}
+
+	// Active profile pointer (XALGORIX_LLM_PROFILE): verify the profile exists
+	// and holds usable credentials (e.g. OAuth token not needing reauth, API key,
+	// or a custom self-hosted endpoint URL).
+	if profileKey != "" {
+		if s.profiles == nil {
+			return false
+		}
+		prof, ok, err := s.profiles.Get(ctx, profileKey)
+		if err != nil || !ok {
+			return false
+		}
+		switch prof.Type {
+		case auth.OAuth:
+			return !prof.RequiresReauth && strings.TrimSpace(prof.AccessToken) != ""
+		case auth.APIKey:
+			if strings.TrimSpace(prof.APIKey) != "" {
+				return true
+			}
+			if strings.EqualFold(prof.Provider, "custom") {
+				effectiveBase := strings.TrimSpace(prof.APIBaseOverride)
+				if effectiveBase == "" {
+					effectiveBase = apiBase
+				}
+				return isAbsoluteHTTPURL(effectiveBase)
+			}
+			return false
+		default:
+			return false
+		}
+	}
+
+	// Direct API key or API key pool configured.
+	if apiKey != "" {
+		return true
+	}
+	for _, k := range apiKeys {
+		if strings.TrimSpace(k) != "" {
+			return true
+		}
+	}
+
+	// Credential-free catalog providers (e.g. Ollama, LM Studio, vLLM, SGLang)
+	// work without an API key, matching Config.Validate and compositeResolver.
+	providerID := llmProviderKey(model, apiBase, explicitProvider, "")
+	if providerAllowsNoAuthByID(providerID) {
+		return true
+	}
+
+	// Self-hosted custom endpoints (e.g. llama.cpp or another local
+	// OpenAI-compatible server) configured via XALGORIX_API_BASE without an API key.
+	if providerID == "custom" && isAbsoluteHTTPURL(apiBase) {
+		return true
+	}
+
+	return false
+}
+
+func llmProviderLabel(provider string) string {
 	switch provider {
 	case "vercel":
 		return "Vercel AI Gateway"
@@ -4032,22 +4144,35 @@ func llmProviderLabel(model, apiBase string) string {
 	case "":
 		return "Not configured"
 	default:
-		return strings.ToUpper(provider[:1]) + provider[1:]
+		if entry, ok := providers.LookupBuiltin(provider); ok && entry.DisplayName != "" {
+			return entry.DisplayName
+		}
+		r, size := utf8.DecodeRuneInString(provider)
+		return strings.ToUpper(string(r)) + provider[size:]
 	}
 }
 
-func llmGatewayName(model, apiBase string) string {
-	if llmProviderKey(model, apiBase) == "vercel" {
+func llmGatewayName(provider string) string {
+	if provider == "vercel" {
 		return "vercel"
 	}
 	return ""
 }
 
-func llmProviderKey(model, apiBase string) string {
+func llmProviderKey(model, apiBase, explicitProvider, profileKey string) string {
 	model = strings.ToLower(strings.TrimSpace(model))
 	apiBase = strings.ToLower(strings.TrimSpace(apiBase))
 	if strings.Contains(apiBase, "vercel") || strings.HasPrefix(model, "vercel/") {
 		return "vercel"
+	}
+	if idx := strings.IndexByte(profileKey, ':'); idx > 0 {
+		candidate := strings.ToLower(strings.TrimSpace(profileKey[:idx]))
+		if candidate != "" {
+			return candidate
+		}
+	}
+	if explicit := strings.ToLower(strings.TrimSpace(explicitProvider)); explicit != "" {
+		return explicit
 	}
 	if idx := strings.Index(model, "/"); idx > 0 {
 		candidate := model[:idx]
@@ -4074,6 +4199,8 @@ func llmProviderKey(model, apiBase string) string {
 		return "zai-coding-plan"
 	case strings.Contains(apiBase, "api.z.ai"):
 		return "zai"
+	case isAbsoluteHTTPURL(apiBase):
+		return "custom"
 	case model != "":
 		return model
 	default:
