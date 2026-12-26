@@ -2415,6 +2415,89 @@ func TestHasConcreteImpact(t *testing.T) {
 	}
 }
 
+// A proof word inside another word, name or header is not proof. The same word
+// on its own is, also right behind an escape in quoted output.
+func TestProofWordsInsideOtherWords(t *testing.T) {
+	for _, s := range []string{
+		"GET /download?uuid=7dd61600 returned 200",
+		"the page lists guid=860c17a1 and logid=984151",
+		"GET /profile?uid=42&gid=7 returned the profile",
+		`<div data-uid="42">`,
+		"webroot: /srv/www, docroot: /srv/www/public",
+		"the response calls showErrorToast('saved')",
+		`{"yoast_head":"<title>Home</title>"}`,
+		"X-Pingback: https://blog.example.test/xmlrpc.php",
+		"served by aurora-01.example.test",
+	} {
+		if HasConcreteImpact(s) {
+			t.Errorf("a word inside another word counted as proof: %q", s)
+		}
+	}
+	for _, s := range []string{
+		"uid=33(www-data) gid=33(www-data)",
+		"output: uid=0 gid=0",
+		`{"output":"\nuid=1000 gid=1000"}`,
+		`{"output":"\u003cpre\u003euid=1000"}`,
+		"ping%0auid=1000",
+		"ll_fpm-fcgi_uid=33(www-data)",
+		"root:x:0:0:root:/root:/bin/sh",
+		`"content":"\nroot:*:0:0:"`,
+		"abc123.oast.fun was requested",
+		"OAST hit from the target",
+		"token.oastify.com was requested",
+		"a pingback arrived from the target",
+		"ORA-00933: command not properly ended",
+		`{"error":"\nORA-01756"}`,
+	} {
+		if !HasConcreteImpact(s) {
+			t.Errorf("proof not recognized: %q", s)
+		}
+	}
+	if LooksLikeSQLError("served by aurora-01.example.test") {
+		t.Error("a host name was taken for an Oracle error")
+	}
+}
+
+func TestCodeExecutionSignalNeedsWholeWords(t *testing.T) {
+	for _, s := range []string{
+		"Another user's file is returned by /download?uuid=7dd61600",
+		"The page loads a script from any address (an external resource)",
+	} {
+		if codeExecutionSignal("Finding", s) {
+			t.Errorf("taken for code execution: %q", s)
+		}
+	}
+	for _, s := range []string{"RCE in the export", "unauthenticated RCE", "Code injection (RCE)", "the response shows uid=0(root)"} {
+		if !codeExecutionSignal(s, "") {
+			t.Errorf("not taken for code execution: %q", s)
+		}
+	}
+
+	// Two different findings on one endpoint both stay.
+	existing := []Vulnerability{{
+		ID: "XALG-1", Title: "Broken access control on file download", CWE: "CWE-639",
+		Description: "GET /download?uuid=1 returns another user's file",
+		Target:      "https://app.example.test", Endpoint: "/download",
+	}}
+	if _, msg, dup := findDuplicateVulnerability(existing, "Reflected XSS on file download",
+		"GET /download?uuid=<script> is written into the page", "", "CWE-79",
+		"https://app.example.test", "/download"); dup {
+		t.Errorf("a different finding was dropped as a duplicate: %s", msg)
+	}
+}
+
+func TestSQLInjectionProofThatNamesASource(t *testing.T) {
+	check := func(proof string) string {
+		return checkClaimConsistency("SQL injection in search", "CWE-89", "data_extracted", "", "high", "", proof)
+	}
+	if msg := check("a true condition returns all rows from the resource, a false one returns none"); msg != "" {
+		t.Errorf("\"resource\" was taken for a report of code execution: %s", msg)
+	}
+	if msg := check("the table was read through the RCE"); msg == "" {
+		t.Error("a table read through code execution counted as SQL injection")
+	}
+}
+
 // TestReportVuln_OptionalParamsHandledByGates verifies that after demoting
 // exploitation_proof / verification_method / cvss from registry-required to
 // optional, the tool's own severity-aware gates take over:

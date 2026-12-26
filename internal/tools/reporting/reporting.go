@@ -40,6 +40,11 @@ var standaloneRCERe = regexp.MustCompile(`(?:^|[^a-z0-9])rce(?:$|[^a-z0-9])`)
 // pentest shorthand still matches ("lfi2rce", "ssti2rce", "rce1"), and an
 // optional plural "s" is allowed ("rces").
 var exploitationAcronymRe = regexp.MustCompile(`(?:^|[^a-z])(?:rce|sqli|lfi|rfi|ssti)s?(?:$|[^a-z])`)
+
+// rceWordRe matches "rce" on its own, by the same rule. codeExecutionAcronymRe
+// is narrower: it leaves out names such as "/rce" and "pre-rce".
+var rceWordRe = regexp.MustCompile(`(?:^|[^a-z])rces?(?:$|[^a-z])`)
+var codeExecutionAcronymRe = regexp.MustCompile(`^rce| rce|[^a-z]rce\)`)
 var sourceMapSecretValueRe = regexp.MustCompile(`(?i)(?:AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:ghp|github_pat|xox[baprs]|sk_live)_[A-Za-z0-9_-]{12,}|(?:password|passwd|client_secret|api[_-]?key|secret[_-]?key|database_url)\s*[:=]\s*["'][^"'\r\n]{12,}["'])`)
 var unixIdentityOutputRe = regexp.MustCompile(`(?i)\buid=\d+\([^)]+\)(?:\s+gid=\d+\([^)]+\))?`)
 var unixPasswdRootLineRe = regexp.MustCompile(`(?m)^root:[^:\r\n]*:0:0:`)
@@ -1379,15 +1384,17 @@ func findDuplicateVulnerabilityWithRetry(existing []Vulnerability, title, descri
 func codeExecutionSignal(title, description string) bool {
 	lower := strings.ToLower(title + " " + description)
 	for _, marker := range []string{
-		"remote code execution", " rce", "rce)", "code execution", "command injection",
+		"remote code execution", "code execution", "command injection",
 		"os command", "eval(", "__import__", "system(", "popen(", "shell_exec",
-		"exec(", "uid=0", "uid=", "whoami", "commands as root", "arbitrary code",
+		"exec(", "whoami", "commands as root", "arbitrary code",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	return strings.HasPrefix(lower, "rce")
+	// Not "resource)" or "uuid=": two different findings on one endpoint would
+	// be merged as the same code execution, and one of them lost.
+	return codeExecutionAcronymRe.MatchString(lower) || containsProofWord(lower, []string{"uid="})
 }
 
 // findUpgradeableVulnerabilityIndex identifies an unverified candidate that a
@@ -1950,7 +1957,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 			"syntax error", "sqlstate", "ora-0", "' or 1=1", "' or '1'='1", "sleep(", "pg_sleep",
 			"benchmark(", "waitfor delay", "extractvalue", "updatexml", "error-based", "boolean-based",
 			"time-based", "differential")
-		rceProvenance := anyContains(lp, "rce", "eval(", "exec(", "command injection", "command execution",
+		rceProvenance := rceWordRe.MatchString(lp) || anyContains(lp, "eval(", "exec(", "command injection", "command execution",
 			"reverse shell", "web shell", "webshell", "code injection", "via the rce", "using the rce",
 			"from the rce", "os command")
 		if rceProvenance && !sqliNative {
@@ -3418,9 +3425,38 @@ var dbmsErrorSignatures = []string{
 // dbmsErrorSignatures) — i.e. the response looks like a database engine choked on
 // a malformed query, the hallmark of error-based SQL injection.
 func LooksLikeSQLError(text string) bool {
-	lower := strings.ToLower(text)
-	for _, sig := range dbmsErrorSignatures {
-		if strings.Contains(lower, sig) {
+	return containsProofWord(strings.ToLower(text), dbmsErrorSignatures)
+}
+
+// proofWordRes holds the proof words that also occur inside ordinary words and
+// names: "uid=" in "uuid=", "root:" in "webroot:", "oast" in "toast", "ora-0"
+// in "aurora-01", "pingback" in the "X-Pingback" header. They count only where
+// a word starts. A "uid=" that names a request parameter does not count either.
+//
+// Quoted output often has an escape directly in front, as in "\nuid=0" or
+// "%0Auid=0", whose last character is not part of the word. Output that can be
+// nothing else, such as "uid=0(root)", counts wherever it is.
+var proofWordRes = func() map[string]*regexp.Regexp {
+	const escape = `\\[abefnrtv0]|\\u[0-9a-f]{4}|\\x[0-9a-f]{2}|%[0-9a-f]{2}`
+	starts := func(notAfter, word string) string { return `(?:^|[^` + notAfter + `]|` + escape + `)` + word }
+	return map[string]*regexp.Regexp{
+		"uid=":     regexp.MustCompile(starts(`a-z0-9_?&-`, `uid=`) + `|uid=\d+\(`),
+		"gid=":     regexp.MustCompile(starts(`a-z0-9_?&-`, `gid=`) + `|gid=\d+\(`),
+		"root:":    regexp.MustCompile(starts(`a-z0-9_-`, `root:`) + `|root:[^:\s]*:0:0:`),
+		"pingback": regexp.MustCompile(starts(`a-z0-9_-`, `pingback`)),
+		"ora-0":    regexp.MustCompile(starts(`a-z0-9`, `ora-0`)),
+		"oast":     regexp.MustCompile(starts(`a-z`, `oast`)),
+	}
+}()
+
+// containsProofWord reports whether the lowercased text contains one of words,
+// each as proofWordRes asks for it.
+func containsProofWord(lower string, words []string) bool {
+	for _, word := range words {
+		if !strings.Contains(lower, word) {
+			continue
+		}
+		if re := proofWordRes[word]; re == nil || re.MatchString(lower) {
 			return true
 		}
 	}
@@ -3485,13 +3521,7 @@ var reproducedImpactIndicators = append([]string{
 // — NOT the looser hasStrongEvidence — to auto-confirm from its own re-test
 // output, so a stray Set-Cookie on a login page can never validate a finding.
 func HasConcreteImpact(text string) bool {
-	lower := strings.ToLower(text)
-	for _, ind := range reproducedImpactIndicators {
-		if strings.Contains(lower, ind) {
-			return true
-		}
-	}
-	return false
+	return containsProofWord(strings.ToLower(text), reproducedImpactIndicators)
 }
 
 // hasStrongEvidence checks if the proof actually contains meaningful exploitation evidence.
@@ -3517,10 +3547,8 @@ func hasStrongEvidence(severity, proof, description string) bool {
 	}
 
 	// Impact-based indicators — concrete exploitation OUTCOMES only.
-	for _, ind := range concreteImpactIndicators {
-		if strings.Contains(lowerProof, ind) {
-			return true
-		}
+	if containsProofWord(lowerProof, concreteImpactIndicators) {
+		return true
 	}
 
 	// If proof references concrete impact in the description
