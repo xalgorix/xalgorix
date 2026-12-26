@@ -20,7 +20,7 @@
 #           -e XALGORIX_LLM=openai/gpt-5.6 \
 #           -e XALGORIX_API_KEY=your_provider_api_key \
 #           -v xalgorix-data:/data \
-#           ghcr.io/xalgord/xalgorix:latest
+#           xalgord/xalgorix:latest
 #
 # --privileged gives the toolset the same host-like access it has when run
 # natively as root. Docker's DEFAULT sandbox drops capabilities (NET_ADMIN, …)
