@@ -2294,6 +2294,11 @@ func ledgerBlindXSSProof(contextID, hypothesisID, target, endpoint string) strin
 	}, hypothesisID, target, endpoint)
 }
 
+// CrossAccountProof is the verdict of authz_matrix that proves broken access
+// control: an account got another account's answer, which signed-out visitors
+// do not get.
+const CrossAccountProof = "SAME successful response as the authorized identity, which signed-out visitors do not get: broken access control"
+
 // ledgerProof is ledgerVerifierProof for the evidence that accept allows; nil
 // allows all.
 func ledgerProof(contextID, class string, accept func(scanctx.Evidence) bool, selectors ...string) string {
@@ -2338,17 +2343,11 @@ func ledgerProof(contextID, class string, accept func(scanctx.Evidence) bool, se
 			if !ev.EngineExploit() || strings.TrimSpace(ev.Summary) == "" || (accept != nil && !accept(ev)) {
 				continue
 			}
-			s := strings.ToLower(ev.Summary)
-			switch {
-			case ev.Source != "authz_matrix":
-				return ev.Summary
-			case strings.Contains(s, "broken access control"):
-				// authz_matrix's HIGH-confidence signal only: a lower identity got
-				// the SAME successful response as the authorized baseline (its
-				// exploit summary says "broken access control"). Its weaker
-				// heuristic ("accessible while the baseline was not successful —
-				// verify") is deliberately NOT treated as proof, because that can
-				// simply be the other identity's own object.
+			// authz_matrix records every match as a lead. A page that is public,
+			// or that shows each account its own data, matches as well, so only
+			// the verdict it keeps for one account's data in another's hands is
+			// proof. The rest goes to the independent verifier.
+			if ev.Source != "authz_matrix" || strings.Contains(ev.Summary, CrossAccountProof) {
 				return ev.Summary
 			}
 		}
