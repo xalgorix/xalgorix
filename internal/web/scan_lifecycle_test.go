@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xalgord/xalgorix/v4/internal/config"
 )
 
 // A deleted instance (removed from the map mid-run) must be treated as
@@ -266,13 +268,22 @@ func TestStopReqGlobalFlagDoesNotInterruptPendingScan(t *testing.T) {
 // control plane) as "running", producing a SaaS=running / worker=pending
 // desync whenever the worker was at its concurrency cap.
 func TestHandleScanAckIsPendingNotStarted(t *testing.T) {
-	s := newTestServer(t, nil)
-	// handleScan runs the scan in a detached goroutine that keeps writing under
-	// s.dataDir after this test returns; use a best-effort-cleaned data dir so
-	// that late write can't fail t.TempDir's strict cleanup.
-	bestEffortDataDir(t, s)
+	// handleScan acks and then really starts the scan, which this test stops
+	// once the ack is checked. Until then it gets an LLM endpoint that refuses
+	// at once and a target under .invalid, which never resolves: the only
+	// traffic leaving this machine is the DNS lookup of that name. It used to
+	// scan example.com with the default provider's API and run on after the
+	// test. The data dir keeps its strict cleanup, which fails if the scan
+	// still writes after waitForRunExit.
+	llmStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"test stub accepts no key"}}`))
+	}))
+	t.Cleanup(llmStub.Close)
+	s := newTestServer(t, &config.Config{LLM: "custom/test-model", APIBase: llmStub.URL + "/v1", APIKey: "test-key"})
 
-	body := `{"targets":["https://example.com"],"scan_mode":"quick"}`
+	body := `{"targets":["https://scan-ack.invalid"],"scan_mode":"quick"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/scan", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -289,8 +300,25 @@ func TestHandleScanAckIsPendingNotStarted(t *testing.T) {
 		t.Errorf("ack status = %q, want \"pending\" (must reflect queued state, not \"started\")", resp["status"])
 	}
 	if resp["instance_id"] == "" {
-		t.Error("ack must include an instance_id")
+		t.Fatal("ack must include an instance_id")
 	}
+
+	// Stop the scan and wait for its run to end.
+	id := resp["instance_id"]
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		s.instancesMu.RLock()
+		_, ok := s.instances[id]
+		s.instancesMu.RUnlock()
+		if ok {
+			break
+		}
+	}
+	stop := httptest.NewRecorder()
+	s.handleInstanceAction(stop, httptest.NewRequest(http.MethodPost, "/api/instances/"+id+"/stop", nil))
+	if stop.Code != http.StatusOK {
+		t.Errorf("stop code = %d body=%s", stop.Code, stop.Body.String())
+	}
+	waitForRunExit(t, s, id)
 }
 
 // Regression: a single-target scan interrupted by server shutdown (SIGTERM / restart)

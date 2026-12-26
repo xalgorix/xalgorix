@@ -1,6 +1,8 @@
 package web
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -319,47 +321,30 @@ func TestCheckAndRunSchedules(t *testing.T) {
 	}
 	s.schedulesMu.RUnlock()
 
-	// Wait briefly to let the goroutine register the scan instance
-	time.Sleep(100 * time.Millisecond)
-
-	s.instancesMu.RLock()
-	defer s.instancesMu.RUnlock()
-
-	// Check that we have exactly one instance registered (from the due schedule)
-	if len(s.instances) != 1 {
-		t.Errorf("expected 1 registered scan instance, got %d", len(s.instances))
-	}
-
-	// The schedule-launched scan keeps writing records into the TempDir-backed
-	// data directory from its own goroutine. t.TempDir's RemoveAll cleanup races
-	// with those writes ("unlinkat ... directory not empty" flakes in CI), so
-	// drain the instance to a terminal state before cleanup is allowed to run.
-	// Status is guarded by the per-instance mutex (not instancesMu), so each
-	// read takes instance.mu — reading it under instancesMu alone trips the race
-	// detector against runMultiScan's terminal write.
-	s.instancesMu.RUnlock()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	// The due schedule's scan runs in its own goroutine. Wait for it to
+	// register its instance (it holds its queue lock from then on).
+	var ids []string
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		s.instancesMu.RLock()
-		insts := make([]*ScanInstance, 0, len(s.instances))
-		for _, inst := range s.instances {
-			insts = append(insts, inst)
+		ids = ids[:0]
+		for id := range s.instances {
+			ids = append(ids, id)
 		}
 		s.instancesMu.RUnlock()
-		terminal := len(insts) > 0
-		for _, inst := range insts {
-			inst.mu.Lock()
-			st := inst.Status
-			inst.mu.Unlock()
-			if st == "running" || st == "queued" || st == "" {
-				terminal = false
-				break
-			}
-		}
-		if terminal {
+		if len(ids) > 0 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	s.instancesMu.RLock()
+	if len(ids) != 1 {
+		t.Errorf("expected 1 registered scan instance, got %d", len(ids))
+	}
+
+	// The run goes on writing into the TempDir-backed data directory after it
+	// reports a terminal status, and t.TempDir's cleanup raced those writes
+	// ("unlinkat ... directory not empty" in CI). Stop it, in case admission
+	// keeps it pending (a busy machine), and wait for the run to return.
+	for _, id := range ids {
+		s.handleInstanceAction(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/instances/"+id+"/stop", nil))
+		waitForRunExit(t, s, id)
+	}
 }
