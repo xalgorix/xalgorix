@@ -158,7 +158,7 @@ func (a *Agent) sessionCallbackLead(token, endpoint string, hits []oobsrv.Intera
 	const report = " A finding without such proof is marked for manual review, or turned down when nothing else supports it."
 	paths := a.oobSends.to(token)
 	if len(paths) == 0 {
-		return "None of this session's tools sent this callback address to the target in a call that names its URL and completed, so something else may have opened it. Send the payload with http_request or the browser, unencoded if the target accepts that, and check again." + report, ""
+		return "None of this session's tools sent this callback address to the target in a call that completed and named the endpoint (or typed the address into a page of the target), so something else may have opened it. Send the payload with http_request or the browser, unencoded if the target accepts that, and check again." + report, ""
 	}
 	if tallyOOB(hits).nonScannerHTTP == 0 {
 		return "Only a DNS lookup or a request from this computer arrived, and those also happen when the address is opened outside the target. Proof needs an HTTP request from another machine, so a target running on this computer cannot be proven this way." + report, ""

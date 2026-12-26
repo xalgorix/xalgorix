@@ -246,14 +246,14 @@ func TestToolSessionBrowserCallbackNeedsANavigation(t *testing.T) {
 		return call(t, s, "verify_oob", map[string]string{"token": token, "vuln_class": "blind-ssrf", "endpoint": "/import"})
 	}
 	if res := call(t, s, "browser_action", map[string]string{"command": "launch", "url": srv.URL + "/"}); res.Error != "" {
-		t.Fatalf("launch: %s", res.Error)
+		t.Skipf("no browser here: %s", res.Error)
 	}
 	payload := srv.URL + "/import?u=http://" + token + ".oast.test/"
 	if res := call(t, s, "browser_action", map[string]string{"command": "get_url", "url": payload}); res.Error != "" {
 		t.Fatalf("get_url: %s", res.Error)
 	}
-	if res := verify(); res.Metadata["oob_confirmed"] == true {
-		t.Errorf("an address in get_url's ignored url counted as sent: %s", res.Output)
+	if res := verify(); res.Metadata["oob_confirmed"] == true || !strings.Contains(res.Output, "None of this session's tools") {
+		t.Errorf("an address in get_url's ignored url counted as sent: %s%s", res.Output, res.Error)
 	}
 	if res := call(t, s, "browser_action", map[string]string{"command": "goto", "url": payload}); res.Error != "" {
 		t.Fatalf("goto: %s", res.Error)
