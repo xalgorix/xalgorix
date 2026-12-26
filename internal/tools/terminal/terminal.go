@@ -834,15 +834,11 @@ func IsolateCommand(contextID string, cmd *exec.Cmd, memLimitBytes int64) bool {
 	return isolateCommand(contextID, cmd, memLimitBytes)
 }
 
-// ApplyProcessLimitsToPID is the PID-based companion to
-// ApplyProcessLimitsWithLimit. It is intended for tools that spawn their
-// child process outside of os/exec (e.g. go-rod's Launcher, which manages
-// the Chromium subprocess internally and exposes only Launcher.PID()).
-// Call this immediately after the launcher reports a non-zero PID so the
-// kernel-side OOM and RLIMIT_AS protections track the lease's memory
-// ceiling for the whole Chromium process tree.
-func ApplyProcessLimitsToPID(pid int, memoryLimited bool, memLimitBytes int64) {
-	setProcessLimitsForPID(pid, memoryLimited, memLimitBytes)
+// PreferForOOMKill makes the kernel reap a child process before xalgorix when
+// memory runs out, without limiting how much it may use. It takes a PID for
+// tools that start their child outside of os/exec, such as go-rod's Launcher.
+func PreferForOOMKill(pid int) {
+	setProcessLimitsForPID(pid, false, 0)
 }
 
 // ActiveProcessCount returns the number of currently running processes.

@@ -777,30 +777,14 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 	}
 
-	// Apply OOM/RLIMIT_AS to the freshly spawned Chromium process tree so
-	// the lease's memory ceiling is enforced kernel-side (R4.4). go-rod's
-	// launcher manages Chromium outside of os/exec and exposes only the
-	// PID, so we use the PID-based companion to ApplyProcessLimitsWithLimit.
-	// The "active" lease is either the one this call just acquired or the
-	// one already cached on BrowserState from a previous launch in this
-	// scan — in both cases the same memory ceiling applies. isHeavy=true
-	// matches the python tool: Chromium is a memory-hungry subprocess and
-	// should be reaped before xalgorix under pressure.
-	pid := ln.PID()
-	if pid > 0 {
-		activeLease := lease
-		if activeLease == nil && bs != nil {
-			activeLease = bs.Lease()
-		}
-		var memLimitBytes int64
-		if activeLease != nil {
-			memLimitBytes = activeLease.MemoryLimitBytes()
-		} else {
-			memLimitBytes = resources.CurrentToolMemoryLimitBytes(false)
-		}
-		terminal.ApplyProcessLimitsToPID(pid, true, memLimitBytes)
+	// Under memory pressure the kernel should reap Chromium before xalgorix.
+	// XALGORIX_HEAVY_TOOL_MEM_LIMIT_MB is not applied to it: that limit caps
+	// address space, and Chromium reserves far more of it than it ever uses, so
+	// with the limit it exits before it answers.
+	if pid := ln.PID(); pid > 0 {
+		terminal.PreferForOOMKill(pid)
 	} else {
-		log.Printf("[browser] Skipping process-limit apply: launcher reported pid=0")
+		log.Printf("[browser] Cannot set the OOM score: launcher reported pid=0")
 	}
 
 	browserCtx := browserWaitContext(ctxID)

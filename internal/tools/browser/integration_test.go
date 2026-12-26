@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/xalgord/xalgorix/v4/internal/resources"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
 
@@ -64,6 +66,34 @@ func TestLaunch_WithURL(t *testing.T) {
 	out, _ := action(ctxID, map[string]string{"command": "get_url"})
 	if !strings.Contains(out, "example.com") {
 		t.Errorf("URL = %q, want contains 'example.com'", out)
+	}
+}
+
+// XALGORIX_HEAVY_TOOL_MEM_LIMIT_MB caps address space. Chromium cannot start
+// under such a cap, so it must not reach the browser.
+func TestLaunchWithToolMemoryLimit(t *testing.T) {
+	old := resources.HeavyToolMemLimitBytes
+	resources.HeavyToolMemLimitBytes = 4096 << 20
+	t.Cleanup(func() { resources.HeavyToolMemLimitBytes = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<title>limited</title>"))
+	}))
+	defer server.Close()
+
+	ctxID := "int-launch-memory-limit"
+	launchCtx(t, ctxID, server.URL)
+	if out, err := action(ctxID, map[string]string{"command": "execute_js", "code": "() => document.title"}); err != nil || !strings.Contains(out, "limited") {
+		t.Fatalf("page title = %q, %v", out, err)
+	}
+	s := getBrowserStoreByID(ctxID)
+	if s.lease.MemoryLimitBytes() <= 0 {
+		t.Fatal("the launch did not run with a tool memory limit, so this test shows nothing")
+	}
+	if runtime.GOOS == "linux" {
+		score, err := os.ReadFile(fmt.Sprintf("/proc/%d/oom_score_adj", s.browserLauncher.PID()))
+		if err != nil || strings.TrimSpace(string(score)) != "500" {
+			t.Errorf("OOM score = %q, %v; want 500, so that the browser is reaped before xalgorix", score, err)
+		}
 	}
 }
 
