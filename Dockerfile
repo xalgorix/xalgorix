@@ -55,9 +55,8 @@ COPY internal/web ./internal/web
 RUN cd webui && npm run build
 
 # ── Stage 2: build the Go binary + the latest Go security toolset ────────────
-# Go 1.26+ is required: projectdiscovery/httpx v1.10.0 declares `go >= 1.26`, so
-# a 1.25 builder makes `go install httpx@latest` fail (silently, via the `|| WARN`
-# in the tool loop) and the image ships without the ProjectDiscovery scanner.
+# This Go version builds the xalgorix binary. The tools below may need a newer one
+# and fetch it themselves (see GOTOOLCHAIN).
 FROM golang:1.26-bookworm AS gobuild
 # libpcap-dev is needed to compile naabu (CGO); git for module fetches.
 RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev git \
@@ -72,13 +71,21 @@ RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/xalgorix ./cmd/xalgorix/
 
 # Latest versions of the Go tools the engine knows how to auto-install
-# (packageMap → goTools), into /go/bin. Best-effort per tool so one flaky
-# module never fails the image; anything missing stays runtime-installable.
+# (packageMap → goTools), into /go/bin. Best-effort per tool (with one retry) so
+# one flaky module never fails the image; anything missing stays
+# runtime-installable. httpx and katana are the exception: the engine's recon is
+# built on them, and a missing httpx is NOT repaired at runtime because Kali's
+# Python `httpx` client answers to the same name. Without them the build stops.
+#
+# GOTOOLCHAIN=auto: the golang images set it to `local`, which makes `go install`
+# refuse any tool whose latest release needs a newer Go than this image has. With
+# `auto` Go downloads the version that tool asks for.
+#
 # NOTE: nuclei is deliberately NOT in this loop. It's the security-critical,
 # fast-moving scanner, so it's installed + template-synced in a dedicated,
 # cache-bustable layer in the runtime stage (see NUCLEI_VERSION/TOOLS_REFRESH
 # below) to guarantee a fresh engine + latest templates on every refreshed build.
-ENV GOBIN=/go/bin
+ENV GOBIN=/go/bin GOTOOLCHAIN=auto
 RUN set -eux; \
     for pkg in \
       github.com/projectdiscovery/httpx/cmd/httpx@latest \
@@ -106,9 +113,13 @@ RUN set -eux; \
       github.com/haccer/subjack@latest \
       github.com/securego/gosec/v2/cmd/gosec@latest \
       github.com/zricethezav/gitleaks/v8@latest \
-    ; do go install -v "$pkg" || echo "WARN: go install $pkg failed (installable at runtime)"; done; \
+    ; do go install -v "$pkg" || go install -v "$pkg" \
+      || echo "WARN: go install $pkg failed (installable at runtime)"; done; \
     CGO_ENABLED=1 go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest \
-      || echo "WARN: naabu build failed (installable at runtime)"
+      || echo "WARN: naabu build failed (installable at runtime)"; \
+    for tool in httpx katana; do \
+      [ -x "$GOBIN/$tool" ] || { echo "ERROR: $tool could not be installed" >&2; exit 1; }; \
+    done
 
 # ── Stage 3: runtime — Kali Linux, full toolset, runs as root ────────────────
 FROM kalilinux/kali-rolling
@@ -286,9 +297,9 @@ RUN echo "nuclei refresh token: ${TOOLS_REFRESH:-none}"; \
 # `httpx` CLI (the HTTP client) at /usr/bin/httpx that otherwise answers `httpx`
 # and breaks the engine's recon (unknown flags like -silent/-title). /root/go/bin
 # is already ahead of /usr/bin on PATH; also point the absolute path at the PD
-# binary so nothing falls back to the Python client.
-RUN if [ -x /root/go/bin/httpx ]; then ln -sf /root/go/bin/httpx /usr/bin/httpx; \
-    else echo "WARN: ProjectDiscovery httpx not baked into /root/go/bin"; fi
+# binary so nothing falls back to the Python client. The Python client rejects
+# -version, so the build stops here if it still answers.
+RUN ln -sf /root/go/bin/httpx /usr/bin/httpx && /usr/bin/httpx -version
 
 # Same story for nuclei: Kali's kali-tools-vulnerability metapackage installs an
 # (often older) nuclei at /usr/bin/nuclei. /root/go/bin is already ahead of
