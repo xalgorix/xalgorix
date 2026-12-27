@@ -50,7 +50,7 @@ type RawResponse struct {
 	Proto      string
 	Header     http.Header
 	Body       []byte
-	BodyLen    int  // bytes read: the whole body, or the cap + 1 when it was longer
+	BodyLen    int  // bytes read: the whole body, the cap + 1 when it was longer, or what arrived before a failed read (KeepPartialBody)
 	Truncated  bool // Body holds only the start of the answer: it was longer than the cap, or its read failed part-way (KeepPartialBody)
 	Elapsed    time.Duration
 }

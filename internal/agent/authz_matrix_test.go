@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -301,6 +302,13 @@ func TestAuthzMatrixProof(t *testing.T) {
 	// account's second visit carries a longer token, so the repeated answer
 	// is cut inside the name: "<h1>ali".
 	cutPad := strings.Repeat(page, httpclient.MaxBodyBytesHard/len(page)+1)[:httpclient.MaxBodyBytesHard-95]
+	cutAnswer := func(digits int) string {
+		return fmt.Sprintf("<input name=csrf value=%0*d>%s<h1>%s", digits, 1, cutPad, "alice")
+	}
+	if first, repeat := cutAnswer(32), cutAnswer(64); len(first) > httpclient.MaxBodyBytesHard ||
+		strings.LastIndex(repeat, "alice") >= httpclient.MaxBodyBytesHard || len(repeat) <= httpclient.MaxBodyBytesHard {
+		t.Fatalf("/own-name-cut: answers of %d and %d bytes do not cut the repeat inside the name at %d", len(first), len(repeat), httpclient.MaxBodyBytesHard)
+	}
 	names := map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}
 	var visits, firstAccountCuts atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -440,6 +448,51 @@ func TestAuthzMatrixProof(t *testing.T) {
 			}
 			if report.Metadata["verified"] != test.proven || (asked == 0) != test.proven {
 				t.Errorf("verified=%v, verifier asked %d times, want proven=%v:\n%s", report.Metadata["verified"], asked, test.proven, report.Output)
+			}
+		})
+	}
+}
+
+// In a tool session a lead is dropped when signed-out visitors are seen to get
+// the same answer. A signed-out answer that was not read to its end shows
+// neither that nor a refusal, unless what was read already rules it out.
+func TestAuthzMatrixCutOffSignedOutAnswer(t *testing.T) {
+	order := `{"order":1042,"owner":"alice","address":"1 Main Street","items":["one","two"]}`
+	long := strings.Repeat("<p>layout</p>", 1000)
+	answer := func(body string, cut bool) *httpclient.RawResponse {
+		return &httpclient.RawResponse{StatusCode: http.StatusOK, Status: "200 OK", Body: []byte(body), BodyLen: len(body), Truncated: cut}
+	}
+	for _, test := range []struct {
+		name               string
+		account, signedOut *httpclient.RawResponse
+		proven             bool
+	}{
+		{"cut short but already longer", answer(order, false), answer(long, true), true},
+		{"cut short within reach", answer(long, false), answer(long[:len(long)-50], true), false},
+		{"every answer cut short", answer(long, true), answer(long, true), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ag := newAuthzAgent(t, true)
+			ag.hostScope = &hostScope{}
+			results := []authzResult{
+				{identity: authzIdentity{label: "first account", role: "role-a"}, resp: test.account},
+				{identity: authzIdentity{label: "second account", role: "role-b"}, resp: test.account},
+				{identity: authzIdentity{label: "signed out", role: "anonymous"}, resp: test.signedOut},
+			}
+			u, _ := url.Parse("https://app.example/orders/1042")
+			res := ag.analyzeAuthzMatrix(u, "GET", "id", "", results, func(authzIdentity) *httpclient.RawResponse { return test.account })
+			if got := strings.Contains(res.Output, reporting.CrossAccountProof); got != test.proven {
+				t.Errorf("proven=%v want=%v:\n%s", got, test.proven, res.Output)
+			}
+			kept := false
+			for _, h := range ag.scanCtx.Ledger.All() {
+				kept = kept || h.Role == "role-b"
+			}
+			if !kept {
+				t.Errorf("the second account's lead was dropped:\n%s", res.Output)
+			}
+			if strings.Contains(res.Output, "signed-out visitors get it too") {
+				t.Errorf("a cut-off signed-out answer was called public:\n%s", res.Output)
 			}
 		})
 	}

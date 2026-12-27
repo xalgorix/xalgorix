@@ -348,6 +348,15 @@ func classifyAccess(baseline, other *httpclient.RawResponse) (verdict string, br
 // ToolSession, who has no engine prompt to explain it.
 const sessionAuthzDescription = "Tests access control: sends ONE request as the first account, as the second account if one is set up, and signed out, and compares the answers. Use it for one user reaching another's data (IDOR/BOLA) and for pages that forget to check the sign-in. Aim it at something only the first account should reach, such as its own order by id: if another account gets the same answer, access control is broken. What it finds is recorded as a lead with the proof. To read the answers themselves, use http_request with account=second or account=none."
 
+// longerThanEquivalent reports whether a cut-off answer whose start is partial
+// can no longer turn out equivalent to the complete answer full: it is already
+// longer than full and outside what bodiesEquivalent accepts, and its unread
+// rest can only make it longer.
+func longerThanEquivalent(partial, full []byte) bool {
+	partial, full = bytes.TrimSpace(partial), bytes.TrimSpace(full)
+	return len(partial) > len(full) && !bodiesEquivalent(partial, full)
+}
+
 // answerSize says how much of an answer was read.
 func answerSize(r *httpclient.RawResponse) string {
 	if r.Truncated {
@@ -378,14 +387,19 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 	if r.identity.role == "anonymous" {
 		return "SAME answer without signing in: either this is public, or its sign-in check is missing. Decide which before reporting", matchLead
 	}
-	refused := false
+	refused, signedOutCut := false, false
 	for _, other := range all {
 		if other.identity.role != "anonymous" || other.resp == nil {
 			continue
 		}
 		switch status := other.resp.StatusCode; {
+		case isSuccess(other.resp) && other.resp.Truncated && !r.resp.Truncated && longerThanEquivalent(other.resp.Body, r.resp.Body):
+			// Cut short, yet already too long to be this answer: the rest
+			// only adds to it.
+			refused = true
 		case isSuccess(other.resp) && (other.resp.Truncated || r.resp.Truncated):
-			// Too long to compare in full: neither public nor refused.
+			// Not read in full, so neither public nor refused.
+			signedOutCut = true
 		case isSuccess(other.resp):
 			if bodiesEquivalent(other.resp.Body, r.resp.Body) {
 				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", matchPublic
@@ -397,6 +411,8 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 		}
 	}
 	switch {
+	case !refused && signedOutCut:
+		return "SAME answer, but the signed-out answer was not read to its end, so it is unclear whether the page is public. Find out before reporting", matchLead
 	case !refused:
 		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", matchLead
 	case !hasData(r.resp.Body):
