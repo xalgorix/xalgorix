@@ -470,6 +470,10 @@ func TestAuthzMatrixCutOffSignedOutAnswer(t *testing.T) {
 		{"cut short but already longer", answer(order, false), answer(long, true), true},
 		{"cut short within reach", answer(long, false), answer(long[:len(long)-50], true), false},
 		{"every answer cut short", answer(long, true), answer(long, true), false},
+		// The read stops inside an ideographic space (E3 80 80) that ends the
+		// page: trimmed in full it is the same answer.
+		{"cut inside trailing white space", answer(order, false), answer(order+strings.Repeat(" ", 60)+string([]byte{0xe3, 0x80}), true), false},
+		{"cut inside a no-break space", answer(order, false), answer(order+strings.Repeat(" ", 60)+string([]byte{0xc2}), true), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ag := newAuthzAgent(t, true)

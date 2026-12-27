@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
@@ -353,6 +354,17 @@ const sessionAuthzDescription = "Tests access control: sends ONE request as the 
 // longer than full and outside what bodiesEquivalent accepts, and its unread
 // rest can only make it longer.
 func longerThanEquivalent(partial, full []byte) bool {
+	// A read cut inside a character leaves its first bytes, which TrimSpace
+	// does not take for white space even when the character is one (a
+	// no-break space, say), so they go first.
+	for n := 1; n <= utf8.UTFMax && n <= len(partial); n++ {
+		if start := len(partial) - n; utf8.RuneStart(partial[start]) {
+			if !utf8.FullRune(partial[start:]) {
+				partial = partial[:start]
+			}
+			break
+		}
+	}
 	partial, full = bytes.TrimSpace(partial), bytes.TrimSpace(full)
 	return len(partial) > len(full) && !bodiesEquivalent(partial, full)
 }
