@@ -45,8 +45,8 @@ type RawResponse struct {
 	Proto      string
 	Header     http.Header
 	Body       []byte
-	BodyLen    int // full body length observed before truncation
-	Truncated  bool
+	BodyLen    int  // bytes read: the whole body, or the cap + 1 when Truncated
+	Truncated  bool // the body was longer than the cap; Body holds only its start
 	Elapsed    time.Duration
 }
 

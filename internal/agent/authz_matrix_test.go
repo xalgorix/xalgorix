@@ -291,6 +291,13 @@ func TestAuthzMatrixTwoIngestedAccounts(t *testing.T) {
 // stays a lead, and its report goes to the independent verifier.
 func TestAuthzMatrixProof(t *testing.T) {
 	page := strings.Repeat("<p>text that is the same on every visit</p>", 40)
+	// long is over the default 50 KB that http_request reads, tooLong over
+	// the most authz_matrix reads.
+	long, tooLong := strings.Repeat(page, 40), strings.Repeat(page, 320)
+	if len(tooLong) <= httpclient.MaxBodyBytesHard || len(long) >= httpclient.MaxBodyBytesHard {
+		t.Fatalf("page sizes %d and %d do not straddle the %d byte cap", len(long), len(tooLong), httpclient.MaxBodyBytesHard)
+	}
+	names := map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}
 	var visits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
@@ -323,6 +330,14 @@ func TestAuthzMatrixProof(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth])
 		case "/own-name-token":
 			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1><input name=csrf value=%032d>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth], visit)
+		case "/own-name-long":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", long, names[auth])
+		case "/own-name-too-long":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", tooLong, names[auth])
+		case "/idor-long":
+			_, _ = fmt.Fprint(w, long+order)
+		case "/idor-too-long":
+			_, _ = fmt.Fprint(w, tooLong+order)
 		case "/empty":
 			_, _ = fmt.Fprint(w, `{"orders":[],"total":0,"next":null}`)
 		case "/idor":
@@ -346,6 +361,10 @@ func TestAuthzMatrixProof(t *testing.T) {
 		{"/public-name", "GET", false},
 		{"/own-name", "GET", false},
 		{"/own-name-token", "GET", false},
+		{"/own-name-long", "GET", false},     // each name comes after the first 50 KB
+		{"/own-name-too-long", "GET", false}, // and here after all that is read
+		{"/idor-long", "GET", true},
+		{"/idor-too-long", "GET", false}, // the unread rest could differ: a lead
 		{"/empty", "GET", false},
 		{"/busy", "GET", false},
 	} {

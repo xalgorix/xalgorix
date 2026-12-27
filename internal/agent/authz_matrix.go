@@ -132,6 +132,9 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 			Body:            body,
 			FollowRedirects: false, // observe 3xx→login as a restriction signal
 			TimeoutSec:      30,
+			// Answers are compared in full, so read as much as SendRaw
+			// allows. A longer answer is never proof (judgeMatch).
+			MaxBodyBytes: httpclient.MaxBodyBytesHard,
 		})
 	}
 	results := make([]authzResult, 0, len(identities))
@@ -386,6 +389,8 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 		return "SAME answer, but the signed-out request got no clear answer, so the page may simply be public. Run this again before reporting", matchLead
 	case !hasData(r.resp.Body):
 		return "SAME answer, but there is no data in it, so it shows nothing of the other account. Use an object that has data, or show what the request changed", matchLead
+	case baseline.Truncated || r.resp.Truncated:
+		return fmt.Sprintf("a similar answer, but longer than the %d bytes read, so it could not be compared in full and may be this account's own data. Read both answers and compare what they contain before reporting", httpclient.MaxBodyBytesHard), matchLead
 	case !sameObject(baseline, r.resp, again):
 		return "an answer of almost the same size, but not identical, so it may be this account's own data. Read both answers and compare what they contain before reporting", matchLead
 	}
@@ -394,9 +399,11 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 
 // sameObject reports whether other is the answer that first is. Pages carry a
 // token or a time that differs on every request, so when the two are not
-// identical, again shows which parts change without a change of account.
+// identical, again shows which parts change without a change of account. An
+// answer that was cut short is never the same object: the unread rest may hold
+// what differs, such as the account's own name.
 func sameObject(first, other *httpclient.RawResponse, again func() *httpclient.RawResponse) bool {
-	if (first.Truncated || other.Truncated) && first.BodyLen != other.BodyLen {
+	if first.Truncated || other.Truncated {
 		return false
 	}
 	a, b := string(bytes.TrimSpace(first.Body)), string(bytes.TrimSpace(other.Body))
