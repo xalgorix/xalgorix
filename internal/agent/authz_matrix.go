@@ -133,8 +133,10 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 			FollowRedirects: false, // observe 3xx→login as a restriction signal
 			TimeoutSec:      30,
 			// Answers are compared in full, so read as much as SendRaw
-			// allows. A longer answer is never proof (judgeMatch).
-			MaxBodyBytes: httpclient.MaxBodyBytesHard,
+			// allows. A longer answer, or one that stalls before its end,
+			// is kept but never proof (judgeMatch).
+			MaxBodyBytes:    httpclient.MaxBodyBytesHard,
+			KeepPartialBody: true,
 		})
 	}
 	results := make([]authzResult, 0, len(identities))
@@ -239,7 +241,7 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 
 	baselineDesc := "authorized baseline unavailable"
 	if baseline != nil {
-		baselineDesc = fmt.Sprintf("%s → status %d, %d bytes", baselineLabel, baseline.StatusCode, baseline.BodyLen)
+		baselineDesc = fmt.Sprintf("%s → status %d, %s", baselineLabel, baseline.StatusCode, answerSize(baseline))
 	}
 
 	l := a.ledger()
@@ -255,7 +257,7 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 		}
 		// The baseline identity is annotated, not compared to itself.
 		if r.identity.label == baselineLabel {
-			fmt.Fprintf(&b, "  • %s: status %d, %d bytes  [authorized baseline]\n", r.identity.label, r.resp.StatusCode, r.resp.BodyLen)
+			fmt.Fprintf(&b, "  • %s: status %d, %s  [authorized baseline]\n", r.identity.label, r.resp.StatusCode, answerSize(r.resp))
 			continue
 		}
 		verdict, broken, confidence := classifyAccess(baseline, r.resp)
@@ -271,7 +273,7 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 			// ToolSession keeps only the signed-out one.
 			broken = match != matchPublic || a.hostScope == nil
 		}
-		fmt.Fprintf(&b, "  • %s: status %d, %d bytes  → %s\n", r.identity.label, r.resp.StatusCode, r.resp.BodyLen, verdict)
+		fmt.Fprintf(&b, "  • %s: status %d, %s  → %s\n", r.identity.label, r.resp.StatusCode, answerSize(r.resp), verdict)
 
 		if broken && l != nil {
 			class := "idor"
@@ -293,7 +295,7 @@ func (a *Agent) analyzeAuthzMatrix(u *url.URL, method, parameter, expect string,
 			})
 			l.AddEvidence(h.ID, scanctx.Evidence{
 				Kind:       "exploit",
-				Summary:    fmt.Sprintf("%s; %s got status %d / %d bytes for the same request — %s", baselineDesc, r.identity.label, r.resp.StatusCode, r.resp.BodyLen, verdict),
+				Summary:    fmt.Sprintf("%s; %s got status %d / %s for the same request — %s", baselineDesc, r.identity.label, r.resp.StatusCode, answerSize(r.resp), verdict),
 				Request:    fmt.Sprintf("%s %s  (identity: %s)", method, u.String(), r.identity.label),
 				Response:   truncateForEvidence(r.resp.Body),
 				Confidence: confidence,
@@ -346,6 +348,14 @@ func classifyAccess(baseline, other *httpclient.RawResponse) (verdict string, br
 // ToolSession, who has no engine prompt to explain it.
 const sessionAuthzDescription = "Tests access control: sends ONE request as the first account, as the second account if one is set up, and signed out, and compares the answers. Use it for one user reaching another's data (IDOR/BOLA) and for pages that forget to check the sign-in. Aim it at something only the first account should reach, such as its own order by id: if another account gets the same answer, access control is broken. What it finds is recorded as a lead with the proof. To read the answers themselves, use http_request with account=second or account=none."
 
+// answerSize says how much of an answer was read.
+func answerSize(r *httpclient.RawResponse) string {
+	if r.Truncated {
+		return fmt.Sprintf("%d bytes read, not to its end", len(r.Body))
+	}
+	return fmt.Sprintf("%d bytes", r.BodyLen)
+}
+
 func isSuccess(r *httpclient.RawResponse) bool {
 	return r != nil && r.StatusCode >= 200 && r.StatusCode < 300
 }
@@ -374,6 +384,8 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 			continue
 		}
 		switch status := other.resp.StatusCode; {
+		case isSuccess(other.resp) && (other.resp.Truncated || r.resp.Truncated):
+			// Too long to compare in full: neither public nor refused.
 		case isSuccess(other.resp):
 			if bodiesEquivalent(other.resp.Body, r.resp.Body) {
 				return "SAME answer, but signed-out visitors get it too, so it shows nothing about access between accounts", matchPublic
@@ -390,7 +402,7 @@ func judgeMatch(baseline *httpclient.RawResponse, r authzResult, all []authzResu
 	case !hasData(r.resp.Body):
 		return "SAME answer, but there is no data in it, so it shows nothing of the other account. Use an object that has data, or show what the request changed", matchLead
 	case baseline.Truncated || r.resp.Truncated:
-		return fmt.Sprintf("a similar answer, but longer than the %d bytes read, so it could not be compared in full and may be this account's own data. Read both answers and compare what they contain before reporting", httpclient.MaxBodyBytesHard), matchLead
+		return "an answer of about the same size, but it was not read to its end, so it could not be compared in full and may be this account's own data. Find out what each account's answer contains before reporting", matchLead
 	case !sameObject(baseline, r.resp, again):
 		return "an answer of almost the same size, but not identical, so it may be this account's own data. Read both answers and compare what they contain before reporting", matchLead
 	}
@@ -411,7 +423,7 @@ func sameObject(first, other *httpclient.RawResponse, again func() *httpclient.R
 		return true
 	}
 	repeated := again()
-	return isSuccess(repeated) && sameApartFromChanges(a, string(bytes.TrimSpace(repeated.Body)), b)
+	return isSuccess(repeated) && !repeated.Truncated && sameApartFromChanges(a, string(bytes.TrimSpace(repeated.Body)), b)
 }
 
 // hasData reports whether an answer holds anything at all. Two accounts that

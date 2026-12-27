@@ -30,6 +30,11 @@ type RawRequest struct {
 	FollowRedirects bool
 	TimeoutSec      int // <=0 → 30, capped at 60
 	MaxBodyBytes    int // <=0 → default cap, capped at the hard ceiling
+	// KeepPartialBody returns what arrived, marked Truncated, when reading the
+	// body fails part-way (an answer that stalls or keeps streaming until the
+	// timeout) instead of an error. Only for callers that never treat a
+	// Truncated body as the whole answer.
+	KeepPartialBody bool
 	// DialGuard, when non-nil, checks every direct connection after DNS
 	// resolution (see tools.GuardDials), so a host the caller checked by
 	// name cannot resolve somewhere else when the request connects.
@@ -45,8 +50,8 @@ type RawResponse struct {
 	Proto      string
 	Header     http.Header
 	Body       []byte
-	BodyLen    int  // bytes read: the whole body, or the cap + 1 when Truncated
-	Truncated  bool // the body was longer than the cap; Body holds only its start
+	BodyLen    int  // bytes read: the whole body, or the cap + 1 when it was longer
+	Truncated  bool // Body holds only the start of the answer: it was longer than the cap, or its read failed part-way (KeepPartialBody)
 	Elapsed    time.Duration
 }
 
@@ -124,12 +129,16 @@ func SendRaw(req RawRequest) (*RawResponse, error) {
 		bodyCap = maxBodyBytesHard
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(bodyCap)+1))
+	cutShort := false
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
+		if !req.KeepPartialBody || len(raw) == 0 {
+			return nil, fmt.Errorf("failed to read response body: %w", err)
+		}
+		cutShort = true
 	}
-	truncated := len(raw) > bodyCap
+	truncated := cutShort || len(raw) > bodyCap
 	bodyLen := len(raw)
-	if truncated {
+	if len(raw) > bodyCap {
 		raw = raw[:bodyCap]
 	}
 

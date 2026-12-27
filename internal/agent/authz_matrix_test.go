@@ -294,11 +294,15 @@ func TestAuthzMatrixProof(t *testing.T) {
 	// long is over the default 50 KB that http_request reads, tooLong over
 	// the most authz_matrix reads.
 	long, tooLong := strings.Repeat(page, 40), strings.Repeat(page, 320)
-	if len(tooLong) <= httpclient.MaxBodyBytesHard || len(long) >= httpclient.MaxBodyBytesHard {
-		t.Fatalf("page sizes %d and %d do not straddle the %d byte cap", len(long), len(tooLong), httpclient.MaxBodyBytesHard)
+	if len(long) <= 50*1024 || len(long) >= httpclient.MaxBodyBytesHard || len(tooLong) <= httpclient.MaxBodyBytesHard {
+		t.Fatalf("page sizes %d and %d do not straddle 50 KB and the %d byte cap", len(long), len(tooLong), httpclient.MaxBodyBytesHard)
 	}
+	// On /own-name-cut every answer is just under the cap, but the first
+	// account's second visit carries a longer token, so the repeated answer
+	// is cut inside the name: "<h1>ali".
+	cutPad := strings.Repeat(page, httpclient.MaxBodyBytesHard/len(page)+1)[:httpclient.MaxBodyBytesHard-95]
 	names := map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}
-	var visits atomic.Int64
+	var visits, firstAccountCuts atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		visit := visits.Add(1)
@@ -319,6 +323,14 @@ func TestAuthzMatrixProof(t *testing.T) {
 			}
 			_, _ = fmt.Fprint(w, page)
 			return
+		case "/sign-in-too-long":
+			// Signed-out visitors get another page that starts the same.
+			if auth == "" {
+				_, _ = fmt.Fprint(w, tooLong+"<p>Sign in to see your order</p>")
+				return
+			}
+			_, _ = fmt.Fprint(w, tooLong+`{"order":1042,"owner":"alice"}`)
+			return
 		}
 		if auth == "" {
 			http.Error(w, "sign in", http.StatusUnauthorized)
@@ -338,6 +350,12 @@ func TestAuthzMatrixProof(t *testing.T) {
 			_, _ = fmt.Fprint(w, long+order)
 		case "/idor-too-long":
 			_, _ = fmt.Fprint(w, tooLong+order)
+		case "/own-name-cut":
+			digits := 32
+			if auth == "Bearer AAA" && firstAccountCuts.Add(1) > 1 {
+				digits = 64
+			}
+			_, _ = fmt.Fprintf(w, "<input name=csrf value=%0*d>%s<h1>%s", digits, visit, cutPad, names[auth])
 		case "/empty":
 			_, _ = fmt.Fprint(w, `{"orders":[],"total":0,"next":null}`)
 		case "/idor":
@@ -348,6 +366,8 @@ func TestAuthzMatrixProof(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// A signed-out page that only starts the same is not called public.
+	notSaid := map[string]string{"/sign-in-too-long": "signed-out visitors get it too"}
 	for _, test := range []struct {
 		path, method string
 		proven       bool
@@ -363,8 +383,10 @@ func TestAuthzMatrixProof(t *testing.T) {
 		{"/own-name-token", "GET", false},
 		{"/own-name-long", "GET", false},     // each name comes after the first 50 KB
 		{"/own-name-too-long", "GET", false}, // and here after all that is read
+		{"/own-name-cut", "GET", false},      // only the repeat is cut
 		{"/idor-long", "GET", true},
 		{"/idor-too-long", "GET", false}, // the unread rest could differ: a lead
+		{"/sign-in-too-long", "GET", false},
 		{"/empty", "GET", false},
 		{"/busy", "GET", false},
 	} {
@@ -398,6 +420,9 @@ func TestAuthzMatrixProof(t *testing.T) {
 			}
 			if got := strings.Contains(res.Output, reporting.CrossAccountProof); got != test.proven {
 				t.Errorf("proven=%v want=%v:\n%s", got, test.proven, res.Output)
+			}
+			if not := notSaid[test.path]; not != "" && strings.Contains(res.Output, not) {
+				t.Errorf("the output says %q:\n%s", not, res.Output)
 			}
 
 			reg := tools.NewRegistry()
