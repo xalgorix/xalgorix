@@ -19,6 +19,7 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **The Integrations page shows whether the model provider really works.** It said "Not connected" for a local model server without a key, a saved profile and a key pool, although scans ran fine with them. It now looks at the address and key a scan would use, so a setup without an address, or a hosted service without a key, is not shown as connected.
 - **The Docker image has `httpx` and `katana` again.** Their newest releases need a newer Go version than the image was built with, and the build only printed a warning. Kali's Python program of the same name then answered to `httpx` and refused the scanner's options. The build now fetches the Go version each tool asks for, and stops if one of the two is missing.
 - **The Helm chart can download its image again.** It asked for v4.6.91 at an address that never got that version, so the pod could not start. It now takes the image from Docker Hub and installs v4.6.254, whose image has `httpx` and `katana`.
 - **XSS checks no longer confirm pages that are safe.** A page counted as proven when it only showed or logged the payload it was sent, for example in its title. Since v4.6.242 the scanner's own browser helper also logged every address, so any page opened with the payload in its address was confirmed and saved as verified. Now only a value that the payload itself produced counts.
