@@ -367,3 +367,114 @@ func TestHandleVersion_AIStatus(t *testing.T) {
 		}
 	})
 }
+
+// TestHandleVersion_AIStatusMatchesScanEndpoint covers setups where a scan has
+// no usable endpoint or key (so the status must say so), and setups where the
+// endpoint in use is not the one XALGORIX_API_BASE names.
+func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
+	const vercelBase = "https://ai-gateway.vercel.sh/v1"
+	apiKeyProfile := func(provider, key, base string) *auth.Profile {
+		return &auth.Profile{Provider: provider, ProfileID: "p", Type: auth.APIKey, APIKey: key, APIBaseOverride: base}
+	}
+	cases := []struct {
+		name         string
+		cfg          config.Config
+		profile      *auth.Profile
+		wantOK       bool
+		wantProvider string
+	}{
+		// A key without an address to send it to.
+		{"custom profile with a key but no base URL",
+			config.Config{LLMProvider: "custom", LLMProfile: "custom:p", LLM: "m"}, apiKeyProfile("custom", "k", ""), false, "Custom Provider"},
+		{"custom profile with a key but no base URL or provider",
+			config.Config{LLMProfile: "custom:p", LLM: "m"}, apiKeyProfile("custom", "k", ""), false, "M"},
+		{"gateway profile with a key but no base URL",
+			config.Config{LLMProvider: "vercel", LLMProfile: "vercel:p", LLM: "m"}, apiKeyProfile("vercel", "k", ""), false, "Vercel AI Gateway"},
+		{"custom profile with a key and its own base URL",
+			config.Config{LLMProfile: "custom:p", LLM: "m"}, apiKeyProfile("custom", "k", "https://llm.example.com/v1"), true, "Custom Provider"},
+		{"custom profile with a key and the configured base URL",
+			config.Config{LLMProfile: "custom:p", LLM: "m", APIBase: "https://llm.example.com/v1"}, apiKeyProfile("custom", "k", ""), true, "Custom Provider"},
+		{"custom provider with a key but no base URL",
+			config.Config{LLMProvider: "custom", LLM: "m", APIKey: "k"}, nil, false, "Custom Provider"},
+		{"key with a base URL that is not a URL",
+			config.Config{LLMProvider: "custom", LLM: "m", APIKey: "k", APIBase: "llm.example.com/v1"}, nil, false, "Custom Provider"},
+
+		// A hosted API without a key.
+		{"unknown hosted base URL without a key",
+			config.Config{LLM: "meta-llama/llama-3.3-70b", APIBase: "https://openrouter.ai/api/v1"}, nil, false, "Custom Provider"},
+		{"custom provider on a public host without a key",
+			config.Config{LLMProvider: "custom", LLM: "m", APIBase: "https://api.together.xyz/v1"}, nil, false, "Custom Provider"},
+		{"custom profile on a public host without a key",
+			config.Config{LLMProfile: "custom:p", LLM: "m"}, apiKeyProfile("custom", "", "https://api.together.xyz/v1"), false, "Custom Provider"},
+		{"custom provider on a container host without a key",
+			config.Config{LLMProvider: "custom", LLM: "m", APIBase: "http://llamacpp:8081/v1"}, nil, true, "Custom Provider"},
+
+		// Pooled keys are only used when there are at least two of them.
+		{"pool of one key without a main key",
+			config.Config{LLMProvider: "openai", LLM: "m", APIKeys: []string{"a"}}, nil, false, "OpenAI"},
+		{"pool of one repeated key without a main key",
+			config.Config{LLMProvider: "openai", LLM: "m", APIKeys: []string{"a", "a"}}, nil, false, "OpenAI"},
+		{"pool of two keys without a main key",
+			config.Config{LLMProvider: "openai", LLM: "m", APIKeys: []string{"a", "b"}}, nil, true, "OpenAI"},
+		{"pool of one key with a main key",
+			config.Config{LLMProvider: "openai", LLM: "m", APIKey: "a", APIKeys: []string{"b"}}, nil, true, "OpenAI"},
+
+		// The endpoint in use decides the label, not a leftover base URL.
+		{"leftover gateway base URL with a profile for another provider",
+			config.Config{LLMProfile: "openai:p", LLM: "m", APIBase: vercelBase}, apiKeyProfile("openai", "k", ""), true, "OpenAI"},
+		{"custom profile that points at the gateway",
+			config.Config{LLMProfile: "custom:p", LLM: "m"}, apiKeyProfile("custom", "k", vercelBase), true, "Vercel AI Gateway"},
+
+		// A profile that cannot be used falls back to the configured key.
+		{"missing profile with a configured key",
+			config.Config{LLMProvider: "openai", LLMProfile: "openai:gone", LLM: "m", APIKey: "k"}, nil, true, "OpenAI"},
+
+		// Local runtimes need no key, but they do need a valid address.
+		{"local runtime with a base URL that is not a URL",
+			config.Config{LLMProvider: "ollama", LLM: "m", APIBase: "not-a-url"}, nil, false, "Ollama"},
+		{"local runtime with its default address",
+			config.Config{LLMProvider: "ollama", LLM: "m"}, nil, true, "Ollama"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, &tc.cfg)
+			if tc.profile != nil {
+				if err := s.profiles.Put(context.Background(), *tc.profile); err != nil {
+					t.Fatalf("put profile: %v", err)
+				}
+			}
+			ai := getVersionResponse(t, s).AI
+			if ai.Configured != tc.wantOK || ai.Provider != tc.wantProvider {
+				t.Fatalf("configured = %v, provider = %q; want %v, %q", ai.Configured, ai.Provider, tc.wantOK, tc.wantProvider)
+			}
+
+			// The status must agree with the client a scan would build.
+			client, err := s.buildScanLLMClient(context.Background(), ScanRequest{}, &tc.cfg)
+			if err != nil {
+				t.Fatalf("build scan client: %v", err)
+			}
+			ep, err := client.ResolveEndpoint(context.Background())
+			if ai.Configured && (err != nil || ep.URL == "") {
+				t.Fatalf("status says configured, but a scan has no endpoint: url=%q err=%v", ep.URL, err)
+			}
+		})
+	}
+}
+
+func TestIsLocalHost(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost": true, "llm.localhost": true, "127.0.0.1": true, "::1": true, "0.0.0.0": true,
+		"10.1.2.3": true, "172.17.0.1": true, "192.168.1.20": true, "169.254.10.1": true, "100.100.1.2": true,
+		"fd00::1": true, "fe80::1%eth0": true, "::ffff:10.0.0.1": true,
+		"llamacpp": true, "LlamaCpp": true, "gpu.local": true, "gpu.local.": true, "gpu.lan": true,
+		"host.docker.internal": true, "gpu.home.arpa": true,
+
+		"": false, "8.8.8.8": false, "172.32.0.1": false, "100.128.0.1": false,
+		"2606:4700::1111": false, "::ffff:8.8.8.8": false,
+		"api.example.com": false, "local.example.com": false, "notlocal": true, "example.notlocal": false,
+	} {
+		if got := isLocalHost(host); got != want {
+			t.Errorf("isLocalHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
