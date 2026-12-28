@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -291,7 +292,25 @@ func TestAuthzMatrixTwoIngestedAccounts(t *testing.T) {
 // stays a lead, and its report goes to the independent verifier.
 func TestAuthzMatrixProof(t *testing.T) {
 	page := strings.Repeat("<p>text that is the same on every visit</p>", 40)
-	var visits atomic.Int64
+	// long is over the default 50 KB that http_request reads, tooLong over
+	// the most authz_matrix reads.
+	long, tooLong := strings.Repeat(page, 40), strings.Repeat(page, 320)
+	if len(long) <= 50*1024 || len(long) >= httpclient.MaxBodyBytesHard || len(tooLong) <= httpclient.MaxBodyBytesHard {
+		t.Fatalf("page sizes %d and %d do not straddle 50 KB and the %d byte cap", len(long), len(tooLong), httpclient.MaxBodyBytesHard)
+	}
+	// On /own-name-cut every answer is just under the cap, but the first
+	// account's second visit carries a longer token, so the repeated answer
+	// is cut inside the name: "<h1>ali".
+	cutPad := strings.Repeat(page, httpclient.MaxBodyBytesHard/len(page)+1)[:httpclient.MaxBodyBytesHard-95]
+	cutAnswer := func(digits int) string {
+		return fmt.Sprintf("<input name=csrf value=%0*d>%s<h1>%s", digits, 1, cutPad, "alice")
+	}
+	if first, repeat := cutAnswer(32), cutAnswer(64); len(first) > httpclient.MaxBodyBytesHard ||
+		strings.LastIndex(repeat, "alice") >= httpclient.MaxBodyBytesHard || len(repeat) <= httpclient.MaxBodyBytesHard {
+		t.Fatalf("/own-name-cut: answers of %d and %d bytes do not cut the repeat inside the name at %d", len(first), len(repeat), httpclient.MaxBodyBytesHard)
+	}
+	names := map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}
+	var visits, firstAccountCuts atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		visit := visits.Add(1)
@@ -312,6 +331,14 @@ func TestAuthzMatrixProof(t *testing.T) {
 			}
 			_, _ = fmt.Fprint(w, page)
 			return
+		case "/sign-in-too-long":
+			// Signed-out visitors get another page that starts the same.
+			if auth == "" {
+				_, _ = fmt.Fprint(w, tooLong+"<p>Sign in to see your order</p>")
+				return
+			}
+			_, _ = fmt.Fprint(w, tooLong+`{"order":1042,"owner":"alice"}`)
+			return
 		}
 		if auth == "" {
 			http.Error(w, "sign in", http.StatusUnauthorized)
@@ -323,6 +350,20 @@ func TestAuthzMatrixProof(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth])
 		case "/own-name-token":
 			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1><input name=csrf value=%032d>", page, map[string]string{"Bearer AAA": "alice", "Bearer BBB": "bobby"}[auth], visit)
+		case "/own-name-long":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", long, names[auth])
+		case "/own-name-too-long":
+			_, _ = fmt.Fprintf(w, "%s<h1>%s</h1>", tooLong, names[auth])
+		case "/idor-long":
+			_, _ = fmt.Fprint(w, long+order)
+		case "/idor-too-long":
+			_, _ = fmt.Fprint(w, tooLong+order)
+		case "/own-name-cut":
+			digits := 32
+			if auth == "Bearer AAA" && firstAccountCuts.Add(1) > 1 {
+				digits = 64
+			}
+			_, _ = fmt.Fprintf(w, "<input name=csrf value=%0*d>%s<h1>%s", digits, visit, cutPad, names[auth])
 		case "/empty":
 			_, _ = fmt.Fprint(w, `{"orders":[],"total":0,"next":null}`)
 		case "/idor":
@@ -333,6 +374,8 @@ func TestAuthzMatrixProof(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// A signed-out page that only starts the same is not called public.
+	notSaid := map[string]string{"/sign-in-too-long": "signed-out visitors get it too"}
 	for _, test := range []struct {
 		path, method string
 		proven       bool
@@ -346,6 +389,12 @@ func TestAuthzMatrixProof(t *testing.T) {
 		{"/public-name", "GET", false},
 		{"/own-name", "GET", false},
 		{"/own-name-token", "GET", false},
+		{"/own-name-long", "GET", false},     // each name comes after the first 50 KB
+		{"/own-name-too-long", "GET", false}, // and here after all that is read
+		{"/own-name-cut", "GET", false},      // only the repeat is cut
+		{"/idor-long", "GET", true},
+		{"/idor-too-long", "GET", false}, // the unread rest could differ: a lead
+		{"/sign-in-too-long", "GET", false},
 		{"/empty", "GET", false},
 		{"/busy", "GET", false},
 	} {
@@ -380,6 +429,9 @@ func TestAuthzMatrixProof(t *testing.T) {
 			if got := strings.Contains(res.Output, reporting.CrossAccountProof); got != test.proven {
 				t.Errorf("proven=%v want=%v:\n%s", got, test.proven, res.Output)
 			}
+			if not := notSaid[test.path]; not != "" && strings.Contains(res.Output, not) {
+				t.Errorf("the output says %q:\n%s", not, res.Output)
+			}
 
 			reg := tools.NewRegistry()
 			reg.SetScanContextID(ag.scanCtx.ID)
@@ -396,6 +448,55 @@ func TestAuthzMatrixProof(t *testing.T) {
 			}
 			if report.Metadata["verified"] != test.proven || (asked == 0) != test.proven {
 				t.Errorf("verified=%v, verifier asked %d times, want proven=%v:\n%s", report.Metadata["verified"], asked, test.proven, report.Output)
+			}
+		})
+	}
+}
+
+// In a tool session a lead is dropped when signed-out visitors are seen to get
+// the same answer. A signed-out answer that was not read to its end shows
+// neither that nor a refusal, unless what was read already rules it out.
+func TestAuthzMatrixCutOffSignedOutAnswer(t *testing.T) {
+	order := `{"order":1042,"owner":"alice","address":"1 Main Street","items":["one","two"]}`
+	long := strings.Repeat("<p>layout</p>", 1000)
+	answer := func(body string, cut bool) *httpclient.RawResponse {
+		return &httpclient.RawResponse{StatusCode: http.StatusOK, Status: "200 OK", Body: []byte(body), BodyLen: len(body), Truncated: cut}
+	}
+	for _, test := range []struct {
+		name               string
+		account, signedOut *httpclient.RawResponse
+		proven             bool
+	}{
+		{"cut short but already longer", answer(order, false), answer(long, true), true},
+		{"cut short within reach", answer(long, false), answer(long[:len(long)-50], true), false},
+		{"every answer cut short", answer(long, true), answer(long, true), false},
+		// The read stops inside an ideographic space (E3 80 80) that ends the
+		// page: trimmed in full it is the same answer.
+		{"cut inside trailing white space", answer(order, false), answer(order+strings.Repeat(" ", 60)+string([]byte{0xe3, 0x80}), true), false},
+		{"cut inside a no-break space", answer(order, false), answer(order+strings.Repeat(" ", 60)+string([]byte{0xc2}), true), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ag := newAuthzAgent(t, true)
+			ag.hostScope = &hostScope{}
+			results := []authzResult{
+				{identity: authzIdentity{label: "first account", role: "role-a"}, resp: test.account},
+				{identity: authzIdentity{label: "second account", role: "role-b"}, resp: test.account},
+				{identity: authzIdentity{label: "signed out", role: "anonymous"}, resp: test.signedOut},
+			}
+			u, _ := url.Parse("https://app.example/orders/1042")
+			res := ag.analyzeAuthzMatrix(u, "GET", "id", "", results, func(authzIdentity) *httpclient.RawResponse { return test.account })
+			if got := strings.Contains(res.Output, reporting.CrossAccountProof); got != test.proven {
+				t.Errorf("proven=%v want=%v:\n%s", got, test.proven, res.Output)
+			}
+			kept := false
+			for _, h := range ag.scanCtx.Ledger.All() {
+				kept = kept || h.Role == "role-b"
+			}
+			if !kept {
+				t.Errorf("the second account's lead was dropped:\n%s", res.Output)
+			}
+			if strings.Contains(res.Output, "signed-out visitors get it too") {
+				t.Errorf("a cut-off signed-out answer was called public:\n%s", res.Output)
 			}
 		})
 	}

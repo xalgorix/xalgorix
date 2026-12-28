@@ -288,6 +288,7 @@ helm install xalgorix deploy/chart \
 <details>
 <summary><strong>Chart notes: access, storage, settings and permissions</strong></summary>
 
+- The chart installs the release named as `appVersion` in `Chart.yaml`. Add `--set image.tag=<version>` for a different one.
 - The dashboard listens on port `9137`. Expose it with `ingress.enabled` (Ingress controller) or `httproute.enabled` (Gateway API), never without a login.
 - Scan data and saved settings live on a volume mounted at `/data` (see `persistence` in `values.yaml`). Settings changed in the dashboard are written to `/data/.xalgorix.env` and win over chart values on restart.
 - Pass any `XALGORIX_*` variable through `env.raw`, `env.config` or `env.secret`. The login goes in `auth`, or point `auth.existingSecret` at a Secret with `XALGORIX_USERNAME` and `XALGORIX_PASSWORD`.

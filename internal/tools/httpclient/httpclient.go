@@ -25,6 +25,9 @@ import (
 const maxBodyBytes = 50 * 1024      // default cap — keeps the context window manageable
 const maxBodyBytesHard = 512 * 1024 // hard ceiling when a caller raises max_bytes (e.g. to read JS bundles)
 
+// MaxBodyBytesHard is the most of a response body SendRaw reads.
+const MaxBodyBytesHard = maxBodyBytesHard
+
 // Register adds the http_request tool to the registry.
 func Register(r *tools.Registry) {
 	r.Register(&tools.Tool{

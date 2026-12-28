@@ -975,3 +975,253 @@ func TestSearchSkills_CloudRetrievalPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestReadSkill_VerbStrippedFallback(t *testing.T) {
+	subFS, err := fs.Sub(embeddedSkills, "data")
+	if err != nil {
+		t.Fatalf("fs.Sub: %v", err)
+	}
+
+	t.Run("ResolvesApiSecurityTesting", func(t *testing.T) {
+		reg := tools.NewRegistry()
+		state := newAgentSkillState()
+		readFn := makeReadSkillWithState(subFS, reg, state)
+
+		res, err := readFn(map[string]string{"name": "api-security-testing"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Error != "" {
+			t.Fatalf("expected api-security-testing to resolve, got error: %s", res.Error)
+		}
+		if !strings.HasPrefix(res.Output, "---\nintent: offensive\nname: conducting-api-security-testing") {
+			t.Fatalf("expected conducting-api-security-testing content, got: %s", firstLine(res.Output))
+		}
+		if got := res.Metadata["skill_name"]; got != "conducting-api-security-testing" {
+			t.Fatalf("metadata skill_name = %v, want conducting-api-security-testing", got)
+		}
+	})
+
+	t.Run("ResolvesOtherMissingVerbStrippedSlugs", func(t *testing.T) {
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{"api_security_testing", "conducting-api-security-testing"},
+			{"API-Security-Testing", "conducting-api-security-testing"},
+			{"email-security-testing", "performing-email-security-testing"},
+			{"directory-traversal-testing", "performing-directory-traversal-testing"},
+			{"xss-vulnerabilities", "testing-for-xss-vulnerabilities"},
+			{"sql-injection-vulnerabilities", "exploiting-sql-injection-vulnerabilities"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.input, func(t *testing.T) {
+				reg := tools.NewRegistry()
+				state := newAgentSkillState()
+				readFn := makeReadSkillWithState(subFS, reg, state)
+
+				res, err := readFn(map[string]string{"name": tc.input})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if res.Error != "" {
+					t.Fatalf("read_skill(%q) failed: %s", tc.input, res.Error)
+				}
+				if got := res.Metadata["skill_name"]; got != tc.want {
+					t.Fatalf("read_skill(%q) metadata skill_name = %v, want %q", tc.input, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("DeduplicatesWithCanonicalAndExplicitAlias", func(t *testing.T) {
+		reg := tools.NewRegistry()
+		state := newAgentSkillState()
+		readFn := makeReadSkillWithState(subFS, reg, state)
+
+		res1, err := readFn(map[string]string{"name": "api-security-testing"})
+		if err != nil || res1.Error != "" {
+			t.Fatalf("first read failed: err=%v res.Error=%q", err, res1.Error)
+		}
+		reg.SetContentChecker(func(snippet string) bool {
+			return strings.Contains(res1.Output, snippet)
+		})
+
+		res2, err := readFn(map[string]string{"name": "conducting-api-security-testing"})
+		if err != nil || res2.Error != "" {
+			t.Fatalf("second read failed: err=%v res.Error=%q", err, res2.Error)
+		}
+		if !strings.Contains(res2.Output, "Skill already loaded in the current active context: conducting-api-security-testing") {
+			t.Fatalf("expected duplicate suppression for canonical name, got: %s", res2.Output)
+		}
+		if res2.Metadata["skill_duplicate"] != true {
+			t.Fatalf("expected skill_duplicate=true, got %v", res2.Metadata["skill_duplicate"])
+		}
+	})
+
+	t.Run("AmbiguousVerbStrippedMatchReturnsHintInsteadOfGuessing", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{
+			"cat-a/conducting-widget-audit/SKILL.md",
+			"cat-b/performing-widget-audit/SKILL.md",
+		} {
+			full := filepath.Join(dir, p)
+			os.MkdirAll(filepath.Dir(full), 0755)
+			os.WriteFile(full, []byte("---\nname: "+filepath.Base(filepath.Dir(p))+"\ndescription: test\n---\n# Test\n"), 0644)
+		}
+		readFn := makeReadSkill(os.DirFS(dir))
+
+		res, err := readFn(map[string]string{"name": "widget-audit"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Error == "" {
+			t.Fatalf("expected error for ambiguous verb-stripped match, got output: %s", res.Output)
+		}
+		if !strings.Contains(res.Error, "conducting-widget-audit") || !strings.Contains(res.Error, "performing-widget-audit") {
+			t.Fatalf("expected both candidates in Did you mean hint, got: %s", res.Error)
+		}
+	})
+
+	t.Run("CategoryDisambiguatesVerbStrippedMatch", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{
+			"cat-a/conducting-widget-audit/SKILL.md",
+			"cat-b/performing-widget-audit/SKILL.md",
+		} {
+			full := filepath.Join(dir, p)
+			os.MkdirAll(filepath.Dir(full), 0755)
+			os.WriteFile(full, []byte("---\nname: "+filepath.Base(filepath.Dir(p))+"\ndescription: test\n---\n# "+p+"\n"), 0644)
+		}
+		readFn := makeReadSkill(os.DirFS(dir))
+
+		res, err := readFn(map[string]string{"name": "widget-audit", "category": "cat-b"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Error != "" {
+			t.Fatalf("expected category-scoped unique match, got error: %s", res.Error)
+		}
+		if !strings.Contains(res.Output, "cat-b/performing-widget-audit") {
+			t.Fatalf("expected cat-b skill content, got: %s", res.Output)
+		}
+	})
+
+	t.Run("WhiteboxGateStillAppliesToVerbStrippedMatch", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "devsecops", "performing-custom-sast-audit", "SKILL.md")
+		os.MkdirAll(filepath.Dir(p), 0755)
+		os.WriteFile(p, []byte("---\nname: performing-custom-sast-audit\ndescription: test\n---\n# SAST\n"), 0644)
+
+		reg := tools.NewRegistry()
+		reg.SetScanContextID("verb-strip-whitebox-test")
+		state := newAgentSkillState()
+		readFn := makeReadSkillWithState(os.DirFS(dir), reg, state)
+
+		res, err := readFn(map[string]string{"name": "custom-sast-audit"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Output != "" || !strings.Contains(res.Error, "source code attached") {
+			t.Fatalf("expected whitebox gate refusal, got output=%q error=%q", res.Output, res.Error)
+		}
+	})
+
+	t.Run("ExplicitAliasTakesPrecedenceOverVerbStrippedFallback", func(t *testing.T) {
+		// "wireless-network-penetration-test" has two verb-prefixed skills
+		// (conducting- and performing-) and an explicit alias pointing to conducting-.
+		reg := tools.NewRegistry()
+		state := newAgentSkillState()
+		readFn := makeReadSkillWithState(subFS, reg, state)
+
+		res, err := readFn(map[string]string{"name": "wireless-network-penetration-test"})
+		if err != nil || res.Error != "" {
+			t.Fatalf("explicit alias lookup failed: err=%v res.Error=%q", err, res.Error)
+		}
+		if got := res.Metadata["skill_name"]; got != "conducting-wireless-network-penetration-test" {
+			t.Fatalf("metadata skill_name = %v, want conducting-wireless-network-penetration-test", got)
+		}
+	})
+}
+
+func TestReadSkill_LiteralAndNormalizedMatch(t *testing.T) {
+	subFS, err := fs.Sub(embeddedSkills, "data")
+	if err != nil {
+		t.Fatalf("fs.Sub: %v", err)
+	}
+	readFn := makeReadSkill(subFS)
+
+	// Uppercase / underscore variant of a canonical skill name should also resolve
+	// cleanly rather than failing on case-sensitive filesystems.
+	for _, input := range []string{"conducting_api_security_testing", "CONDUCTING-API-SECURITY-TESTING"} {
+		res, err := readFn(map[string]string{"name": input})
+		if err != nil || res.Error != "" {
+			t.Errorf("read_skill(%q) failed: err=%v res.Error=%q", input, err, res.Error)
+		}
+	}
+}
+
+func TestResolveSkillName_ApiSecurityTesting(t *testing.T) {
+	got, ok := ResolveSkillName("api-security-testing")
+	if !ok || got != "conducting-api-security-testing" {
+		t.Fatalf("ResolveSkillName(\"api-security-testing\") = (%q, %v), want (\"conducting-api-security-testing\", true)", got, ok)
+	}
+}
+
+func TestReadSkill_VerbStrippedEdgeCases(t *testing.T) {
+	t.Run("IgnoresEmptyDirectoryWithoutSkillDoc", func(t *testing.T) {
+		dir := t.TempDir()
+		os.MkdirAll(filepath.Join(dir, "cat-a", "conducting-widget-audit"), 0755) // no SKILL.md
+		p := filepath.Join(dir, "cat-b", "performing-widget-audit", "SKILL.md")
+		os.MkdirAll(filepath.Dir(p), 0755)
+		os.WriteFile(p, []byte("---\nname: performing-widget-audit\ndescription: test\n---\n# Valid\n"), 0644)
+
+		res, err := makeReadSkill(os.DirFS(dir))(map[string]string{"name": "widget-audit"})
+		if err != nil || res.Error != "" {
+			t.Fatalf("expected valid skill to resolve despite empty sibling dir, got err=%v res.Error=%q", err, res.Error)
+		}
+		if !strings.Contains(res.Output, "# Valid") {
+			t.Fatalf("unexpected output: %s", res.Output)
+		}
+	})
+
+	t.Run("AmbiguousWithinSpecifiedCategoryDoesNotFallBackToAllCategories", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{
+			"cat-a/conducting-widget-audit/SKILL.md",
+			"cat-a/performing-widget-audit/SKILL.md",
+		} {
+			full := filepath.Join(dir, p)
+			os.MkdirAll(filepath.Dir(full), 0755)
+			os.WriteFile(full, []byte("---\nname: "+filepath.Base(filepath.Dir(p))+"\ndescription: test\n---\n# Test\n"), 0644)
+		}
+
+		res, err := makeReadSkill(os.DirFS(dir))(map[string]string{"name": "widget-audit", "category": "cat-a"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Error == "" {
+			t.Fatalf("expected ambiguity error, got output: %s", res.Output)
+		}
+	})
+
+	t.Run("FuzzyHintMatchesUnderscoreQuery", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, p := range []string{
+			"cat-a/conducting-widget-audit/SKILL.md",
+			"cat-b/performing-widget-audit/SKILL.md",
+		} {
+			full := filepath.Join(dir, p)
+			os.MkdirAll(filepath.Dir(full), 0755)
+			os.WriteFile(full, []byte("---\nname: "+filepath.Base(filepath.Dir(p))+"\ndescription: test\n---\n# Test\n"), 0644)
+		}
+
+		res, err := makeReadSkill(os.DirFS(dir))(map[string]string{"name": "widget_audit"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(res.Error, "Did you mean:") || !strings.Contains(res.Error, "conducting-widget-audit") {
+			t.Fatalf("expected underscore query to produce Did you mean hint, got: %s", res.Error)
+		}
+	})
+}
