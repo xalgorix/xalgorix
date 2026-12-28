@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +32,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/auth"
@@ -3573,14 +3576,10 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 // handleVersion returns the current Xalgorix version
 func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	ai := s.versionAIStatus(r.Context())
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"version": Version,
-		"ai": map[string]any{
-			"configured": s.cfg.APIKey != "" && s.cfg.LLM != "",
-			"provider":   llmProviderLabel(s.cfg.LLM, s.cfg.APIBase),
-			"model":      s.cfg.LLM,
-			"gateway":    llmGatewayName(s.cfg.LLM, s.cfg.APIBase),
-		},
+		"ai":      ai,
 	})
 }
 
@@ -4006,8 +4005,120 @@ func logMemStats(label string) {
 	)
 }
 
-func llmProviderLabel(model, apiBase string) string {
-	provider := llmProviderKey(model, apiBase)
+type versionAIStatusInfo struct {
+	Configured bool   `json:"configured"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	Gateway    string `json:"gateway"`
+}
+
+// versionAIStatus describes the LLM setup the next scan would use.
+func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
+	var cfg config.Config
+	s.settingsMu.Lock()
+	if s.cfg != nil {
+		cfg = *s.cfg
+		cfg.APIKeys = append([]string(nil), s.cfg.APIKeys...)
+	}
+	s.settingsMu.Unlock()
+
+	model := strings.TrimSpace(cfg.LLM)
+	ep, prof, err := s.defaultLLMEndpoint(ctx, &cfg)
+
+	// A profile in use decides the provider and, through the endpoint it
+	// resolved to, the host: XALGORIX_API_BASE and XALGORIX_LLM_PROVIDER may be
+	// left over from an earlier setup.
+	apiBase, profileKey := cfg.APIBase, ""
+	if prof != nil && err == nil {
+		apiBase, profileKey = ep.URL, prof.Key()
+	}
+	provider := llmProviderKey(model, apiBase, cfg.LLMProvider, profileKey)
+
+	configured := model != "" && err == nil && endpointUsable(ep, provider)
+	if prof != nil && prof.Type == auth.OAuth && prof.RequiresReauth {
+		configured = false
+	}
+	return versionAIStatusInfo{
+		Configured: configured,
+		Provider:   llmProviderLabel(provider),
+		Model:      model,
+		Gateway:    llmGatewayName(provider),
+	}
+}
+
+// defaultLLMEndpoint returns the endpoint, key included, that the configured
+// LLM settings resolve to for a scan that brings none of its own. It builds it
+// with the endpoint builder and client the scan uses, key pool included,
+// rather than restating their rules. The returned profile is the active one
+// (XALGORIX_LLM_PROFILE), or nil when no profile is active or it cannot be
+// used and a scan falls back to XALGORIX_API_KEY and XALGORIX_API_BASE.
+func (s *Server) defaultLLMEndpoint(ctx context.Context, cfg *config.Config) (llm.Endpoint, *auth.Profile, error) {
+	if key := strings.TrimSpace(cfg.LLMProfile); key != "" && s.profiles != nil && s.catalog != nil {
+		if prof, ok, err := s.profiles.Get(ctx, key); err == nil && ok {
+			if entry, ok, err := s.catalog.Get(ctx, prof.Provider); err == nil && ok {
+				if ep, err := llm.BuildCatalogEndpoint(entry, prof, modelForConfiguredProvider(cfg.LLM, prof.Provider), cfg.APIBase); err == nil {
+					ep, err = llm.NewClient(cfg, llm.WithResolver(llm.NewFixedResolver(ep))).ResolveEndpoint(ctx)
+					return ep, &prof, err
+				}
+			}
+		}
+	}
+	ep, err := llm.NewClient(cfg).ResolveEndpoint(ctx)
+	return ep, nil, err
+}
+
+// endpointUsable reports whether requests to ep can be expected to work: it
+// has an absolute URL and either a credential or a server that needs none.
+// Without a credential that means a built-in local runtime (such as Ollama), or
+// a custom endpoint on a local or private host (such as llama.cpp). A hosted
+// API without a key would answer 401, so it does not count.
+func endpointUsable(ep llm.Endpoint, provider string) bool {
+	u, err := url.Parse(ep.URL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	if strings.TrimSpace(ep.APIKey) != "" || strings.TrimSpace(ep.AccessToken) != "" {
+		return true
+	}
+	return providerAllowsNoAuthByID(provider) || (provider == "custom" && isLocalHost(u.Hostname()))
+}
+
+func providerAllowsNoAuthByID(providerID string) bool {
+	entry, ok := providers.LookupBuiltin(providerID)
+	return ok && slices.Contains(entry.AuthMethods, "none")
+}
+
+// sharedAddressSpace is the carrier-grade NAT range (RFC 6598), which mesh
+// VPNs give to the machines they connect.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// isLocalHost reports whether host is clearly on this machine or a private
+// network: a loopback, private or link-local address, a single-label name (a
+// container or LAN host), or a name under a suffix reserved for private use.
+// It never looks the name up.
+func isLocalHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || sharedAddressSpace.Contains(ip)
+	}
+	if host != "" && !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAbsoluteHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+func llmProviderLabel(provider string) string {
 	switch provider {
 	case "vercel":
 		return "Vercel AI Gateway"
@@ -4032,22 +4143,38 @@ func llmProviderLabel(model, apiBase string) string {
 	case "":
 		return "Not configured"
 	default:
-		return strings.ToUpper(provider[:1]) + provider[1:]
+		if entry, ok := providers.LookupBuiltin(provider); ok && entry.DisplayName != "" {
+			return entry.DisplayName
+		}
+		r, size := utf8.DecodeRuneInString(provider)
+		return strings.ToUpper(string(r)) + provider[size:]
 	}
 }
 
-func llmGatewayName(model, apiBase string) string {
-	if llmProviderKey(model, apiBase) == "vercel" {
+func llmGatewayName(provider string) string {
+	if provider == "vercel" {
 		return "vercel"
 	}
 	return ""
 }
 
-func llmProviderKey(model, apiBase string) string {
+func llmProviderKey(model, apiBase, explicitProvider, profileKey string) string {
 	model = strings.ToLower(strings.TrimSpace(model))
 	apiBase = strings.ToLower(strings.TrimSpace(apiBase))
-	if strings.Contains(apiBase, "vercel") || strings.HasPrefix(model, "vercel/") {
+	if strings.Contains(apiBase, "vercel") {
 		return "vercel"
+	}
+	if idx := strings.IndexByte(profileKey, ':'); idx > 0 {
+		candidate := strings.ToLower(strings.TrimSpace(profileKey[:idx]))
+		if candidate != "" {
+			return candidate
+		}
+	}
+	if strings.HasPrefix(model, "vercel/") {
+		return "vercel"
+	}
+	if explicit := strings.ToLower(strings.TrimSpace(explicitProvider)); explicit != "" {
+		return explicit
 	}
 	if idx := strings.Index(model, "/"); idx > 0 {
 		candidate := model[:idx]
@@ -4074,6 +4201,8 @@ func llmProviderKey(model, apiBase string) string {
 		return "zai-coding-plan"
 	case strings.Contains(apiBase, "api.z.ai"):
 		return "zai"
+	case isAbsoluteHTTPURL(apiBase):
+		return "custom"
 	case model != "":
 		return model
 	default:
