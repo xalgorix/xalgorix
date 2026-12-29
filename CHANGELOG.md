@@ -19,6 +19,7 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **A model chosen for one scan or one schedule stays with the configured provider.** The provider was kept only for a few provider prefixes and only when the new model had no `/`, and schedules never kept it, so the scan sent the stored key to the default host instead. A scan with no model provider configured now stops at its first model call with a configuration error, instead of retrying requests without a model for over half an hour.
 - **A scan uses only the model provider you chose.** With no active profile, a dashboard scan could pick up a credential saved earlier for another provider and send its requests there, although the Integrations page showed the chosen one as connected. A saved credential is now used only when it is the active profile or the scan names it.
 - **A model or key entered for one scan keeps the rest of the provider setup.** After `xalgorix --setup`, filling in the model field of a new scan left its requests without an address, so the scan could not reach any model.
 - **The Integrations page shows whether the model provider really works.** It said "Not connected" for a local model server without a key, a saved profile and a key pool, although scans ran fine with them. It now looks at the address and key a scan would use, so a setup without an address, or a hosted service without a key, is not shown as connected.

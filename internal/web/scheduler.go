@@ -335,10 +335,7 @@ func (s *Server) checkAndRunSchedules() {
 					MachineOrigin:  sch.MachineOrigin,
 				}
 
-				scanCfg := *s.cfg
-				if sch.Model != "" {
-					scanCfg.LLM = sch.Model
-				}
+				scanCfg := s.scheduledScanConfig(req)
 				instanceID := randomSlug()
 
 				go s.runMultiScan(req, &scanCfg, instanceID)
