@@ -24,7 +24,8 @@ type scanBudget struct {
 	costNanoUSD   atomic.Int64
 	progress      atomic.Int64
 	progressFacts map[string]bool // protected by persistMu
-	progressAt    time.Time       // protected by persistMu
+	idle          idleClock       // protected by persistMu
+	idleExpired   atomic.Bool     // set when the watchdog ends the scan
 }
 
 func newScanBudget() *scanBudget { return &scanBudget{} }

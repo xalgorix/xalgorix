@@ -100,8 +100,8 @@ func TestSemanticLivenessTimeBasedAdvanceOnSlowScan(t *testing.T) {
 	// rescue it before the idle watchdog would kill it.
 	a, _ := stuckAgent(t, true, 3, 5)
 	a.cfg.MaxNonProgressSec = 3600
-	a.state.ProgressIdleIterations = 10                         // far below semanticNonProgressLimit (160)
-	a.scanBudget.progressAt = time.Now().Add(-59 * time.Minute) // ~1 min left of a 60-min budget
+	a.state.ProgressIdleIterations = 10                              // far below semanticNonProgressLimit (160)
+	a.scanBudget.idle.progressAt = time.Now().Add(-59 * time.Minute) // ~1 min left of a 60-min budget
 	res := a.semanticLivenessCheck()
 	if res.StopReason != "" {
 		t.Fatalf("slow stuck scan must advance via the time-based trigger, not stop: %+v", res)
@@ -113,7 +113,7 @@ func TestSemanticLivenessTimeBasedAdvanceOnSlowScan(t *testing.T) {
 	b, _ := stuckAgent(t, false, 3, 5)
 	b.cfg.MaxNonProgressSec = 3600
 	b.state.ProgressIdleIterations = 10
-	b.scanBudget.progressAt = time.Now().Add(-59 * time.Minute)
+	b.scanBudget.idle.progressAt = time.Now().Add(-59 * time.Minute)
 	if res := b.semanticLivenessCheck(); res.StopReason != "" || b.state.StuckAdvancesSinceProgress != 0 {
 		t.Fatalf("flag off must not advance: stop=%q advances=%d", res.StopReason, b.state.StuckAdvancesSinceProgress)
 	}
