@@ -554,6 +554,14 @@ func modelForConfiguredProvider(llmValue, provider string) string {
 //
 // Validates: Requirements 2.1, 2.2, 2.3, 11.3.
 func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config.Config) llm.Endpoint {
+	ep, _ := s.defaultScanEndpoint(ctx, cfg)
+	return ep
+}
+
+// defaultScanEndpoint is legacyOrCatalogDefaultEndpoint that also returns the
+// stored profile whose credential the endpoint carries, or nil when it
+// carries none (a local runtime, the legacy key, or no endpoint at all).
+func (s *Server) defaultScanEndpoint(ctx context.Context, cfg *config.Config) (llm.Endpoint, *auth.Profile) {
 	// Credential-free providers are persisted independently from model names.
 	// Resolve them before profile-based routing so a previous cloud credential
 	// can never override an explicitly selected local provider.
@@ -571,7 +579,7 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 					entry.BaseURL = strings.TrimSpace(cfg.APIBase)
 				}
 				if ep, berr := llm.BuildCatalogEndpoint(entry, auth.Profile{}, modelForConfiguredProvider(cfg.LLM, cfg.LLMProvider), cfg.APIBase); berr == nil {
-					return ep
+					return ep, nil
 				}
 			}
 		}
@@ -597,7 +605,7 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 				// catalog's first listed model.
 				preferModel := modelForConfiguredProvider(cfg.LLM, prof.Provider)
 				if ep, berr := llm.BuildCatalogEndpoint(entry, prof, preferModel, cfg.APIBase); berr == nil {
-					return ep
+					return ep, &prof
 				}
 			}
 		}
@@ -616,7 +624,7 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 							continue
 						}
 						if ep, berr := llm.BuildCatalogEndpoint(entry, p, "", cfg.APIBase); berr == nil {
-							return ep
+							return ep, &p
 						}
 					}
 				}
@@ -630,7 +638,7 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 	if cfg != nil && llm.LegacyProviderShape(cfg.LLM) {
 		r := llm.NewCompositeResolver(llm.WithLegacy(cfg))
 		if ep, err := r.Resolve(ctx); err == nil {
-			return ep
+			return ep, nil
 		}
 	}
 
@@ -640,5 +648,5 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 	// to do. This avoids stamping a stale URL onto the request
 	// when the operator is supplying APIBase/APIKey/Model fields
 	// directly.
-	return llm.Endpoint{}
+	return llm.Endpoint{}, nil
 }

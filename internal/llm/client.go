@@ -295,6 +295,25 @@ func isKnownProvider(candidate string) bool {
 // redundant "<explicit>/" prefix is removed, matching a saved profile.
 // explicitOverridesPrefix lists the cases where the prefix still routes.
 func routingProvider(model, explicitProvider, apiBase string) (provider, apiModel string) {
+	provider, apiModel, keptPrefix := routeModel(model, explicitProvider, apiBase)
+	if keptPrefix != "" {
+		logPrefixKept(provider, keptPrefix, model)
+	}
+	return provider, apiModel
+}
+
+// RoutingProviderID returns the provider routingProvider picks for model,
+// XALGORIX_LLM_PROVIDER and XALGORIX_API_BASE, or "" when neither names one.
+// It logs nothing, so a status page can call it on every request.
+func RoutingProviderID(model, explicitProvider, apiBase string) string {
+	provider, _, _ := routeModel(model, explicitProvider, apiBase)
+	return provider
+}
+
+// routeModel is routingProvider without the log line. keptPrefix is the
+// provider named by the model's prefix when the explicit provider routes the
+// model instead, and "" otherwise.
+func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, keptPrefix string) {
 	explicit := strings.ToLower(strings.TrimSpace(explicitProvider))
 	prefixProvider, bareModel := "", model
 	if idx := strings.Index(model, "/"); idx >= 0 {
@@ -304,16 +323,15 @@ func routingProvider(model, explicitProvider, apiBase string) (provider, apiMode
 		}
 	}
 	if explicit == "custom" && (prefixProvider == "" || prefixProvider == "custom") {
-		return explicit, modelForProvider(model, explicit)
+		return explicit, modelForProvider(model, explicit), ""
 	}
 	if prefixProvider != "" && prefixProvider != explicit && explicitOverridesPrefix(explicit, prefixProvider, apiBase) {
-		logPrefixKept(explicit, prefixProvider, model)
-		return explicit, modelForProvider(model, explicit)
+		return explicit, modelForProvider(model, explicit), prefixProvider
 	}
 	if prefixProvider != "" {
-		return prefixProvider, bareModel
+		return prefixProvider, bareModel, ""
 	}
-	return explicit, model
+	return explicit, model, ""
 }
 
 // loggedPrefixKept holds the provider/model pairs logPrefixKept has already

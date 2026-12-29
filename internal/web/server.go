@@ -4022,21 +4022,38 @@ func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
 	}
 	s.settingsMu.Unlock()
 
-	model := strings.TrimSpace(cfg.LLM)
-	ep, prof, err := s.defaultLLMEndpoint(ctx, &cfg)
+	// The endpoint, key and model a scan with no per-scan provider would use,
+	// built by the same code the scan runs (buildScanLLMClient), key pool
+	// included.
+	var ep llm.Endpoint
+	client, err := s.buildScanLLMClient(ctx, ScanRequest{}, &cfg)
+	if err == nil {
+		ep, err = client.ResolveEndpoint(ctx)
+	}
 
 	// A profile in use decides the provider and, through the endpoint it
 	// resolved to, the host: XALGORIX_API_BASE and XALGORIX_LLM_PROVIDER may be
-	// left over from an earlier setup.
+	// left over from an earlier setup. That is the active profile, or a saved
+	// one the scan picks when none is active.
+	_, prof := s.defaultScanEndpoint(ctx, &cfg)
+	profileInUse := prof != nil
 	apiBase, profileKey := cfg.APIBase, ""
-	if prof != nil && err == nil {
+	if profileInUse && err == nil {
 		apiBase, profileKey = ep.URL, prof.Key()
 	}
+	model := strings.TrimSpace(cfg.LLM)
 	provider := llmProviderKey(model, apiBase, cfg.LLMProvider, profileKey)
 
-	configured := model != "" && err == nil && endpointUsable(ep, provider)
-	if prof != nil && prof.Type == auth.OAuth && prof.RequiresReauth {
+	// The model checked is the one the request would carry, which is not
+	// always XALGORIX_LLM: a saved profile picked without an active one is
+	// built without it.
+	sentModel := strings.TrimSpace(ep.Model)
+	configured := err == nil && sentModel != "" && endpointUsable(ep, provider)
+	if profileInUse && prof.Type == auth.OAuth && prof.RequiresReauth {
 		configured = false
+	}
+	if err == nil && (profileInUse || model == "") {
+		model = sentModel
 	}
 	return versionAIStatusInfo{
 		Configured: configured,
@@ -4046,32 +4063,12 @@ func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
 	}
 }
 
-// defaultLLMEndpoint returns the endpoint, key included, that the configured
-// LLM settings resolve to for a scan that brings none of its own. It builds it
-// with the endpoint builder and client the scan uses, key pool included,
-// rather than restating their rules. The returned profile is the active one
-// (XALGORIX_LLM_PROFILE), or nil when no profile is active or it cannot be
-// used and a scan falls back to XALGORIX_API_KEY and XALGORIX_API_BASE.
-func (s *Server) defaultLLMEndpoint(ctx context.Context, cfg *config.Config) (llm.Endpoint, *auth.Profile, error) {
-	if key := strings.TrimSpace(cfg.LLMProfile); key != "" && s.profiles != nil && s.catalog != nil {
-		if prof, ok, err := s.profiles.Get(ctx, key); err == nil && ok {
-			if entry, ok, err := s.catalog.Get(ctx, prof.Provider); err == nil && ok {
-				if ep, err := llm.BuildCatalogEndpoint(entry, prof, modelForConfiguredProvider(cfg.LLM, prof.Provider), cfg.APIBase); err == nil {
-					ep, err = llm.NewClient(cfg, llm.WithResolver(llm.NewFixedResolver(ep))).ResolveEndpoint(ctx)
-					return ep, &prof, err
-				}
-			}
-		}
-	}
-	ep, err := llm.NewClient(cfg).ResolveEndpoint(ctx)
-	return ep, nil, err
-}
-
 // endpointUsable reports whether requests to ep can be expected to work: it
 // has an absolute URL and either a credential or a server that needs none.
 // Without a credential that means a built-in local runtime (such as Ollama), or
-// a custom endpoint on a local or private host (such as llama.cpp). A hosted
-// API without a key would answer 401, so it does not count.
+// any endpoint on a local or private host (such as llama.cpp or a LiteLLM
+// proxy): the scan sends its requests there without a key. A hosted API
+// without a key would answer 401, so it does not count.
 func endpointUsable(ep llm.Endpoint, provider string) bool {
 	u, err := url.Parse(ep.URL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -4080,7 +4077,7 @@ func endpointUsable(ep llm.Endpoint, provider string) bool {
 	if strings.TrimSpace(ep.APIKey) != "" || strings.TrimSpace(ep.AccessToken) != "" {
 		return true
 	}
-	return providerAllowsNoAuthByID(provider) || (provider == "custom" && isLocalHost(u.Hostname()))
+	return providerAllowsNoAuthByID(provider) || isLocalHost(u.Hostname())
 }
 
 func providerAllowsNoAuthByID(providerID string) bool {
@@ -4105,7 +4102,9 @@ func isLocalHost(host string) bool {
 	if host != "" && !strings.Contains(host, ".") {
 		return true
 	}
-	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa"} {
+	// .svc: a Kubernetes service (name.namespace.svc); .ts.net: a machine on
+	// a Tailscale network, which hands out the shared address range above.
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa", ".svc", ".ts.net"} {
 		if strings.HasSuffix(host, suffix) {
 			return true
 		}
@@ -4170,17 +4169,11 @@ func llmProviderKey(model, apiBase, explicitProvider, profileKey string) string 
 			return candidate
 		}
 	}
-	if strings.HasPrefix(model, "vercel/") {
-		return "vercel"
-	}
-	if explicit := strings.ToLower(strings.TrimSpace(explicitProvider)); explicit != "" {
-		return explicit
-	}
-	if idx := strings.Index(model, "/"); idx > 0 {
-		candidate := model[:idx]
-		if _, ok := providers.LookupBuiltin(candidate); ok {
-			return candidate
-		}
+	// The provider the client routes the model to: a known "<provider>/"
+	// prefix, unless XALGORIX_LLM_PROVIDER hosts that vendor's models, else
+	// XALGORIX_LLM_PROVIDER.
+	if routed := llm.RoutingProviderID(model, explicitProvider, apiBase); routed != "" {
+		return routed
 	}
 	switch {
 	case strings.Contains(apiBase, "minimax"):

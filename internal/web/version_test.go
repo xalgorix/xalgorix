@@ -434,6 +434,33 @@ func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
 			config.Config{LLMProvider: "ollama", LLM: "m", APIBase: "not-a-url"}, nil, false, "Ollama"},
 		{"local runtime with its default address",
 			config.Config{LLMProvider: "ollama", LLM: "m"}, nil, true, "Ollama"},
+
+		// Any provider sends its requests without a key to a local or
+		// private address, and such a server usually needs none.
+		{"hosted provider pointed at a private address without a key",
+			config.Config{LLMProvider: "openai", LLM: "m", APIBase: "http://10.0.0.5:8080/v1"}, nil, true, "OpenAI"},
+		{"proxy on its default local address without a key",
+			config.Config{LLMProvider: "litellm", LLM: "m"}, nil, true, "LiteLLM"},
+		{"model prefix with a private address and no key",
+			config.Config{LLM: "openai/m", APIBase: "http://192.168.1.10:8000/v1"}, nil, true, "OpenAI"},
+		{"Kubernetes service without a key",
+			config.Config{LLMProvider: "custom", LLM: "m", APIBase: "http://vllm.default.svc:8000/v1"}, nil, true, "Custom Provider"},
+		{"Tailscale machine without a key",
+			config.Config{LLMProvider: "custom", LLM: "m", APIBase: "http://gpu.tail1234.ts.net:8000/v1"}, nil, true, "Custom Provider"},
+		{"hosted provider with its own address and no key",
+			config.Config{LLMProvider: "litellm", LLM: "m", APIBase: "https://llm.example.com/v1"}, nil, false, "LiteLLM"},
+
+		// The label names the provider the model is routed to.
+		{"leftover provider with a model prefix it does not host",
+			config.Config{LLMProvider: "openai", LLM: "anthropic/claude-sonnet-4-5", APIKey: "k"}, nil, true, "Anthropic"},
+		{"leftover provider with a gateway model prefix",
+			config.Config{LLMProvider: "openai", LLM: "vercel/openai/gpt-5", APIKey: "k"}, nil, true, "OpenAI"},
+		{"gateway model prefix without a base URL",
+			config.Config{LLM: "vercel/openai/gpt-5", APIKey: "k"}, nil, false, "Vercel AI Gateway"},
+		{"gateway that hosts the model's vendor",
+			config.Config{LLMProvider: "openrouter", LLM: "anthropic/claude-sonnet-4-5", APIKey: "k"}, nil, true, "OpenRouter"},
+		{"local runtime serving a vendor's model",
+			config.Config{LLMProvider: "ollama", LLM: "openai/gpt-oss"}, nil, true, "Ollama"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -454,10 +481,49 @@ func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
 				t.Fatalf("build scan client: %v", err)
 			}
 			ep, err := client.ResolveEndpoint(context.Background())
-			if ai.Configured && (err != nil || ep.URL == "") {
-				t.Fatalf("status says configured, but a scan has no endpoint: url=%q err=%v", ep.URL, err)
+			if ai.Configured && (err != nil || ep.URL == "" || ep.Model == "") {
+				t.Fatalf("status says configured, but a scan has no endpoint: url=%q model=%q err=%v", ep.URL, ep.Model, err)
 			}
 		})
+	}
+}
+
+// TestHandleVersion_AIStatusSavedProfileWithoutActive: with no active profile,
+// a scan takes a saved profile of the catalog's first provider over the
+// configured key, so the status describes that profile.
+func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Config{LLMProvider: "custom", LLM: "m", APIKey: "k", APIBase: "https://llm.example.com/v1"}
+	s := newTestServer(t, &cfg)
+	entries, err := s.catalog.List(ctx)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("catalog list: %d entries, err=%v", len(entries), err)
+	}
+	first := entries[0]
+	if first.ID == "custom" || first.BaseURL == "" || len(first.Models) > 0 {
+		t.Fatalf("precondition: the catalog's first provider %q must be a hosted provider with a default address and no listed models; pick another setup for this test", first.ID)
+	}
+	if err := s.profiles.Put(ctx, auth.Profile{Provider: first.ID, ProfileID: "saved", Type: auth.APIKey, APIKey: "saved-key"}); err != nil {
+		t.Fatalf("put profile: %v", err)
+	}
+
+	client, err := s.buildScanLLMClient(ctx, ScanRequest{}, &cfg)
+	if err != nil {
+		t.Fatalf("build scan client: %v", err)
+	}
+	ep, err := client.ResolveEndpoint(ctx)
+	// The scan builds this endpoint without the configured model and the
+	// provider lists none, so the request would carry no model.
+	if err != nil || ep.APIKey != "saved-key" || ep.Model != "" {
+		t.Fatalf("scan endpoint: key=%q model=%q err=%v; want the saved profile's key and no model", ep.APIKey, ep.Model, err)
+	}
+
+	ai := getVersionResponse(t, s).AI
+	if want := llmProviderLabel(first.ID); ai.Provider != want {
+		t.Fatalf("provider = %q, want %q (the profile the scan uses)", ai.Provider, want)
+	}
+	if ai.Configured || ai.Model != "" {
+		t.Fatalf("configured = %v, model = %q; want false and no model, as the scan sends none", ai.Configured, ai.Model)
 	}
 }
 
@@ -467,7 +533,8 @@ func TestIsLocalHost(t *testing.T) {
 		"10.1.2.3": true, "172.17.0.1": true, "192.168.1.20": true, "169.254.10.1": true, "100.100.1.2": true,
 		"fd00::1": true, "fe80::1%eth0": true, "::ffff:10.0.0.1": true,
 		"llamacpp": true, "LlamaCpp": true, "gpu.local": true, "gpu.local.": true, "gpu.lan": true,
-		"host.docker.internal": true, "gpu.home.arpa": true,
+		"host.docker.internal": true, "gpu.home.arpa": true, "vllm.default.svc": true, "gpu.tail1234.ts.net": true,
+		"svc.example.com": false, "ts.net.example.com": false,
 
 		"": false, "8.8.8.8": false, "172.32.0.1": false, "100.128.0.1": false,
 		"2606:4700::1111": false, "::ffff:8.8.8.8": false,
