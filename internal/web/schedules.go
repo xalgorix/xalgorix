@@ -137,13 +137,7 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 			MachineOrigin:  sch.MachineOrigin,
 		}
 
-		scanCfg := *s.cfg
-		if sch.Model != "" {
-			scanCfg.LLM = sch.Model
-		}
-		instanceID := randomSlug()
-
-		go s.runMultiScan(req, &scanCfg, instanceID)
+		instanceID := s.startScheduledScan(req)
 
 		s.schedulesMu.Lock()
 		sch.LastRun = time.Now()

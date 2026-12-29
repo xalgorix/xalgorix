@@ -335,13 +335,7 @@ func (s *Server) checkAndRunSchedules() {
 					MachineOrigin:  sch.MachineOrigin,
 				}
 
-				scanCfg := *s.cfg
-				if sch.Model != "" {
-					scanCfg.LLM = sch.Model
-				}
-				instanceID := randomSlug()
-
-				go s.runMultiScan(req, &scanCfg, instanceID)
+				s.startScheduledScan(req)
 
 				sch.LastRun = now
 				sch.NextRun = calculateNextRun(sch, now)

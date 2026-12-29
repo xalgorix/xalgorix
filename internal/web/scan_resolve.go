@@ -165,15 +165,24 @@ func withoutOperatorScanDefaults(cfg *config.Config) *config.Config {
 // credential set for this scan, including the rotation pool: otherwise the
 // key rotator would swap the operator's pooled keys in on later requests to
 // whatever api_base the caller chose.
-func applyScanLLMOverrides(cfg *config.Config, req ScanRequest) {
+func (s *Server) applyScanLLMOverrides(ctx context.Context, cfg *config.Config, req ScanRequest) {
 	if req.Model != "" {
-		// "<provider>/<model>" names the provider in the model setting. A bare
-		// model for one scan stays on that provider: without this the stored
-		// key would go to the default host.
-		if cfg.LLMProvider == "" && req.APIBase == "" && llm.LegacyProviderShape(cfg.LLM) && !strings.Contains(req.Model, "/") {
-			cfg.LLMProvider, _, _ = strings.Cut(cfg.LLM, "/")
+		// A model for one scan replaces only the model: it must not move the
+		// stored key to another provider. When the settings name the provider
+		// in the model ("<provider>/<model>" in XALGORIX_LLM), the new model
+		// is read as if it had been typed there under that provider, so the
+		// scan routes exactly as the settings do, whatever shape the new
+		// model has. Not when XALGORIX_LLM_PROVIDER names the provider (it
+		// stays), when the request brings its own api_base, or when the
+		// active profile decides the endpoint. A stale active profile does
+		// not: the scan then falls back to the settings.
+		model := req.Model
+		if strings.TrimSpace(cfg.LLMProvider) == "" && req.APIBase == "" && !s.activeProfileInUse(ctx, cfg) {
+			if provider := llm.RoutingProviderID(cfg.LLM, "", cfg.APIBase); provider != "" && !strings.HasPrefix(strings.ToLower(model), provider+"/") {
+				model = provider + "/" + model
+			}
 		}
-		cfg.LLM = req.Model
+		cfg.LLM = model
 	}
 	if req.APIKey != "" {
 		cfg.APIKey = req.APIKey
@@ -182,6 +191,33 @@ func applyScanLLMOverrides(cfg *config.Config, req ScanRequest) {
 	if req.APIBase != "" {
 		cfg.APIBase = req.APIBase
 	}
+}
+
+// activeProfileInUse reports whether a scan's endpoint comes from the active
+// profile: XALGORIX_LLM_PROFILE names a stored profile that resolves to an
+// endpoint. A profile that was deleted, or whose provider left the catalog,
+// does not count, because the scan then falls back to the settings.
+func (s *Server) activeProfileInUse(ctx context.Context, cfg *config.Config) bool {
+	if cfg == nil || strings.TrimSpace(cfg.LLMProfile) == "" {
+		return false
+	}
+	_, prof := s.defaultScanEndpoint(ctx, cfg)
+	return prof != nil
+}
+
+// startScheduledScan starts a scheduled scan (the timer or "run now"). The
+// schedule's model is applied the way a scan request's model is, so it
+// replaces only the model and the provider and its key stay.
+func (s *Server) startScheduledScan(req ScanRequest) string {
+	scanCfg := *s.cfg
+	s.applyScanLLMOverrides(context.Background(), &scanCfg, req)
+	instanceID := randomSlug()
+	if s.runScheduledScanFn != nil {
+		s.runScheduledScanFn(req, &scanCfg, instanceID)
+	} else {
+		go s.runMultiScan(req, &scanCfg, instanceID)
+	}
+	return instanceID
 }
 
 // checkScanAPIBaseOverride guards the ad-hoc api_base override (R11.4) when a
@@ -199,7 +235,7 @@ func (s *Server) checkScanAPIBaseOverride(ctx context.Context, req ScanRequest) 
 		return nil
 	}
 	scanCfg := *s.cfg
-	applyScanLLMOverrides(&scanCfg, req)
+	s.applyScanLLMOverrides(context.WithoutCancel(ctx), &scanCfg, req)
 	if _, err := s.resolveScanCredentials(context.WithoutCancel(ctx), req, &scanCfg); errors.Is(err, errAPIBaseNeedsKey) {
 		return err
 	}
@@ -489,12 +525,10 @@ func (r refusedEndpointResolver) Resolve(context.Context) (llm.Endpoint, error) 
 //
 // On any resolver error (errUnknownProviderProfile or otherwise)
 // buildScanLLMClient surfaces the error to the caller so the scan
-// never starts with a half-resolved client. The legacy "no
-// configuration anywhere" fallback is preserved by handing back a
-// no-resolver client when the resolver returned a zero Endpoint
-// without an error — the LLM client's own composite resolver path
-// then gets a chance to surface a *ConfigError at first chat call
-// with the same message it always did.
+// never starts with a half-resolved client. When nothing is configured
+// (a zero Endpoint without an error), the returned client fails every
+// request: with the client's own resolver error when it has one,
+// otherwise with a *ConfigError carrying errNoProviderConfigured.
 //
 // Validates: B1 (per-scan provider_profile resolver wiring).
 func (s *Server) buildScanLLMClient(ctx context.Context, req ScanRequest, cfg *config.Config) (*llm.Client, error) {
@@ -502,15 +536,35 @@ func (s *Server) buildScanLLMClient(ctx context.Context, req ScanRequest, cfg *c
 	if err != nil {
 		return nil, err
 	}
-	if isZeroEndpoint(ep) {
-		// No useful routing info → defer to the LLM client's
-		// own composite resolver so legacy installs without any
-		// provider configuration still get the canonical
-		// *ConfigError at first chat call.
-		return llm.NewClient(cfg), nil
+	if ep.URL == "" {
+		// No endpoint resolved: nothing is configured, or the settings name
+		// a provider the client cannot route (a model or key from the
+		// request alone leaves the URL empty). A fixed resolver without a
+		// URL would fail every request with a transport error and retry it.
+		// The scan's requests then fail with a configuration error instead,
+		// which stops the scan at its first LLM call:
+		//   - the client's own resolver error, when it has one, says what is
+		//     missing;
+		//   - otherwise the client would build a URL by itself. With a base
+		//     URL in the settings or the request that is the operator's own
+		//     server (a local server may need no model name), so it is
+		//     kept; without one it is the default host, reached with no
+		//     model configured, so it is refused.
+		client := llm.NewClient(cfg)
+		if _, rerr := client.ResolveEndpoint(ctx); rerr != nil {
+			return llm.NewClient(cfg, llm.WithResolver(refusedEndpointResolver{msg: rerr.Error()})), nil
+		}
+		if strings.TrimSpace(cfg.APIBase) != "" {
+			return client, nil
+		}
+		return llm.NewClient(cfg, llm.WithResolver(refusedEndpointResolver{msg: errNoProviderConfigured})), nil
 	}
 	return llm.NewClient(cfg, llm.WithResolver(llm.NewFixedResolver(ep))), nil
 }
+
+// errNoProviderConfigured is the configuration error of a scan that has no
+// model provider to send its requests to.
+const errNoProviderConfigured = "no model provider configured: choose a provider and model in Settings, or set XALGORIX_LLM_PROFILE to a saved credential, or XALGORIX_LLM with XALGORIX_API_KEY (XALGORIX_LLM_PROVIDER and XALGORIX_API_BASE for a local or custom server)"
 
 // isZeroEndpoint reports whether ep carries no useful routing
 // information — used by buildScanLLMClient to decide whether to
