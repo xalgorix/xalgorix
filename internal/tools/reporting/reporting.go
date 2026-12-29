@@ -453,7 +453,11 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 	// This is repeated under the write lock just before append to close races.
 	store := getStoreByID(contextID)
 	store.mu.RLock()
-	if existing, msg, ok := findDuplicateVulnerabilityForReport(store.vulns, title, args["description"], args["cve"], args["cwe_id"], target, endpoint); ok {
+	attempt := Vulnerability{
+		Title: title, Description: args["description"], CVE: args["cve"], CWE: args["cwe_id"],
+		Target: target, Endpoint: endpoint, Method: args["method"],
+	}
+	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
 		store.mu.RUnlock()
 		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 	}
@@ -728,7 +732,11 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	// ── Gate 4: Smart Deduplication — same vuln type on same endpoint = duplicate ──
 	store = getStoreByID(contextID)
 	store.mu.RLock()
-	if existing, msg, ok := findDuplicateVulnerabilityForReport(store.vulns, title, args["description"], args["cve"], args["cwe_id"], target, endpoint); ok {
+	attempt = Vulnerability{
+		Title: title, Description: args["description"], CVE: args["cve"], CWE: args["cwe_id"],
+		Target: target, Endpoint: endpoint, Method: args["method"],
+	}
+	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
 		store.mu.RUnlock()
 		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 	}
@@ -996,7 +1004,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		store.vulns[idx] = vuln
 		upgraded = true
 	} else {
-		if existing, msg, ok := findDuplicateVulnerability(store.vulns, title, args["description"], args["cve"], args["cwe_id"], target, endpoint); ok {
+		if existing, msg, ok := findDuplicateFinding(store.vulns, vuln, false); ok {
 			store.mu.Unlock()
 			return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 		}
@@ -1256,19 +1264,6 @@ func duplicateResult(contextID string, existing Vulnerability, msg, hypID string
 	}
 }
 
-func findDuplicateVulnerability(existing []Vulnerability, title, description, cve, cwe, target, endpoint string) (Vulnerability, string, bool) {
-	return findDuplicateVulnerabilityWithRetry(existing, title, description, cve, cwe, target, endpoint, false)
-}
-
-// findDuplicateVulnerabilityForReport performs the same root-cause dedup check
-// while allowing a new report attempt to pass an existing unverified candidate.
-// The reporting pipeline must re-run its verifier so stronger evidence can
-// upgrade that candidate; the final locked check either replaces it when the
-// new evidence is proven or deduplicates another weak attempt.
-func findDuplicateVulnerabilityForReport(existing []Vulnerability, title, description, cve, cwe, target, endpoint string) (Vulnerability, string, bool) {
-	return findDuplicateVulnerabilityWithRetry(existing, title, description, cve, cwe, target, endpoint, true)
-}
-
 // isTargetWideVulnClass reports whether a vuln class is a property of the whole
 // target/server (one logical finding per target) rather than a per-endpoint
 // bug. The same debug mode, missing security header, exposed server version,
@@ -1285,28 +1280,34 @@ func isTargetWideVulnClass(vulnType string) bool {
 	}
 }
 
-func findDuplicateVulnerabilityWithRetry(existing []Vulnerability, title, description, cve, cwe, target, endpoint string, retryUnverified bool) (Vulnerability, string, bool) {
+// findDuplicateFinding looks for a stored finding that already covers the
+// incoming one. With retryUnverified a new attempt may pass an existing
+// unverified candidate: the reporting pipeline must re-run its verifier so
+// stronger evidence can upgrade that candidate. The final locked check then
+// either replaces it or deduplicates another weak attempt.
+func findDuplicateFinding(existing []Vulnerability, incoming Vulnerability, retryUnverified bool) (Vulnerability, string, bool) {
+	title, target, endpoint := incoming.Title, incoming.Target, incoming.Endpoint
 	normalizedTitle := normalizeFindingText(title)
-	// Endpoints use the templated key so object-ID variants of the same path
+	// Routes use the templated key so object-ID variants of the same path
 	// (/orders/1042 vs /orders/2087) are recognized as one finding. Absolute
 	// same-origin endpoints are reduced to their path, so "/tokens" and
 	// "https://example.com/tokens" cannot evade deduplication.
-	normalizedEndpoint := dedupEndpointKeyForTarget(target, endpoint)
-	vulnType := extractVulnTypeWithCWE(title, description, cwe)
+	bug := identifyBug(incoming)
+	vulnType := bug.class
 	traversalRoot := ""
 	if vulnType == "lfi" {
-		traversalRoot = traversalSinkKey(normalizedEndpoint)
+		traversalRoot = traversalSinkKey(bug.route)
 	}
-	reportedCVEs := findingCVEs(title, description, cve)
+	reportedCVEs := findingCVEs(title, incoming.Description, incoming.CVE)
 
 	for _, vuln := range existing {
 		if retryUnverified && !vuln.Verified {
 			continue
 		}
 		existingTitle := normalizeFindingText(vuln.Title)
-		existingEndpoint := dedupEndpointKeyForTarget(vuln.Target, vuln.Endpoint)
-		existingType := extractVulnTypeWithCWE(vuln.Title, vuln.Description, vuln.CWE)
-		sameTarget := sameDedupTarget(target, vuln.Target)
+		existingBug := identifyBug(vuln)
+		existingType := existingBug.class
+		sameTarget := sameDedupTarget(bug.target, existingBug.target)
 		sharesReportedCVE := sharesCVE(reportedCVEs, findingCVEs(vuln.Title, vuln.Description, vuln.CVE))
 		// A CVE often describes a chain (for example, a token disclosure feeding
 		// an RCE sink). Do not let a precursor/reporting-class mismatch suppress
@@ -1318,7 +1319,7 @@ func findDuplicateVulnerabilityWithRetry(existing []Vulnerability, title, descri
 		}
 
 		// Exact finding match after trimming/case normalization.
-		if sameTarget && normalizedTitle != "" && normalizedTitle == existingTitle && normalizedEndpoint == existingEndpoint {
+		if sameTarget && normalizedTitle != "" && normalizedTitle == existingTitle && bug.route == existingBug.route {
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: '%s' at endpoint '%s' already reported as %s. Skipping.", title, endpoint, vuln.ID), true
 		}
 
@@ -1328,14 +1329,14 @@ func findDuplicateVulnerabilityWithRetry(existing []Vulnerability, title, descri
 		// both are LFI/path-traversal on the same pre-../ route while preserving
 		// separate plugins/handlers and separate targets.
 		if sameTarget && vulnType == "lfi" && existingType == "lfi" && traversalRoot != "" &&
-			traversalRoot == traversalSinkKey(existingEndpoint) {
+			traversalRoot == traversalSinkKey(existingBug.route) {
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: Path traversal on handler '%s' already reported as %s ('%s'). Skipping alternate leaked file '%s'.",
 				traversalRoot, vuln.ID, vuln.Title, endpoint), true
 		}
 
 		// Same vulnerability class on the same normalized endpoint.
-		if sameTarget && vulnType != "" && vulnType == existingType && normalizedEndpoint != "" && normalizedEndpoint == existingEndpoint {
-			return vuln, fmt.Sprintf("⚠️ DUPLICATE: Same vulnerability type '%s' already reported on endpoint '%s' as %s ('%s'). Skipping.\nIf this is genuinely different, use a distinct endpoint or describe how it differs.",
+		if bug.sameBug(existingBug) {
+			return vuln, fmt.Sprintf("⚠️ DUPLICATE: Same vulnerability type '%s' already reported on endpoint '%s' as %s ('%s'). Skipping.\nIf this is a different bug, name the parameter or header it goes in through in the title.",
 				vulnType, endpoint, vuln.ID, vuln.Title), true
 		}
 
@@ -1366,15 +1367,27 @@ func findDuplicateVulnerabilityWithRetry(existing []Vulnerability, title, descri
 		// "RCE", the other whose description mentioned SQL context and
 		// extracted as sqli). When BOTH findings carry concrete
 		// code-execution language on the same normalized endpoint of the same
-		// target, they are the same root cause regardless of the label.
-		if sameTarget && normalizedEndpoint != "" && normalizedEndpoint == existingEndpoint &&
-			codeExecutionSignal(title, description) && codeExecutionSignal(vuln.Title, vuln.Description) {
+		// target, they are the same root cause regardless of the label. A report
+		// whose own title or CWE names another class only mentions execution as
+		// context, so it is left alone.
+		if bug.samePlace(existingBug) && mayBeCodeExecution(vulnType) && mayBeCodeExecution(existingType) &&
+			codeExecutionSignal(title, incoming.Description) && codeExecutionSignal(vuln.Title, vuln.Description) {
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: A code-execution finding is already reported on endpoint '%s' as %s ('%s'). Same root cause (arbitrary code/command execution on the same sink) — do not re-report; describe genuinely different sinks with a distinct endpoint.",
 				endpoint, vuln.ID, vuln.Title), true
 		}
 	}
 
 	return Vulnerability{}, "", false
+}
+
+// mayBeCodeExecution reports whether a finding of this class can be the same
+// root cause as a code execution on the same address.
+func mayBeCodeExecution(class string) bool {
+	switch class {
+	case "", "rce", "ssti", "deserialization":
+		return true
+	}
+	return false
 }
 
 // codeExecutionSignal reports whether a finding's text carries concrete
@@ -1407,23 +1420,20 @@ func findUpgradeableVulnerabilityIndex(existing []Vulnerability, incoming Vulner
 	if !incoming.Verified {
 		return -1
 	}
-	incomingType := extractVulnTypeWithCWE(incoming.Title, incoming.Description, incoming.CWE)
-	incomingEndpoint := dedupEndpointKeyForTarget(incoming.Target, incoming.Endpoint)
+	bug := identifyBug(incoming)
 	incomingTitle := normalizeFindingText(incoming.Title)
 	incomingCVEs := findingCVEs(incoming.Title, incoming.Description, incoming.CVE)
 	for i, candidate := range existing {
-		if candidate.Verified || !sameDedupTarget(incoming.Target, candidate.Target) {
+		if candidate.Verified {
 			continue
 		}
-		candidateType := extractVulnTypeWithCWE(candidate.Title, candidate.Description, candidate.CWE)
-		if incomingType == "" || incomingType != candidateType {
+		candidateBug := identifyBug(candidate)
+		if bug.class == "" || bug.class != candidateBug.class || !sameDedupTarget(bug.target, candidateBug.target) {
 			continue
 		}
-		candidateEndpoint := dedupEndpointKeyForTarget(candidate.Target, candidate.Endpoint)
-		sameRoute := incomingEndpoint != "" && incomingEndpoint == candidateEndpoint
 		sameTitle := incomingTitle != "" && incomingTitle == normalizeFindingText(candidate.Title)
 		sameCVE := sharesCVE(incomingCVEs, findingCVEs(candidate.Title, candidate.Description, candidate.CVE))
-		if sameRoute || sameTitle || sameCVE {
+		if bug.samePlace(candidateBug) || sameTitle || sameCVE {
 			return i
 		}
 	}
@@ -1470,12 +1480,25 @@ func sharesCVE(left, right map[string]struct{}) bool {
 	return false
 }
 
+// isSSRFClaim reports whether a report claims SSRF itself. Reports of other
+// bugs name SSRF too, as what the bug leads to. An XML parser that fetches the
+// address of an external entity is XXE, for example, and is judged by the rules
+// for XXE: the entity is in the request body, so there is no redirect that the
+// scanner could have followed to its own callback.
 func isSSRFClaim(title, description, cwe string) bool {
-	combined := strings.ToLower(title + " " + description + " " + cwe)
-	return strings.Contains(combined, "ssrf") ||
-		strings.Contains(combined, "server-side request forgery") ||
-		strings.Contains(combined, "server side request forgery") ||
-		strings.Contains(combined, "cwe-918")
+	title, cwe = strings.ToLower(title), strings.ToLower(cwe)
+	if strings.Contains(cwe, "918") {
+		return true
+	}
+	switch reportVulnClass(title, "", cwe) {
+	case "", "ssrf":
+		text := title + " " + strings.ToLower(description)
+		return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
+	case "xxe":
+		return mentionsSSRF(title) && !anyContains(title, "xxe", "xml")
+	default:
+		return mentionsSSRF(title)
+	}
 }
 
 func usesSSRFOOBEvidence(token, method, proof, description string) bool {
@@ -2488,6 +2511,10 @@ func ledgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) 
 	return findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint).Proof
 }
 
+// sqlDelayRe matches SQL's own ways to wait. A script that waits, as in
+// time.sleep(90), is not one of them.
+var sqlDelayRe = regexp.MustCompile(`(?:^|[^.\w])sleep\s*\(|pg_sleep|waitfor delay|\bbenchmark\(`)
+
 func checkFalsePositive(title, description, severity, proof string) string {
 	lower := strings.ToLower(title + " " + description)
 	isHighSev := severity == "critical" || severity == "high" || severity == "medium"
@@ -3153,14 +3180,13 @@ func checkFalsePositive(title, description, severity, proof string) string {
 	if isSQLi && isHighSev {
 		lp := strings.ToLower(proof)
 
-		timingTerms := []string{"sleep(", "pg_sleep", "waitfor delay", "benchmark(",
-			"time-based", "time based", "response time", "delay of", "took ", "seconds"}
-		isTiming := false
-		for _, t := range timingTerms {
-			if strings.Contains(lp, t) {
-				isTiming = true
-				break
-			}
+		isTiming := sqlDelayRe.MatchString(lp)
+		// These words are about a delay only when the title says SQL injection.
+		// Reports of other bugs name SQL injection as well, and "the token
+		// expired 131 seconds ago" is not a slow answer.
+		if titleLower := strings.ToLower(title); anyContains(titleLower, "sql injection", "sqli", "blind sql") {
+			isTiming = isTiming || anyContains(lp, "sleep(", "time-based", "time based",
+				"response time", "delay of", "took ", "seconds")
 		}
 
 		// Hard confirmation = the bug produced data or a DB error, not just a delay.
@@ -3664,7 +3690,7 @@ func PromoteToParent(childContextID, parentContextID, vulnID string) {
 		}
 	}
 	// Skip semantic duplicates too, mirroring MergeVulnsToContext's behavior.
-	if _, _, dup := findDuplicateVulnerability(dst.vulns, found.Title, found.Description, found.CVE, found.CWE, found.Target, found.Endpoint); dup {
+	if _, _, dup := findDuplicateFinding(dst.vulns, *found, false); dup {
 		return
 	}
 	dst.vulns = append(dst.vulns, *found)
@@ -3712,7 +3738,7 @@ func MergeVulnsToContext(srcContextID, dstContextID string) int {
 
 	added := 0
 	for _, v := range srcVulns {
-		if _, _, duplicate := findDuplicateVulnerability(dstStore.vulns, v.Title, v.Description, v.CVE, v.CWE, v.Target, v.Endpoint); duplicate {
+		if _, _, duplicate := findDuplicateFinding(dstStore.vulns, v, false); duplicate {
 			continue
 		}
 		if seenIDs[v.ID] {
@@ -3752,7 +3778,7 @@ func SeedVulnsForContext(contextID string, vulns []Vulnerability) int {
 		seenIDs[v.ID] = true
 	}
 	for _, v := range vulns {
-		if _, _, duplicate := findDuplicateVulnerability(dstStore.vulns, v.Title, v.Description, v.CVE, v.CWE, v.Target, v.Endpoint); duplicate {
+		if _, _, duplicate := findDuplicateFinding(dstStore.vulns, v, false); duplicate {
 			continue
 		}
 		if seenIDs[v.ID] {
@@ -4225,7 +4251,7 @@ func extractVulnTypeFromText(lower string) string {
 		keywords []string
 	}{
 		{"xss", []string{"xss", "cross-site scripting", "cross site scripting", "reflected xss", "stored xss", "dom xss", "script injection"}},
-		{"sqli", []string{"sql injection", "sqli", "sql inject", "blind sql", "union select", "error-based sql"}},
+		{"sqli", []string{"sql injection", "sql-injection", "sqli", "sql inject", "blind sql", "union select", "error-based sql"}},
 		{"ssrf", []string{"ssrf", "server-side request forgery", "server side request forgery"}},
 		{"idor", []string{"idor", "insecure direct object", "broken access control", "unauthorized access"}},
 		{"lfi", []string{"local file inclusion", "lfi", "file inclusion", "path traversal", "directory traversal", "path disclosure", "physical path"}},
@@ -4329,6 +4355,12 @@ func cweToVulnType(cwe string) string {
 		return "ssti"
 	case "502":
 		return "deserialization"
+	case "613":
+		return "session_expiry"
+	case "330", "331", "335", "337", "338", "340", "341", "342", "343":
+		return "weak_randomness"
+	case "1333":
+		return "redos"
 	default:
 		return ""
 	}
@@ -4339,11 +4371,55 @@ func cweToVulnType(cwe string) string {
 // to one. This tightens dedup for findings whose titles omit the class keyword
 // (e.g. "Unauthenticated contact creation" with CWE-79) so they still collapse
 // onto the same-class report instead of each triggering a fresh verification.
+//
+// The title and the CWE say what a report claims; its description also mentions
+// the bugs around it. "Tokens never expire" (CWE-613) that mentions the SQL
+// injection next to it used to count as SQL injection, and was then dropped as
+// its duplicate or replaced by it. So the description decides only when the
+// report has no CWE, or for a class that is one finding per target anyway.
 func extractVulnTypeWithCWE(title, description, cwe string) string {
-	if t := extractVulnType(title, description); t != "" {
-		return t
+	lowerTitle := strings.ToLower(title)
+	// An XXE is often titled by what it gives access to ("XXE: SSRF confirmed").
+	if anyContains(lowerTitle, "xxe", "xml external entit") {
+		return "xxe"
 	}
-	return cweToVulnType(cwe)
+	byTitle, byCWE := extractVulnTypeFromText(lowerTitle), cweToVulnType(cwe)
+	switch byTitle {
+	case "":
+	case "auth_bypass", "idor", "info_disclosure":
+		// These can be the consequence, with the cause in the CWE.
+		switch byCWE {
+		case "weak_randomness", "redos":
+			return byCWE
+		case "session_expiry":
+			if claimsSessionExpiry(lowerTitle) {
+				return byCWE
+			}
+		}
+		return byTitle
+	default:
+		return byTitle
+	}
+	if byCWE == "session_expiry" && !claimsSessionExpiry(lowerTitle) {
+		return ""
+	}
+	if byCWE != "" {
+		return byCWE
+	}
+	t := extractVulnType(title, description)
+	if cweDigitsRe.MatchString(cwe) && !isTargetWideVulnClass(t) {
+		return ""
+	}
+	return t
+}
+
+// claimsSessionExpiry tells "sessions never expire" from the other bugs filed
+// under CWE-613, such as a session that survives logout or a password change,
+// or a reset link that stays valid. Those are fixed in different places.
+func claimsSessionExpiry(lowerTitle string) bool {
+	return strings.Contains(lowerTitle, "expir") &&
+		!anyContains(lowerTitle, "logout", "log out", "logged out", "sign out", "sign-out", "password", "reset",
+			"link", "invit", "verif", "one-time", "otp", "code")
 }
 
 // normalizeEndpoint strips query params, fragments, and trailing slashes
@@ -4493,6 +4569,9 @@ var (
 	uuidPathSegment = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	hexPathSegment  = regexp.MustCompile(`^[0-9a-f]{16,}$`)
 	numPathSegment  = regexp.MustCompile(`^\d+$`)
+	// pathPlaceholderRe matches a segment that stands for any value, whatever the
+	// report calls it: {user}, <id>, :flag.
+	pathPlaceholderRe = regexp.MustCompile(`^(?:\{[^{}]+\}|<[^<>]+>|:[A-Za-z_]\w*)$`)
 )
 
 // isIDPathSegment reports whether a path segment looks like an opaque object
@@ -4520,7 +4599,7 @@ func templatePathParams(path string) string {
 	}
 	segs := strings.Split(path, "/")
 	for i, s := range segs {
-		if isIDPathSegment(s) {
+		if isIDPathSegment(s) || pathPlaceholderRe.MatchString(s) {
 			segs[i] = "{id}"
 		}
 	}

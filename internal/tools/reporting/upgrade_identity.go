@@ -53,7 +53,7 @@ func mergeRestoredFinding(store *vulnStore, incoming Vulnerability) {
 			return
 		}
 	}
-	if _, _, duplicate := findDuplicateVulnerability(store.vulns, incoming.Title, incoming.Description, incoming.CVE, incoming.CWE, incoming.Target, incoming.Endpoint); !duplicate {
+	if _, _, duplicate := findDuplicateFinding(store.vulns, incoming, false); !duplicate {
 		store.vulns = append(store.vulns, incoming)
 	}
 }

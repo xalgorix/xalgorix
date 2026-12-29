@@ -1,0 +1,178 @@
+package reporting
+
+import (
+	"strings"
+	"testing"
+)
+
+// findDuplicateVulnerability checks one report, given by its parts, against
+// the stored findings.
+func findDuplicateVulnerability(existing []Vulnerability, title, description, cve, cwe, target, endpoint string) (Vulnerability, string, bool) {
+	return findDuplicateFinding(existing, Vulnerability{
+		Title: title, Description: description, CVE: cve, CWE: cwe, Target: target, Endpoint: endpoint,
+	}, false)
+}
+
+const sameBugTarget = "https://app.example.com"
+
+var (
+	pathSQLi = Vulnerability{
+		ID: "XALG-1", Title: "SQL injection in /user/{user} path parameter", CWE: "CWE-89",
+		Description: "UNION SELECT returns every account.", Target: sameBugTarget, Endpoint: "/user/{user}", Method: "GET",
+	}
+	headerSQLi = Vulnerability{
+		ID: "XALG-1", Title: "SQL injection in the X-Auth-Token header", CWE: "CWE-89",
+		Description: "The token lookup is concatenated into SQL.", Target: sameBugTarget, Endpoint: "/user", Method: "POST",
+	}
+)
+
+func TestDifferentBugsAtOneAddressAreAllKept(t *testing.T) {
+	cases := map[string]struct {
+		existing, incoming Vulnerability
+	}{
+		"tokens never expire, SQL injection only mentioned": {pathSQLi, Vulnerability{
+			Title: "Session tokens never expire", CWE: "CWE-613", Endpoint: "/user/{user}", Method: "GET",
+			Description: "An expired token still works. Together with the SQL injection on the login this gives lasting access.",
+		}},
+		"predictable tokens, SQL injection only mentioned": {
+			Vulnerability{Title: "SQL-injection authentication bypass on login", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/tokens"},
+			Vulnerability{
+				Title: "Predictable session tokens allow auth bypass", CWE: "CWE-330", Endpoint: "/tokens",
+				Description: "The token is a hash of its expiry. The SQL injection found earlier shows the stored values.",
+			},
+		},
+		"slow regex, SQL injection only mentioned": {
+			Vulnerability{Title: "SQL injection in name", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/widget"},
+			Vulnerability{
+				Title: "Catastrophic backtracking in the name check", CWE: "CWE-1333", Endpoint: "/widget",
+				Description: "Not related to the SQL injection on the same route.",
+			},
+		},
+		"class unknown, SQL injection only mentioned": {pathSQLi, Vulnerability{
+			Title: "No limit on password guesses", CWE: "CWE-307", Endpoint: "/user/{user}",
+			Description: "Faster than the SQL injection for a single account.",
+		}},
+		"header instead of path": {pathSQLi, Vulnerability{
+			Title: "SQL injection via X-Auth-Token header on GET /user/{user}", CWE: "CWE-89", Endpoint: "/user/{user}", Method: "GET",
+		}},
+		"field instead of header": {headerSQLi, Vulnerability{
+			Title: "Blind SQL injection in the username parameter", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
+		}},
+		"another header": {headerSQLi, Vulnerability{
+			Title: "SQL injection in the User-Agent header", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
+		}},
+		"delete instead of read": {
+			Vulnerability{Title: "IDOR on orders", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "GET /orders/{id}"},
+			Vulnerability{Title: "IDOR deletes other people's orders", CWE: "CWE-639", Endpoint: "DELETE /orders/{id}"},
+		},
+		"another operation of one API address": {
+			Vulnerability{Title: "IDOR in profile query", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "/graphql (query profile)"},
+			Vulnerability{Title: "IDOR in delete mutation", CWE: "CWE-639", Endpoint: "/graphql (mutation deleteUser)"},
+		},
+		"session survives logout": {
+			Vulnerability{Title: "Session tokens never expire", CWE: "CWE-613", Target: sameBugTarget, Endpoint: "/account"},
+			Vulnerability{Title: "Session still valid after logout", CWE: "CWE-613", Endpoint: "/account"},
+		},
+		"code execution only mentioned": {
+			Vulnerability{
+				Title: "SQL injection in q parameter", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/search",
+				Description: "Could lead to remote code execution through file writes.",
+			},
+			Vulnerability{
+				Title: "Stored XSS in saved searches", CWE: "CWE-79", Endpoint: "/search",
+				Description: "Separate from the command injection on the status page.",
+			},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			c.incoming.Target = sameBugTarget
+			if _, msg, dup := findDuplicateFinding([]Vulnerability{c.existing}, c.incoming, false); dup {
+				t.Fatalf("a different bug was dropped: %s", msg)
+			}
+			c.incoming.Verified = true
+			if i := findUpgradeableVulnerabilityIndex([]Vulnerability{c.existing}, c.incoming); i >= 0 {
+				t.Fatal("a proven bug replaced a different one that was still unproven")
+			}
+		})
+	}
+}
+
+func TestOneBugWrittenDifferentlyIsOneFinding(t *testing.T) {
+	stored := func(title, cwe, target, endpoint, method string) Vulnerability {
+		return Vulnerability{ID: "XALG-1", Title: title, CWE: cwe, Target: target, Endpoint: endpoint, Method: method}
+	}
+	cases := map[string]struct {
+		existing, incoming Vulnerability
+	}{
+		"method in the address": {
+			stored("SQL injection in login", "CWE-89", sameBugTarget, "/tokens", "POST"),
+			stored("SQL injection bypasses the login", "CWE-89", sameBugTarget, "POST /tokens", ""),
+		},
+		"another name for the path value": {
+			stored("Command injection in /uptime", "CWE-78", sameBugTarget, "/uptime/{flag}", "GET"),
+			stored("OS command injection", "CWE-78", sameBugTarget, "GET /uptime/<cmd>", "GET"),
+		},
+		"a real value in the path": {
+			stored("SQL injection in user lookup", "CWE-89", sameBugTarget, "/user/{user}", ""),
+			stored("SQL injection reads any account", "CWE-89", sameBugTarget, "/user/12", ""),
+		},
+		"where the input goes in, after the address": {
+			stored("SQL injection in user lookup", "CWE-89", sameBugTarget, "/user/{user}", "GET"),
+			stored("SQL injection reads any account", "CWE-89", sameBugTarget, "/user/{user} (path parameter)", ""),
+		},
+		"target only in the address": {
+			stored("Command injection", "CWE-78", "", sameBugTarget+"/uptime/{flag}", "GET"),
+			stored("Command injection as root", "CWE-78", sameBugTarget, "/uptime/{flag}", "GET"),
+		},
+		"XXE titled by what it reaches": {
+			stored("XXE in search: SSRF confirmed", "CWE-611", sameBugTarget, "/search", "POST"),
+			stored("Blind XXE in the XML parser", "CWE-611", sameBugTarget, "/search", "POST"),
+		},
+		"the same header": {
+			headerSQLi,
+			stored("SQL injection in X-Auth-Token bypasses the admin check", "CWE-89", sameBugTarget, "/user", "POST"),
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, _, dup := findDuplicateFinding([]Vulnerability{c.existing}, c.incoming, false)
+			if !dup || got.ID != "XALG-1" {
+				t.Fatal("the same bug was stored a second time")
+			}
+			c.incoming.Verified = true
+			if findUpgradeableVulnerabilityIndex([]Vulnerability{c.existing}, c.incoming) != 0 {
+				t.Fatal("proof for the same bug did not replace the unproven report")
+			}
+		})
+	}
+}
+
+// A repeated report that names no entry point still counts as the same bug, and
+// the answer says how to tell two apart.
+func TestDuplicateAnswerSaysHowToTellBugsApart(t *testing.T) {
+	_, msg, dup := findDuplicateFinding([]Vulnerability{headerSQLi}, Vulnerability{
+		Title: "SQL injection in POST /user", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/user",
+	}, false)
+	if !dup || !strings.Contains(msg, "name the parameter or header") {
+		t.Fatalf("duplicate=%v, message %q", dup, msg)
+	}
+}
+
+func TestInjectionEntry(t *testing.T) {
+	for text, want := range map[string]string{
+		"SQL injection in X-Auth-Token header":                         "x-auth-token",
+		"SQL injection in X-Auth-Token bypasses the admin check":       "x-auth-token",
+		"SQL injection in the User-Agent request header":               "user-agent",
+		"XSS through a cookie":                                         "cookie",
+		"SQL injection in the id parameter":                            "input",
+		"SQL injection in the path segment":                            "input",
+		"SQL injection in X-Auth-Token header and path parameter":      "",
+		"SQL injection in login":                                       "",
+		"SQL injection in an x-www-form-urlencoded body, id parameter": "input",
+	} {
+		if got := injectionEntry(text); got != want {
+			t.Errorf("injectionEntry(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
