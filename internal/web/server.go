@@ -4033,8 +4033,7 @@ func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
 
 	// A profile in use decides the provider and, through the endpoint it
 	// resolved to, the host: XALGORIX_API_BASE and XALGORIX_LLM_PROVIDER may be
-	// left over from an earlier setup. That is the active profile, or a saved
-	// one the scan picks when none is active.
+	// left over from an earlier setup.
 	_, prof := s.defaultScanEndpoint(ctx, &cfg)
 	profileInUse := prof != nil
 	apiBase, profileKey := cfg.APIBase, ""
@@ -4045,8 +4044,8 @@ func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
 	provider := llmProviderKey(model, apiBase, cfg.LLMProvider, profileKey)
 
 	// The model checked is the one the request would carry, which is not
-	// always XALGORIX_LLM: a saved profile picked without an active one is
-	// built without it.
+	// always XALGORIX_LLM: without it, an active profile sends the default
+	// model of its provider.
 	sentModel := strings.TrimSpace(ep.Model)
 	configured := err == nil && sentModel != "" && endpointUsable(ep, provider)
 	if profileInUse && prof.Type == auth.OAuth && prof.RequiresReauth {
