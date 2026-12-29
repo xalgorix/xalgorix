@@ -3950,3 +3950,99 @@ func TestFindDuplicateVulnerability_PathCaseVariantsRemainDistinct(t *testing.T)
 		t.Fatal("object-id variants must still dedup whatever the id's case")
 	}
 }
+
+func reportForRules(t *testing.T, args map[string]string) (string, []Vulnerability) {
+	t.Helper()
+	id := "report-rules-" + strings.ReplaceAll(t.Name(), "/", "-")
+	scanctx.Activate(scanctx.New(id, ""))
+	t.Cleanup(func() { scanctx.Deactivate(id); CleanupContext(id) })
+	r := tools.NewRegistry()
+	r.SetScanContextID(id)
+	Register(r)
+	res, err := r.Execute("report_vulnerability", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Output + res.Error, GetVulnerabilitiesForContext(id)
+}
+
+// An XXE usually says it also gives SSRF. The callback rule written for SSRF
+// asked for proof an XXE does not have to give, and proven ones were refused.
+func TestXXEIsNotJudgedByTheSSRFRule(t *testing.T) {
+	proof := "Sent <!DOCTYPE r [<!ENTITY x SYSTEM \"http://k3v9.oob.example.net/\">]><r>&x;</r> to POST /search. " +
+		"HTTP/1.1 200 OK. The callback server recorded a lookup for k3v9.oob.example.net from the target's resolver within a second. " +
+		"A control request without the entity caused no lookup."
+	for name, args := range map[string]map[string]string{
+		"SSRF in the description":  {"title": "Blind XXE in the search XML parser", "description": "External entities are resolved, which also allows SSRF."},
+		"SSRF in the title":        {"title": "XXE in POST /search: out-of-band SSRF confirmed", "description": "External entities are resolved by the XML parser."},
+		"with a callback token":    {"title": "XXE in POST /search", "description": "External entities are resolved, which allows SSRF.", "oob_token": "k3v9"},
+		"called XML injection":     {"title": "XML external entity injection with SSRF", "description": "The parser loads external entities."},
+		"CWE only, no XXE in text": {"title": "XML parser loads outside addresses", "description": "Gives server-side request forgery."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args["severity"], args["cwe_id"], args["cvss"] = "high", "CWE-611", "7.5"
+			args["verification_method"], args["exploitation_proof"] = "callback_received", proof
+			args["target"], args["endpoint"], args["method"] = "https://app.example.com", "/search", "POST"
+			out, saved := reportForRules(t, args)
+			if len(saved) != 1 {
+				t.Fatalf("a proven XXE was refused: %s", out)
+			}
+		})
+	}
+}
+
+func TestSSRFRuleStillAppliesToSSRF(t *testing.T) {
+	for name, c := range map[string]struct {
+		title, description, cwe string
+		want                    bool
+	}{
+		"named in the title":              {"SSRF in the import address", "", "", true},
+		"by CWE":                          {"Import fetches any address", "", "CWE-918", true},
+		"unclassed, in the description":   {"Import fetches any address", "This is server-side request forgery.", "", true},
+		"SSRF filed under the XXE CWE":    {"SSRF through the import address", "", "CWE-611", true},
+		"SSRF leading to code execution":  {"SSRF to remote code execution", "", "CWE-918", true},
+		"code execution mentioning SSRF":  {"Command injection in ping", "Stronger than the SSRF found earlier.", "CWE-78", false},
+		"SQL injection mentioning SSRF":   {"SQL injection in id", "Not to be confused with the SSRF on /import.", "CWE-89", false},
+		"XXE giving SSRF":                 {"XXE in upload gives SSRF", "", "CWE-611", false},
+		"nothing about requests anywhere": {"Stored XSS in comments", "", "CWE-79", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := isSSRFClaim(c.title, c.description, c.cwe); got != c.want {
+				t.Fatalf("isSSRFClaim = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// "Seconds" and time.sleep in a token-lifetime report are not a delayed SQL query.
+func TestTokenLifetimeIsNotJudgedAsTimeBasedSQLi(t *testing.T) {
+	out, saved := reportForRules(t, map[string]string{
+		"title": "Session tokens never expire", "cwe_id": "CWE-613", "severity": "medium", "cvss": "5.4",
+		"description":         "The server stores an expiry but never checks it. The SQL injection on the login makes stolen tokens easier to get.",
+		"verification_method": "authenticated",
+		"exploitation_proof": "POST /tokens returned a token valid for 60 seconds. After time.sleep(90), 131 seconds after issue, " +
+			"GET /account with the same token returned HTTP/1.1 200 OK and {\"user\":\"demo\",\"email\":\"demo@example.com\"}. " +
+			"A made-up token returned HTTP/1.1 401 Unauthorized.",
+		"target": "https://app.example.com", "endpoint": "/account", "method": "GET",
+	})
+	if len(saved) != 1 {
+		t.Fatalf("a proven token-lifetime bug was refused: %s", out)
+	}
+}
+
+func TestSingleDelayIsStillNotProofOfSQLi(t *testing.T) {
+	for name, args := range map[string]map[string]string{
+		"named in the title":       {"title": "Time-based blind SQL injection in id", "description": "The id value reaches the query.", "exploitation_proof": "The request with the payload took 5 seconds."},
+		"SQL delay in the payload": {"title": "Database query injection in id", "description": "SQL injection through the id value.", "exploitation_proof": "id=1 AND SLEEP(5) answered after 5 seconds."},
+		"PostgreSQL delay":         {"title": "Database query injection in id", "description": "SQL injection through the id value.", "exploitation_proof": "id=1; SELECT pg_sleep(5) answered after 5 seconds."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args["severity"], args["cwe_id"], args["cvss"], args["verification_method"] = "high", "CWE-89", "7.5", "time_based"
+			args["target"], args["endpoint"], args["method"] = "https://app.example.com", "/items", "GET"
+			out, saved := reportForRules(t, args)
+			if len(saved) != 0 || !strings.Contains(out, "single delayed response") {
+				t.Fatalf("saved=%d, answer %q", len(saved), out)
+			}
+		})
+	}
+}

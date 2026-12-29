@@ -54,7 +54,7 @@ func TestMissingFeatureFlagsHotApply(t *testing.T) {
 	// Start from the shipped defaults of the default-on convergence flags so
 	// saving "false" has to switch them off. With a zero Config they already
 	// read false and the assertion below would pass without the hot-apply.
-	s := newTestServer(t, &config.Config{ConvergeFinish: true, ConvergeReconcile: true})
+	s := newTestServer(t, &config.Config{ConvergeFinish: true, ConvergeReconcile: true, AdvancePastStuckTasks: true})
 
 	updates := map[string]string{
 		"XALGORIX_BATCH_PROBE":         "true",
@@ -63,7 +63,7 @@ func TestMissingFeatureFlagsHotApply(t *testing.T) {
 		"XALGORIX_CONVERGE_FINISH":     "false",
 		"XALGORIX_CONVERGE_RECONCILE":  "false",
 		"XALGORIX_ENDPOINT_HYGIENE":    "true",
-		"XALGORIX_ADVANCE_PAST_STUCK":  "true",
+		"XALGORIX_ADVANCE_PAST_STUCK":  "false",
 		"XALGORIX_MAX_STUCK_ADVANCES":  "5",
 		"XALGORIX_MAX_NON_PROGRESS":    "1200",
 		"XALGORIX_PLAN_COMPLETE_IDLE":  "800",
@@ -85,13 +85,13 @@ func TestMissingFeatureFlagsHotApply(t *testing.T) {
 		t.Fatalf("token/request savers not applied: probe=%v exec=%v lean=%v",
 			s.cfg.BatchProbe, s.cfg.BatchExec, s.cfg.LeanToolSchema)
 	}
-	if s.cfg.ConvergeFinish || s.cfg.ConvergeReconcile {
-		t.Fatalf("default-on convergence flags not toggled off: finish=%v reconcile=%v",
-			s.cfg.ConvergeFinish, s.cfg.ConvergeReconcile)
+	if s.cfg.ConvergeFinish || s.cfg.ConvergeReconcile || s.cfg.AdvancePastStuckTasks {
+		t.Fatalf("default-on convergence flags not toggled off: finish=%v reconcile=%v advance=%v",
+			s.cfg.ConvergeFinish, s.cfg.ConvergeReconcile, s.cfg.AdvancePastStuckTasks)
 	}
-	if !s.cfg.EndpointHygiene || !s.cfg.AdvancePastStuckTasks || !s.cfg.OOBDisable {
-		t.Fatalf("bool flags not applied: hygiene=%v advance=%v oobDisable=%v",
-			s.cfg.EndpointHygiene, s.cfg.AdvancePastStuckTasks, s.cfg.OOBDisable)
+	if !s.cfg.EndpointHygiene || !s.cfg.OOBDisable {
+		t.Fatalf("bool flags not applied: hygiene=%v oobDisable=%v",
+			s.cfg.EndpointHygiene, s.cfg.OOBDisable)
 	}
 	if s.cfg.MaxStuckAdvances != 5 || s.cfg.MaxNonProgressSec != 1200 ||
 		s.cfg.PlanCompleteFindingIdle != 800 || s.cfg.ScanRetentionDays != 30 {

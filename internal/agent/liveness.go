@@ -17,7 +17,9 @@ func assessmentProgressFacts(state *ScanState) []string {
 	var progress []string
 	if state.Plan != nil {
 		for _, task := range state.Plan.Tasks {
-			if task.Status == TaskCompleted || (task.Status == TaskSkipped && task.Disposition != "") {
+			// Giving up on a task is not evidence. Counting it would refill the
+			// allowance for skipping stalled tasks each time one is skipped.
+			if task.Status == TaskCompleted || (task.Status == TaskSkipped && task.Disposition != "" && task.Disposition != DispositionBlockedNoProgress) {
 				identity := fmt.Sprintf("%d:%s:%s", task.Phase, normalizeCoverageClass(task.VulnClass), task.Endpoint)
 				progress = append(progress, "task:"+identity+":"+string(task.Status))
 			}
@@ -115,7 +117,7 @@ func (a *Agent) emitContextStop() {
 		a.stopForHook(HookResult{StopReason: "resource_budget", EmitMessage: "Scan stopped: original duration budget exhausted; saved findings are preserved."})
 		return
 	}
-	if a.livenessExpired.Load() || a.semanticIdleRemaining() <= 0 {
+	if a.idleExpired() {
 		a.stopForHook(HookResult{StopReason: "stuck_loop_limit", EmitMessage: "Scan stopped: no new assessment evidence within the active recovery deadline; saved findings are preserved."})
 		return
 	}
@@ -146,7 +148,7 @@ func (a *Agent) updateAssessmentProgress() {
 		if !a.scanBudget.progressFacts[fact] {
 			a.scanBudget.progressFacts[fact] = true
 			a.scanBudget.progress.Add(1)
-			a.scanBudget.progressAt = time.Now()
+			a.scanBudget.idle.restart(time.Now())
 		}
 	}
 }
@@ -174,13 +176,18 @@ func (a *Agent) semanticIdleRemaining() time.Duration {
 	}
 	a.scanBudget.persistMu.Lock()
 	defer a.scanBudget.persistMu.Unlock()
-	if a.scanBudget.progressAt.IsZero() {
-		a.scanBudget.progressAt = time.Now()
-	}
-	return time.Until(a.scanBudget.progressAt.Add(time.Duration(a.cfg.MaxNonProgressSec) * time.Second))
+	now := time.Now()
+	a.scanBudget.idle.startIfUnset(now)
+	return time.Duration(a.cfg.MaxNonProgressSec)*time.Second - a.scanBudget.idle.idle(now)
 }
 
-// The active idle clock also bounds a blocked model request or tool wait.
+// idleExpired reports whether the watchdog ended this scan. A stop that comes
+// from elsewhere while the idle time is used up stays resumable.
+func (a *Agent) idleExpired() bool {
+	return a.scanBudget != nil && a.scanBudget.idleExpired.Load()
+}
+
+// The active idle clock also bounds a blocked model request.
 // The monitor only cancels work; terminal events and checkpoints stay on the owner loop.
 func (a *Agent) startSemanticWatchdog() func() {
 	if a.cfg == nil || a.cfg.MaxNonProgressSec <= 0 || a.scanBudget == nil {
@@ -193,16 +200,20 @@ func (a *Agent) startSemanticWatchdog() func() {
 	go func() {
 		defer close(done)
 		for {
-			remaining := a.semanticIdleRemaining()
-			if remaining <= 0 {
-				a.livenessExpired.Store(true)
+			a.scanBudget.persistMu.Lock()
+			now := time.Now()
+			a.scanBudget.idle.startIfUnset(now)
+			wait := a.scanBudget.idle.untilStop(now, time.Duration(a.cfg.MaxNonProgressSec)*time.Second)
+			a.scanBudget.persistMu.Unlock()
+			if wait <= 0 {
+				a.scanBudget.idleExpired.Store(true)
 				cancel()
 				if a.scanCtx != nil && a.scanCtx.Cancel != nil {
 					a.scanCtx.Cancel()
 				}
 				return
 			}
-			timer := time.NewTimer(remaining)
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -232,9 +243,8 @@ func (a *Agent) semanticLivenessCheck() HookResult {
 	}
 	if a.semanticIdleRemaining() <= 0 {
 		// Iteration-driven stall where the wall-clock idle budget also happens to
-		// be spent: try to advance past the stuck task before giving up. (The
-		// separate time-watchdog goroutine can still cancel the run context on a
-		// slow-iterating scan; that path is unchanged and simply stops as before.)
+		// be spent, for example after one long command: try to advance past the
+		// stuck task before giving up.
 		if a.tryAdvancePastStuck() {
 			return HookResult{}
 		}
@@ -354,24 +364,21 @@ func (a *Agent) resetProgressClock() {
 		return
 	}
 	a.scanBudget.persistMu.Lock()
-	a.scanBudget.progressAt = time.Now()
+	a.scanBudget.idle.restart(time.Now())
 	a.scanBudget.persistMu.Unlock()
 }
 
-// pauseIdleClock moves the wall-clock idle deadline forward by d, so time spent
-// waiting on the LLM provider (rate-limit, quota, overload or error backoff) is
-// not counted as time without assessment progress. Call it before the wait so
-// the watchdog goroutine does not fire mid-backoff. progressAt is checkpointed,
-// so a scan paused by a provider outage resumes with the idle budget it had.
+// pauseIdleClock leaves the next d out of the idle time, so waiting on the LLM
+// provider (rate-limit, quota, overload or error backoff) is not counted as time
+// without assessment progress. Call it before the wait so the watchdog goroutine
+// does not fire mid-backoff. The clock is checkpointed, so a scan paused by a
+// provider outage resumes with the idle budget it had.
 func (a *Agent) pauseIdleClock(d time.Duration) {
 	if a.scanBudget == nil || d <= 0 {
 		return
 	}
 	a.scanBudget.persistMu.Lock()
-	if a.scanBudget.progressAt.IsZero() {
-		a.scanBudget.progressAt = time.Now()
-	}
-	a.scanBudget.progressAt = a.scanBudget.progressAt.Add(d)
+	a.scanBudget.idle.pause(time.Now(), d)
 	a.scanBudget.persistMu.Unlock()
 }
 

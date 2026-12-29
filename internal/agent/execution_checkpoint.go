@@ -116,10 +116,17 @@ func (b *scanBudget) saveCheckpoint(dir, scanID string) error {
 	b.startedMu.RLock()
 	started := b.startedAt
 	b.startedMu.RUnlock()
+	now := time.Now().UTC()
+	progressAt := b.idle.progressAt
+	if !progressAt.IsZero() {
+		// The live clock runs ahead of now during a provider wait. Save the idle
+		// time spent so far, which is what a resumed scan starts from.
+		progressAt = now.Add(-b.idle.idle(now))
+	}
 	data, err := json.Marshal(budgetCheckpoint{Version: executionCheckpointVersion, ScanID: scanID, StartedAt: started,
 		Iterations: b.iterationCount(), ToolCalls: b.toolCallCount(), Tokens: b.tokenCount(),
 		Progress: int(b.progress.Load()), ProgressFacts: b.progressFacts,
-		ProgressAt: b.progressAt, UpdatedAt: time.Now().UTC()})
+		ProgressAt: progressAt, UpdatedAt: now})
 	if err != nil {
 		return err
 	}
@@ -155,11 +162,10 @@ func (b *scanBudget) loadCheckpoint(dir, scanID string) error {
 	b.progress.Store(int64(saved.Progress))
 	b.progressFacts = saved.ProgressFacts
 	if !saved.ProgressAt.IsZero() && !saved.UpdatedAt.IsZero() {
-		if saved.ProgressAt.After(saved.UpdatedAt) {
-			return fmt.Errorf("invalid checkpoint progress clock")
-		}
 		// Retain spent active idle time without charging a paused server's downtime.
-		b.progressAt = time.Now().Add(-saved.UpdatedAt.Sub(saved.ProgressAt))
+		// Earlier versions could save a clock that ran ahead during a provider
+		// wait; that means no idle time was spent, not that the record is damaged.
+		b.idle.restart(time.Now().Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt))))
 	}
 	return nil
 }
