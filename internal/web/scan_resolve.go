@@ -10,10 +10,8 @@
 //     buildEndpoint, and populate (Auth, APIKey | AccessToken)
 //     from the profile.
 //  2. R11.3: When ProviderProfile is empty, defer to
-//     legacyOrCatalogDefaultEndpoint, which mirrors the existing
-//     Settings free-text path (legacy resolver when the catalog is
-//     empty AND XALGORIX_LLM matches Legacy_Provider_Shape;
-//     otherwise the catalog's first-entry / first-profile default).
+//     legacyOrCatalogDefaultEndpoint: the provider the operator
+//     configured, through the active profile or the settings.
 //  3. R11.4: Ad-hoc Model / APIKey / APIBase overrides take
 //     precedence over whatever step 1 or 2 produced. APIKey
 //     additionally forces Auth=AuthAPIKey so a pasted key never
@@ -169,6 +167,12 @@ func withoutOperatorScanDefaults(cfg *config.Config) *config.Config {
 // whatever api_base the caller chose.
 func applyScanLLMOverrides(cfg *config.Config, req ScanRequest) {
 	if req.Model != "" {
+		// "<provider>/<model>" names the provider in the model setting. A bare
+		// model for one scan stays on that provider: without this the stored
+		// key would go to the default host.
+		if cfg.LLMProvider == "" && req.APIBase == "" && llm.LegacyProviderShape(cfg.LLM) && !strings.Contains(req.Model, "/") {
+			cfg.LLMProvider, _, _ = strings.Cut(cfg.LLM, "/")
+		}
 		cfg.LLM = req.Model
 	}
 	if req.APIKey != "" {
@@ -331,7 +335,7 @@ var errUnknownProviderProfile = errors.New("unknown provider profile")
 
 // resolveScanCredentials returns the effective LLM endpoint for one
 // scan. The full precedence rule lives in the package doc above; in
-// summary: profile lookup (R11.2) → catalog default fallback (R11.3)
+// summary: profile lookup (R11.2) → configured provider (R11.3)
 // → ad-hoc override merge (R11.4). Unknown ProviderProfile values
 // return errUnknownProviderProfile so the /api/scan handler can
 // fail fast with HTTP 400 (R11.6).
@@ -383,7 +387,7 @@ func (s *Server) resolveScanCredentials(ctx context.Context, req ScanRequest, cf
 		}
 		ep = built
 	} else {
-		// No provider_profile → legacy / catalog-default path
+		// No provider_profile → the configured provider
 		// (Requirement 11.3). The helper returns a zero Endpoint
 		// when no provider is configured at all; we leave it
 		// zero here so the ad-hoc overrides below can still
@@ -466,7 +470,7 @@ func (r refusedEndpointResolver) Resolve(context.Context) (llm.Endpoint, error) 
 
 // buildScanLLMClient returns a *llm.Client primed with a fixed
 // resolver that reflects this scan's resolved provider_profile (or
-// the legacy / catalog-default fallback when ProviderProfile is
+// the configured provider's endpoint when ProviderProfile is
 // empty). Callers thread the returned client into agent.NewAgent
 // via agent.WithLLMClient so the scan goroutine's outbound LLM
 // traffic carries the operator's chosen credentials — which closes
@@ -534,23 +538,21 @@ func modelForConfiguredProvider(llmValue, provider string) string {
 	return strings.TrimSpace(model)
 }
 
-// legacyOrCatalogDefaultEndpoint is the fallback resolver consulted
-// when ScanRequest.ProviderProfile is empty. The selection order
-// mirrors the LLM client's composite resolver (Wave D task 4.1):
+// legacyOrCatalogDefaultEndpoint returns the endpoint of the provider the
+// operator configured, for a scan that names no provider_profile:
 //
-//  1. Catalog non-empty → first catalog entry + first matching
-//     profile, built via buildEndpoint. This is the "current default
-//     provider" view the dashboard renders for the Settings page.
-//  2. Catalog empty AND XALGORIX_LLM matches Legacy_Provider_Shape
-//     → defer to llm.NewCompositeResolver(WithLegacy(cfg)) and
-//     return its Resolve result. This is the Legacy_Fallback path
-//     (Requirements 2.1, 2.3).
-//  3. Otherwise → return a zero Endpoint. The caller may still
-//     populate it through ad-hoc Model/APIKey/APIBase overrides
-//     (Requirement 11.4). When even those are empty, the actual
-//     LLM client call later in the scan will surface a *ConfigError
-//     through its own Resolver path — there's no point producing a
-//     duplicate "no provider configured" error here.
+//  1. A provider that needs no credential (XALGORIX_LLM_PROVIDER, no active
+//     profile).
+//  2. The active profile (XALGORIX_LLM_PROFILE).
+//  3. XALGORIX_LLM_PROVIDER, XALGORIX_LLM, XALGORIX_API_KEY and
+//     XALGORIX_API_BASE, resolved by the LLM client itself.
+//
+// A saved profile that is not the active one is never used: it may belong to
+// a provider the operator has moved away from, so neither its key nor the
+// scan's traffic may go there. When nothing resolves the endpoint is zero;
+// the caller may still fill it from ad-hoc Model/APIKey/APIBase overrides
+// (Requirement 11.4), and otherwise the first LLM call reports the
+// configuration error.
 //
 // Validates: Requirements 2.1, 2.2, 2.3, 11.3.
 func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config.Config) llm.Endpoint {
@@ -559,8 +561,8 @@ func (s *Server) legacyOrCatalogDefaultEndpoint(ctx context.Context, cfg *config
 }
 
 // defaultScanEndpoint is legacyOrCatalogDefaultEndpoint that also returns the
-// stored profile whose credential the endpoint carries, or nil when it
-// carries none (a local runtime, the legacy key, or no endpoint at all).
+// active profile when the endpoint carries its credential, or nil when it
+// does not (a local runtime, the key from the settings, or no endpoint).
 func (s *Server) defaultScanEndpoint(ctx context.Context, cfg *config.Config) (llm.Endpoint, *auth.Profile) {
 	// Credential-free providers are persisted independently from model names.
 	// Resolve them before profile-based routing so a previous cloud credential
@@ -589,11 +591,10 @@ func (s *Server) defaultScanEndpoint(ctx context.Context, cfg *config.Config) (l
 	// (internal/llm/resolver.go): when XALGORIX_LLM_PROFILE names a
 	// "<provider>:<profileId>" that resolves to a live
 	// (Auth_Profile, Catalog_Entry) pair, that profile's endpoint
-	// is used directly rather than the catalog's first-entry
-	// default. Without this branch a scan with no per-request
+	// is used directly. Without this branch a scan with no per-request
 	// ProviderProfile but a configured active profile would
-	// silently fall through to entries[0] (or the legacy path) and
-	// drop the operator's chosen credentials.
+	// silently fall through to the settings and drop the
+	// operator's chosen credentials.
 	if cfg != nil && strings.TrimSpace(cfg.LLMProfile) != "" && s.catalog != nil && s.profiles != nil {
 		key := strings.TrimSpace(cfg.LLMProfile)
 		if prof, ok, err := s.profiles.Get(ctx, key); err == nil && ok {
@@ -611,42 +612,13 @@ func (s *Server) defaultScanEndpoint(ctx context.Context, cfg *config.Config) (l
 		}
 	}
 
-	// Branch 1 — catalog default pick.
-	if s.catalog != nil && !s.catalog.IsEmpty() {
-		entries, err := s.catalog.List(ctx)
-		if err == nil && len(entries) > 0 {
-			entry := entries[0]
-			if s.profiles != nil {
-				profs, err := s.profiles.List(ctx)
-				if err == nil {
-					for _, p := range profs {
-						if p.Provider != entry.ID {
-							continue
-						}
-						if ep, berr := llm.BuildCatalogEndpoint(entry, p, "", cfg.APIBase); berr == nil {
-							return ep, &p
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Branch 2 — Legacy_Fallback. Only engages when the operator's
-	// XALGORIX_LLM names one of the eight known legacy slugs;
-	// arbitrary custom values fall through to branch 3.
-	if cfg != nil && llm.LegacyProviderShape(cfg.LLM) {
-		r := llm.NewCompositeResolver(llm.WithLegacy(cfg))
-		if ep, err := r.Resolve(ctx); err == nil {
+	// Branch 1 — provider, model, key and base from the settings. The result
+	// has to be the complete endpoint: the ad-hoc overrides replace single
+	// fields of it, and a model alone would leave a scan without a URL.
+	if cfg != nil && strings.TrimSpace(cfg.LLM) != "" {
+		if ep, err := llm.NewClient(cfg).ResolveEndpoint(ctx); err == nil {
 			return ep, nil
 		}
 	}
-
-	// Branch 3 — neither a catalog default nor a legacy match.
-	// Return a zero Endpoint and let the ad-hoc override merge
-	// (or, ultimately, the LLM client's own resolver) decide what
-	// to do. This avoids stamping a stale URL onto the request
-	// when the operator is supplying APIBase/APIKey/Model fields
-	// directly.
 	return llm.Endpoint{}, nil
 }

@@ -488,9 +488,9 @@ func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
 	}
 }
 
-// TestHandleVersion_AIStatusSavedProfileWithoutActive: with no active profile,
-// a scan takes a saved profile of the catalog's first provider over the
-// configured key, so the status describes that profile.
+// TestHandleVersion_AIStatusSavedProfileWithoutActive: a saved profile that is
+// not active is used neither by a scan nor by the status, even when it belongs
+// to the catalog's first provider.
 func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
 	ctx := context.Background()
 	cfg := config.Config{LLMProvider: "custom", LLM: "m", APIKey: "k", APIBase: "https://llm.example.com/v1"}
@@ -499,11 +499,7 @@ func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("catalog list: %d entries, err=%v", len(entries), err)
 	}
-	first := entries[0]
-	if first.ID == "custom" || first.BaseURL == "" || len(first.Models) > 0 {
-		t.Fatalf("precondition: the catalog's first provider %q must be a hosted provider with a default address and no listed models; pick another setup for this test", first.ID)
-	}
-	if err := s.profiles.Put(ctx, auth.Profile{Provider: first.ID, ProfileID: "saved", Type: auth.APIKey, APIKey: "saved-key"}); err != nil {
+	if err := s.profiles.Put(ctx, auth.Profile{Provider: entries[0].ID, ProfileID: "saved", Type: auth.APIKey, APIKey: "saved-key"}); err != nil {
 		t.Fatalf("put profile: %v", err)
 	}
 
@@ -512,18 +508,13 @@ func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
 		t.Fatalf("build scan client: %v", err)
 	}
 	ep, err := client.ResolveEndpoint(ctx)
-	// The scan builds this endpoint without the configured model and the
-	// provider lists none, so the request would carry no model.
-	if err != nil || ep.APIKey != "saved-key" || ep.Model != "" {
-		t.Fatalf("scan endpoint: key=%q model=%q err=%v; want the saved profile's key and no model", ep.APIKey, ep.Model, err)
+	if err != nil || ep.APIKey != "k" || ep.URL != "https://llm.example.com/v1/chat/completions" {
+		t.Fatalf("scan endpoint: url=%q key=%q err=%v; want the configured server and key", ep.URL, ep.APIKey, err)
 	}
 
 	ai := getVersionResponse(t, s).AI
-	if want := llmProviderLabel(first.ID); ai.Provider != want {
-		t.Fatalf("provider = %q, want %q (the profile the scan uses)", ai.Provider, want)
-	}
-	if ai.Configured || ai.Model != "" {
-		t.Fatalf("configured = %v, model = %q; want false and no model, as the scan sends none", ai.Configured, ai.Model)
+	if want := llmProviderLabel("custom"); ai.Provider != want || ai.Model != "m" || !ai.Configured {
+		t.Fatalf("provider = %q, model = %q, configured = %v; want %q, m, true", ai.Provider, ai.Model, ai.Configured, want)
 	}
 }
 
