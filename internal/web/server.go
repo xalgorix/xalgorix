@@ -958,6 +958,10 @@ type Server struct {
 	// nil in production (runRegisteredMultiScan runs it); tests set it to
 	// observe the registered run without starting real scan work.
 	runResumedQueueFn func(*multiScanRun, *config.Config)
+	// runScheduledScanFn runs a scheduled scan with its per-scan config. nil
+	// in production (startScheduledScan starts runMultiScan); tests set it
+	// to observe the config without starting real scan work.
+	runScheduledScanFn func(ScanRequest, *config.Config, string)
 	// admissionWake is a buffered (len=1) channel used by runMultiScan's
 	// admission loop to wait fairly for a freed slot. A scan instance ending
 	// signals this channel non-blockingly in its defer cleanup, waking
@@ -1902,7 +1906,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 
 	// Apply LLM provider settings from web UI securely using a copy
 	scanCfg := *s.cfg // shallow copy
-	applyScanLLMOverrides(&scanCfg, req)
+	s.applyScanLLMOverrides(context.WithoutCancel(r.Context()), &scanCfg, req)
 
 	// Save-only mode: create a persistent scan config without starting execution
 	if req.SaveOnly {

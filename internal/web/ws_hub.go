@@ -175,7 +175,7 @@ func (c *wsClient) readPump() {
 		}
 
 		scanCfg := *c.server.cfg // shallow copy
-		applyScanLLMOverrides(&scanCfg, in.ScanRequest)
+		c.server.applyScanLLMOverrides(context.Background(), &scanCfg, in.ScanRequest)
 
 		go c.server.runMultiScan(in.ScanRequest, &scanCfg)
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/auth"
 	"github.com/xalgord/xalgorix/v4/internal/config"
@@ -137,7 +138,7 @@ func serverWithOldProfiles(t *testing.T) *Server {
 // requests to, with the request's overrides applied as the orchestrator does.
 func scanEndpoint(t *testing.T, s *Server, req ScanRequest, cfg config.Config) (llm.Endpoint, error) {
 	t.Helper()
-	applyScanLLMOverrides(&cfg, req)
+	s.applyScanLLMOverrides(context.Background(), &cfg, req)
 	client, err := s.buildScanLLMClient(context.Background(), req, &cfg)
 	if err != nil {
 		t.Fatalf("buildScanLLMClient: %v", err)
@@ -231,6 +232,12 @@ func TestScanModelOverrideKeepsSettingsEndpoint(t *testing.T) {
 			config.Config{LLM: "anthropic/claude-a", APIKey: "stored-key", APIBase: "https://llm-proxy.example.com/v1"}, "claude-b"},
 		{"local runtime prefix without a key",
 			config.Config{LLM: "ollama/llama3", APIBase: "http://10.0.0.5:11434/v1"}, "qwen3"},
+		{"local runtime prefix behind a proxy that needs a key",
+			config.Config{LLM: "ollama/llama3", APIBase: "https://llm-proxy.example.com/v1", APIKey: "stored-key"}, "library/qwen3"},
+		{"provider prefix with a gateway base, model naming another vendor",
+			config.Config{LLM: "openai/gpt-x", APIBase: "https://llm-gateway.example.com/v1", APIKey: "stored-key"}, "anthropic/claude-x"},
+		{"single-vendor prefix, model naming another vendor",
+			config.Config{LLM: "deepseek/model-a", APIKey: "stored-key"}, "anthropic/claude-x"},
 	}
 	s := serverWithOldProfiles(t)
 	for _, tc := range cases {
@@ -254,30 +261,88 @@ func TestScanModelOverrideKeepsSettingsEndpoint(t *testing.T) {
 				got, err := scanEndpoint(t, s, req, tc.cfg)
 				check(t, got, err)
 			})
-			t.Run("schedule", func(t *testing.T) {
-				srv := &Server{catalog: s.catalog, profiles: s.profiles, cfg: &tc.cfg}
-				scanCfg := srv.scheduledScanConfig(req)
-				if scanCfg.LLM != tc.model {
-					t.Fatalf("schedule config model = %q, want %q", scanCfg.LLM, tc.model)
-				}
-				client, err := srv.buildScanLLMClient(context.Background(), req, &scanCfg)
-				if err != nil {
-					t.Fatalf("buildScanLLMClient: %v", err)
-				}
-				got, err := client.ResolveEndpoint(context.Background())
-				check(t, got, err)
-			})
+			// Both scheduler paths, through the code that starts the scan.
+			for path, run := range scheduledScanPaths {
+				t.Run("schedule "+path, func(t *testing.T) {
+					srv := newTestServer(t, &tc.cfg)
+					srv.catalog, srv.profiles = s.catalog, s.profiles
+					gotReq, gotCfg := run(t, srv, tc.model)
+					client, err := srv.buildScanLLMClient(context.Background(), gotReq, gotCfg)
+					if err != nil {
+						t.Fatalf("buildScanLLMClient: %v", err)
+					}
+					got, err := client.ResolveEndpoint(context.Background())
+					check(t, got, err)
+				})
+			}
 		})
 	}
 }
 
-// With an active profile the profile decides the provider, so a model given
-// for one scan must not set one from a leftover XALGORIX_LLM.
-func TestScanModelOverrideWithActiveProfileSetsNoProvider(t *testing.T) {
-	cfg := config.Config{LLMProfile: "openai:default", LLM: "google/gemini-x", APIKey: "stored-key"}
-	applyScanLLMOverrides(&cfg, ScanRequest{Model: "model-b"})
+// scheduledScanPaths start a scheduled scan with the given model, by the
+// timer and by "run now", and return the request and config the scan would
+// run with.
+var scheduledScanPaths = map[string]func(t *testing.T, s *Server, model string) (ScanRequest, *config.Config){
+	"timer": func(t *testing.T, s *Server, model string) (ScanRequest, *config.Config) {
+		return captureScheduledScan(t, s, model, func(sch *ScanSchedule) {
+			sch.NextRun = time.Now().Add(-time.Minute)
+			s.checkAndRunSchedules()
+		})
+	},
+	"run now": func(t *testing.T, s *Server, model string) (ScanRequest, *config.Config) {
+		return captureScheduledScan(t, s, model, func(sch *ScanSchedule) {
+			rr := httptest.NewRecorder()
+			s.handleScheduleDetail(rr, httptest.NewRequest(http.MethodPost, "/api/schedules/"+sch.ID+"/trigger", nil))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("trigger: status %d body %s", rr.Code, rr.Body.String())
+			}
+		})
+	},
+}
+
+func captureScheduledScan(t *testing.T, s *Server, model string, start func(*ScanSchedule)) (ScanRequest, *config.Config) {
+	t.Helper()
+	var gotReq ScanRequest
+	var gotCfg *config.Config
+	s.runScheduledScanFn = func(req ScanRequest, cfg *config.Config, _ string) { gotReq, gotCfg = req, cfg }
+	sch := &ScanSchedule{ID: "sched-model", Name: "Scheduled", Interval: "daily", Enabled: true, NextRun: time.Now().Add(time.Hour), Targets: []string{"localhost"}, Model: model}
+	s.schedulesMu.Lock()
+	s.schedules[sch.ID] = sch
+	s.schedulesMu.Unlock()
+	start(sch)
+	if gotCfg == nil {
+		t.Fatal("the scheduled scan did not start")
+	}
+	return gotReq, gotCfg
+}
+
+// The active profile decides the endpoint when it resolves, so a model given
+// for one scan changes only the model. A profile that no longer resolves does
+// not: the scan falls back to the settings, and the model stays on the
+// provider they name.
+func TestScanModelOverrideWithActiveProfile(t *testing.T) {
+	s := serverWithOldProfiles(t)
+
+	active := config.Config{LLMProfile: "openai:default", LLM: "google/gemini-x", APIKey: "stored-key"}
+	cfg := active
+	s.applyScanLLMOverrides(context.Background(), &cfg, ScanRequest{Model: "model-b"})
 	if cfg.LLMProvider != "" || cfg.LLM != "model-b" {
-		t.Fatalf("provider = %q, model = %q; want no provider and model-b", cfg.LLMProvider, cfg.LLM)
+		t.Fatalf("active profile: provider = %q, model = %q; want no provider and model-b", cfg.LLMProvider, cfg.LLM)
+	}
+	want, _ := scanEndpoint(t, s, ScanRequest{}, active)
+	got, err := scanEndpoint(t, s, ScanRequest{Model: "model-b"}, active)
+	if err != nil || got.URL != want.URL || got.APIKey != oldProfileKey || got.Model != "model-b" {
+		t.Fatalf("active profile: endpoint = %q, key %q, model %q, err %v; want %q with the profile's key and model-b", got.URL, got.APIKey, got.Model, err, want.URL)
+	}
+
+	stale := config.Config{LLMProfile: "openai:deleted", LLM: "deepseek/model-a", APIKey: "stored-key"}
+	want, err = scanEndpoint(t, s, ScanRequest{}, stale)
+	if err != nil || want.URL == "" {
+		t.Fatalf("stale profile without an override: %q, %v", want.URL, err)
+	}
+	got, err = scanEndpoint(t, s, ScanRequest{Model: "model-b"}, stale)
+	if err != nil || got.URL != want.URL || got.APIKey != "stored-key" {
+		t.Fatalf("stale profile: endpoint = %q, key %q, err %v; want %q with the stored key", got.URL, got.APIKey, err, want.URL)
 	}
 }
 
@@ -303,14 +368,33 @@ func TestScanWithoutProviderFailsWithConfigError(t *testing.T) {
 		})
 	}
 
-	// When the client's own resolver knows what is missing, that error stays.
-	cfg := config.Config{LLMProvider: "custom", LLM: "model-a", APIKey: "stored-key"}
-	client, err := s.buildScanLLMClient(context.Background(), ScanRequest{}, &cfg)
-	if err != nil {
-		t.Fatalf("buildScanLLMClient: %v", err)
+	// When the client's own resolver knows what is missing, its message is
+	// kept, and it still stops the scan. A model from the request alone,
+	// with settings the client cannot route, leaves no URL and fails the
+	// same way instead of being sent nowhere and retried.
+	for name, tc := range map[string]struct {
+		cfg config.Config
+		req ScanRequest
+	}{
+		"custom provider without a base":             {config.Config{LLMProvider: "custom", LLM: "model-a", APIKey: "stored-key"}, ScanRequest{}},
+		"custom prefix without a base, scan model":   {config.Config{LLM: "custom/model-a", APIKey: "stored-key"}, ScanRequest{Model: "model-b"}},
+		"custom provider without a base, scan model": {config.Config{LLMProvider: "custom", LLM: "model-a", APIKey: "stored-key"}, ScanRequest{Model: "model-b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ep, err := scanEndpoint(t, s, tc.req, tc.cfg)
+			var cfgErr *llm.ConfigError
+			if !errors.As(err, &cfgErr) || strings.Contains(err.Error(), errNoProviderConfigured) || ep.URL != "" {
+				t.Fatalf("endpoint = %q, err = %v; want the client's own error as a *llm.ConfigError", ep.URL, err)
+			}
+		})
 	}
-	if _, err := client.ResolveEndpoint(context.Background()); err == nil || strings.Contains(err.Error(), errNoProviderConfigured) {
-		t.Fatalf("custom provider without a base: err = %v; want the client's own error", err)
+
+	// A base URL without a model is the operator's own server, which may not
+	// need a model name (a local llama.cpp server, for one): not refused.
+	local := config.Config{APIBase: "http://10.0.0.5:8080/v1"}
+	ep, err := scanEndpoint(t, s, ScanRequest{}, local)
+	if err != nil || !strings.HasPrefix(ep.URL, "http://10.0.0.5:8080/v1") {
+		t.Fatalf("base URL without a model: endpoint = %q, err = %v; want the configured server", ep.URL, err)
 	}
 }
 
@@ -329,7 +413,7 @@ func TestScanModelOverrideReachesConfiguredServer(t *testing.T) {
 	s := serverWithOldProfiles(t)
 	cfg := config.Config{LLMProvider: "custom", LLM: "model-a", APIKey: "new-key", APIBase: srv.URL + "/v1"}
 	req := ScanRequest{Model: "model-b"}
-	applyScanLLMOverrides(&cfg, req)
+	s.applyScanLLMOverrides(context.Background(), &cfg, req)
 	client, err := s.buildScanLLMClient(context.Background(), req, &cfg)
 	if err != nil {
 		t.Fatalf("buildScanLLMClient: %v", err)

@@ -408,7 +408,7 @@ func TestScanLLMClientKeepsStoredCredentialOnItsEndpoint(t *testing.T) {
 				attachProfileStores(t, s)()
 			}
 			scanCfg := *s.cfg
-			applyScanLLMOverrides(&scanCfg, foreign)
+			s.applyScanLLMOverrides(t.Context(), &scanCfg, foreign)
 			client := s.scanLLMClientForRequest(foreign, &scanCfg)
 			if client == nil {
 				t.Fatal("fell back to the default client, which sends the stored key to the request's api_base")
@@ -430,7 +430,7 @@ func TestScanLLMClientKeepsStoredCredentialOnItsEndpoint(t *testing.T) {
 		s := &Server{cfg: &config.Config{LLM: "custom/test-model", APIBase: "https://llm.internal.example/v1", APIKey: "stored-key"}}
 		req := ScanRequest{APIBase: "https://llm.internal.example/v1/chat/completions"}
 		scanCfg := *s.cfg
-		applyScanLLMOverrides(&scanCfg, req)
+		s.applyScanLLMOverrides(t.Context(), &scanCfg, req)
 		client := s.scanLLMClientForRequest(req, &scanCfg)
 		if client == nil {
 			t.Fatal("no client for an in-scope override")
@@ -450,7 +450,7 @@ func TestScanLLMClientKeepsStoredCredentialOnItsEndpoint(t *testing.T) {
 		}
 		req := ScanRequest{APIBase: storedURL}
 		scanCfg := *s.cfg
-		applyScanLLMOverrides(&scanCfg, req)
+		s.applyScanLLMOverrides(t.Context(), &scanCfg, req)
 		client := s.scanLLMClientForRequest(req, &scanCfg)
 		if client == nil {
 			t.Fatal("no client for an in-scope override")
@@ -476,7 +476,7 @@ func TestAPIBaseRuleAppliesWhenProfileSavedAfterAdmission(t *testing.T) {
 		t.Fatalf("admission with no stored credential: %v", err)
 	}
 	scanCfg := *s.cfg
-	applyScanLLMOverrides(&scanCfg, req)
+	s.applyScanLLMOverrides(t.Context(), &scanCfg, req)
 
 	saveProfile()
 	client := s.scanLLMClientForRequest(req, &scanCfg)
@@ -504,7 +504,7 @@ func TestCallerKeyReplacesStoredKeyPool(t *testing.T) {
 		t.Fatalf("caller-keyed override refused: %v", err)
 	}
 	scanCfg := *s.cfg
-	applyScanLLMOverrides(&scanCfg, req)
+	s.applyScanLLMOverrides(t.Context(), &scanCfg, req)
 	if len(s.cfg.APIKeys) != 3 {
 		t.Fatalf("operator config mutated: %v", s.cfg.APIKeys)
 	}
