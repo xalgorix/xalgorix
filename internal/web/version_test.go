@@ -459,6 +459,8 @@ func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
 			config.Config{LLM: "vercel/openai/gpt-5", APIKey: "k"}, nil, false, "Vercel AI Gateway"},
 		{"gateway that hosts the model's vendor",
 			config.Config{LLMProvider: "openrouter", LLM: "anthropic/claude-sonnet-4-5", APIKey: "k"}, nil, true, "OpenRouter"},
+		{"local runtime serving a vendor's model",
+			config.Config{LLMProvider: "ollama", LLM: "openai/gpt-oss"}, nil, true, "Ollama"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,8 +500,8 @@ func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
 		t.Fatalf("catalog list: %d entries, err=%v", len(entries), err)
 	}
 	first := entries[0]
-	if first.ID == "custom" || first.BaseURL == "" {
-		t.Skipf("catalog's first provider %q is not a hosted provider with a default address", first.ID)
+	if first.ID == "custom" || first.BaseURL == "" || len(first.Models) > 0 {
+		t.Fatalf("precondition: the catalog's first provider %q must be a hosted provider with a default address and no listed models; pick another setup for this test", first.ID)
 	}
 	if err := s.profiles.Put(ctx, auth.Profile{Provider: first.ID, ProfileID: "saved", Type: auth.APIKey, APIKey: "saved-key"}); err != nil {
 		t.Fatalf("put profile: %v", err)
@@ -510,18 +512,18 @@ func TestHandleVersion_AIStatusSavedProfileWithoutActive(t *testing.T) {
 		t.Fatalf("build scan client: %v", err)
 	}
 	ep, err := client.ResolveEndpoint(ctx)
-	if err != nil || ep.APIKey != "saved-key" {
-		t.Fatalf("scan endpoint: key=%q err=%v; want the saved profile's key", ep.APIKey, err)
+	// The scan builds this endpoint without the configured model and the
+	// provider lists none, so the request would carry no model.
+	if err != nil || ep.APIKey != "saved-key" || ep.Model != "" {
+		t.Fatalf("scan endpoint: key=%q model=%q err=%v; want the saved profile's key and no model", ep.APIKey, ep.Model, err)
 	}
 
 	ai := getVersionResponse(t, s).AI
 	if want := llmProviderLabel(first.ID); ai.Provider != want {
 		t.Fatalf("provider = %q, want %q (the profile the scan uses)", ai.Provider, want)
 	}
-	// The scan builds this endpoint without the configured model, so it has
-	// none to send unless the catalog lists one.
-	if want := ep.Model != ""; ai.Configured != want {
-		t.Fatalf("configured = %v, want %v (scan model %q)", ai.Configured, want, ep.Model)
+	if ai.Configured || ai.Model != "" {
+		t.Fatalf("configured = %v, model = %q; want false and no model, as the scan sends none", ai.Configured, ai.Model)
 	}
 }
 

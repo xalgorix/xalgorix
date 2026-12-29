@@ -4052,7 +4052,7 @@ func (s *Server) versionAIStatus(ctx context.Context) versionAIStatusInfo {
 	if profileInUse && prof.Type == auth.OAuth && prof.RequiresReauth {
 		configured = false
 	}
-	if model == "" && err == nil {
+	if err == nil && (profileInUse || model == "") {
 		model = sentModel
 	}
 	return versionAIStatusInfo{
