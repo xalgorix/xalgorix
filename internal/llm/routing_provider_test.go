@@ -27,6 +27,11 @@ func TestRoutingProviderID(t *testing.T) {
 		{"m", "custom", "", "custom"},
 		{"custom/m", "custom", "", "custom"},
 		{"vercel/openai/gpt-5", "", "", "vercel"},
+		// With a base URL, the prefix routes only when that base serves the
+		// prefixed vendor.
+		{"anthropic/claude", "openai", "https://api.anthropic.com", "anthropic"},
+		{"anthropic/claude", "openai", "https://llm.example.com/v1", "openai"},
+		{"openai/m", "custom", "https://llm.example.com/v1", "custom"},
 	}
 	for _, tc := range cases {
 		got := RoutingProviderID(tc.model, tc.explicit, tc.apiBase)
