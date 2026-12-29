@@ -45,7 +45,7 @@ func TestFinishTailOwnsQuietSaturatedScan(t *testing.T) {
 func TestFinishTailRestartsWallClockIdle(t *testing.T) {
 	a, _ := newSaturatedAgent(t, 500, -1)
 	a.cfg.MaxNonProgressSec = 3600
-	a.scanBudget.progressAt = time.Now().Add(-2 * time.Hour)
+	a.scanBudget.idle.progressAt = time.Now().Add(-2 * time.Hour)
 	if res := a.semanticLivenessCheck(); res.StopReason != "" {
 		t.Fatalf("armed tail was stopped by the wall-clock idle budget: %+v", res)
 	}
@@ -113,7 +113,7 @@ func TestLeadWindowCountsTurnsNotIterations(t *testing.T) {
 
 func TestPauseIdleClockExcludesProviderWait(t *testing.T) {
 	a := &Agent{state: NewScanState(), scanBudget: newScanBudget(), cfg: &config.Config{MaxNonProgressSec: 60}}
-	a.scanBudget.progressAt = time.Now().Add(-50 * time.Second)
+	a.scanBudget.idle.progressAt = time.Now().Add(-50 * time.Second)
 	a.pauseIdleClock(30 * time.Second)
 	if rem := a.semanticIdleRemaining(); rem < 38*time.Second || rem > 41*time.Second {
 		t.Fatalf("idle remaining after a 30s provider wait = %s, want ~40s", rem)

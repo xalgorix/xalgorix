@@ -136,8 +136,7 @@ type Config struct {
 	// the agent to the rest of its plan, so a scan fixated on one un-completable
 	// task still covers its remaining tasks. Bounded by MaxStuckAdvances
 	// consecutive no-progress advances so a scan blocked on everything still
-	// stops. Default off — behavior-changing, A/B before enabling.
-	// XALGORIX_ADVANCE_PAST_STUCK.
+	// stops. XALGORIX_ADVANCE_PAST_STUCK, default true.
 	AdvancePastStuckTasks bool
 	// MaxStuckAdvances bounds consecutive auto-advances without any new progress
 	// in between before the scan stops anyway (the blocked-on-everything
@@ -635,7 +634,7 @@ func load() *Config {
 		BatchProbe:               envOrBool("XALGORIX_BATCH_PROBE", false),
 		BatchExec:                envOrBool("XALGORIX_BATCH_EXEC", false),
 		ReportHardeningFindings:  envOrBool("XALGORIX_REPORT_HARDENING", true),
-		AdvancePastStuckTasks:    envOrBool("XALGORIX_ADVANCE_PAST_STUCK", false),
+		AdvancePastStuckTasks:    envOrBool("XALGORIX_ADVANCE_PAST_STUCK", true),
 		MaxStuckAdvances:         envOrInt("XALGORIX_MAX_STUCK_ADVANCES", 3),
 		BoundedContext:           envOrBool("XALGORIX_BOUNDED_CONTEXT", true),
 		EpochCoverage:            envOrBool("XALGORIX_EPOCH_COVERAGE", true),

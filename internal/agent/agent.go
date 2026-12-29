@@ -287,7 +287,6 @@ type Agent struct {
 	terminalOutcome     atomic.Pointer[terminalCheckpoint]
 	resumeFindings      []reporting.Vulnerability
 	publishedAssessment atomic.Pointer[assessmentSnapshot]
-	livenessExpired     atomic.Bool
 	// providerRetry marks that the previous iteration ended in an LLM provider
 	// retry (rate limit, overload, quota or error backoff). The model got no
 	// turn, so the next iteration must not count toward the idle limits.
@@ -1614,6 +1613,7 @@ func (a *Agent) startWatchdog() func() {
 // that ignore their own context still terminate within the ceiling.
 func (a *Agent) executeToolAsync(toolName string, toolArgs map[string]string) (result tools.Result, returnErr error) {
 	defer safe.Recover("agent.tool_exec", a.scanCtx.ID, &returnErr)
+	defer a.trackCommand(toolName)()
 
 	// Set up streaming callback for terminal commands
 	var lastPartialOutput string
@@ -2817,7 +2817,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 	var finishReason string
 	abortReason := ""
 	switch {
-	case a.ctx != nil && a.ctx.Err() != nil && (a.livenessExpired.Load() || a.semanticIdleRemaining() <= 0):
+	case a.ctx != nil && a.ctx.Err() != nil && a.idleExpired():
 		a.emitContextStop()
 		return
 	case a.ctx != nil && a.ctx.Err() == context.DeadlineExceeded:
