@@ -19,6 +19,9 @@
   - Addresses, API calls, settings and scan behavior are unchanged.
 
 ### Fixed
+- **A bug is no longer dropped as a duplicate of a different one.** A report was sorted by every word in its description. "Session tokens never expire" that mentioned an SQL injection on the same address counted as that SQL injection, so it was refused, or replaced by it later. Its title and CWE now decide. An injection through a header is kept apart from one through a parameter, and deleting a record from reading it.
+- **The same bug is stored once when only its address is written differently.** `POST /tokens` and `/tokens`, or `/user/{id}` and `/user/<name>`, counted as two places, so one bug could show up three or four times.
+- **Proven XXE and session bugs are judged by their own rules.** An XXE that also mentioned SSRF was refused for lacking proof that only an SSRF needs. A report on token lifetime was refused as an unproven time-based SQL injection because it mentioned seconds.
 - **A scan uses only the model provider you chose.** With no active profile, a dashboard scan could pick up a credential saved earlier for another provider and send its requests there, although the Integrations page showed the chosen one as connected. A saved credential is now used only when it is the active profile or the scan names it.
 - **A model or key entered for one scan keeps the rest of the provider setup.** After `xalgorix --setup`, filling in the model field of a new scan left its requests without an address, so the scan could not reach any model.
 - **The Integrations page shows whether the model provider really works.** It said "Not connected" for a local model server without a key, a saved profile and a key pool, although scans ran fine with them. It now looks at the address and key a scan would use, so a setup without an address, or a hosted service without a key, is not shown as connected.
