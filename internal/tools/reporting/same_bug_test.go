@@ -65,6 +65,14 @@ func TestDifferentBugsAtOneAddressAreAllKept(t *testing.T) {
 			Vulnerability{Title: "IDOR on orders", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "GET /orders/{id}"},
 			Vulnerability{Title: "IDOR deletes other people's orders", CWE: "CWE-639", Endpoint: "DELETE /orders/{id}"},
 		},
+		"one title for a read and a delete": {
+			Vulnerability{Title: "IDOR on order endpoint", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "GET /api/orders/{id}"},
+			Vulnerability{Title: "IDOR on order endpoint", CWE: "CWE-639", Endpoint: "DELETE /api/orders/{id}"},
+		},
+		"one title on two addresses": {
+			Vulnerability{Title: "IDOR on order endpoint", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "/api/orders/{id}"},
+			Vulnerability{Title: "IDOR on order endpoint", CWE: "CWE-639", Endpoint: "/api/invoices/{id}"},
+		},
 		"another operation of one API address": {
 			Vulnerability{Title: "IDOR in profile query", CWE: "CWE-639", Target: sameBugTarget, Endpoint: "/graphql (query profile)"},
 			Vulnerability{Title: "IDOR in delete mutation", CWE: "CWE-639", Endpoint: "/graphql (mutation deleteUser)"},
@@ -133,6 +141,22 @@ func TestOneBugWrittenDifferentlyIsOneFinding(t *testing.T) {
 			headerSQLi,
 			stored("SQL injection in X-Auth-Token bypasses the admin check", "CWE-89", sameBugTarget, "/user", "POST"),
 		},
+		"a cookie the bug only reaches": {
+			stored("Reflected XSS in the q parameter", "CWE-79", sameBugTarget, "/search", "GET"),
+			stored("Reflected XSS on /search steals the session cookie", "CWE-79", sameBugTarget, "/search", "GET"),
+		},
+		"a response header the bug gets past": {
+			stored("Reflected XSS in the q parameter", "CWE-79", sameBugTarget, "/search", "GET"),
+			stored("Reflected XSS on /search bypasses X-XSS-Protection", "CWE-79", sameBugTarget, "/search", "GET"),
+		},
+		"a CWE with a leading zero": {
+			stored("Reflected XSS in search", "CWE-79", sameBugTarget, "/search", "GET"),
+			stored("Script runs from the search box", "CWE-079", sameBugTarget, "/search", "GET"),
+		},
+		"a CWE after an OWASP category": {
+			stored("IDOR on invoices", "CWE-639", sameBugTarget, "/invoices/{id}", "GET"),
+			stored("Other customers' invoices readable", "A01:2021 / CWE-639", sameBugTarget, "/invoices/{id}", "GET"),
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -170,6 +194,21 @@ func TestInjectionEntry(t *testing.T) {
 		"SQL injection in X-Auth-Token header and path parameter":      "",
 		"SQL injection in login":                                       "",
 		"SQL injection in an x-www-form-urlencoded body, id parameter": "input",
+		"SQL injection in the TrackingId cookie":                       "cookie",
+		"SQL injection in the cookie value":                            "cookie",
+		"SQL injection in the TrackingId tracking cookie":              "cookie",
+		"Cookie-based SQL injection":                                   "cookie",
+		"Time-based SQLi (cookie: TrackingId)":                         "cookie",
+		"XSS exfiltrates cookie values":                                "",
+		"Reflected XSS in search steals cookies":                       "",
+		"Stored XSS in bio leaks cookie":                               "",
+		"Stored XSS on /comments (cookie theft)":                       "",
+		"XSS leads to cookie-based session hijack":                     "",
+		"XSS through a cookie steals the session":                      "cookie",
+		"Blind SQLi leaking via cookie":                                "cookie",
+		"Reflected XSS on /search steals the session cookie":           "",
+		"Reflected XSS bypasses X-XSS-Protection":                      "",
+		"XSS past X-XSS-Protection via the X-Forwarded-Host header":    "x-forwarded-host",
 	} {
 		if got := injectionEntry(text); got != want {
 			t.Errorf("injectionEntry(%q) = %q, want %q", text, got, want)
