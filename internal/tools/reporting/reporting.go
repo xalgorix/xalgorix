@@ -123,6 +123,9 @@ type Vulnerability struct {
 	Tags      []string `json:"tags,omitempty"`
 	Timestamp string   `json:"timestamp"`
 	AgentName string   `json:"agent_name"`
+	// InputEntry is where the input goes in, learned from a report dropped as a
+	// duplicate when the title does not say it (see recordDuplicateInput).
+	InputEntry string `json:"input_entry,omitempty"`
 }
 
 // Finding tags (verification dimension). Exactly one is attached to every
@@ -464,6 +467,7 @@ func reportVulnerability(contextID string, verifier FindingVerifier, engineProof
 	}
 	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
 		store.mu.RUnlock()
+		recordDuplicateInput(contextID, existing.ID, attempt)
 		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 	}
 	store.mu.RUnlock()
@@ -743,6 +747,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	}
 	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
 		store.mu.RUnlock()
+		recordDuplicateInput(contextID, existing.ID, attempt)
 		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 	}
 	store.mu.RUnlock()
@@ -1006,11 +1011,13 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 		upgradeFrom = store.vulns[idx].Title
 		vuln.ID = store.vulns[idx].ID
 		vuln.Replaces = IdentityForFinding(store.vulns[idx])
+		vuln.InputEntry = identifyBug(store.vulns[idx]).entry
 		store.vulns[idx] = vuln
 		upgraded = true
 	} else {
 		if existing, msg, ok := findDuplicateFinding(store.vulns, vuln, false); ok {
 			store.mu.Unlock()
+			recordDuplicateInput(contextID, existing.ID, vuln)
 			return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
 		}
 		vuln.ID = nextFindingIDLocked(store)
@@ -1327,7 +1334,7 @@ func findDuplicateFinding(existing []Vulnerability, incoming Vulnerability, retr
 		// longer carries the method, so a method or entry point both reports
 		// name must agree: one title can cover a read and a delete.
 		if sameTarget && normalizedTitle != "" && normalizedTitle == existingTitle && bug.route == existingBug.route &&
-			agree(bug.method, existingBug.method) && agree(bug.entry, existingBug.entry) {
+			agree(bug.method, existingBug.method) && sameEntry(bug.entry, existingBug.entry) {
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: '%s' at endpoint '%s' already reported as %s. Skipping.", title, endpoint, vuln.ID), true
 		}
 
@@ -1442,7 +1449,7 @@ func findUpgradeableVulnerabilityIndex(existing []Vulnerability, incoming Vulner
 		// One title on two addresses, or for two methods, is two bugs: the
 		// proven one must not replace the other.
 		sameTitle := incomingTitle != "" && incomingTitle == normalizeFindingText(candidate.Title) &&
-			agree(bug.route, candidateBug.route) && agree(bug.method, candidateBug.method) && agree(bug.entry, candidateBug.entry)
+			agree(bug.route, candidateBug.route) && agree(bug.method, candidateBug.method) && sameEntry(bug.entry, candidateBug.entry)
 		sameCVE := sharesCVE(incomingCVEs, findingCVEs(candidate.Title, candidate.Description, candidate.CVE))
 		if bug.samePlace(candidateBug) || sameTitle || sameCVE {
 			return i

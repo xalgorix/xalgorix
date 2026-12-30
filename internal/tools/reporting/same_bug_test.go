@@ -58,6 +58,10 @@ func TestDifferentBugsAtOneAddressAreAllKept(t *testing.T) {
 		"field instead of header": {headerSQLi, Vulnerability{
 			Title: "Blind SQL injection in the username parameter", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
 		}},
+		"another parameter": {
+			Vulnerability{Title: "SQL Injection in POST /tokens username parameter — bypass", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/tokens", Method: "POST"},
+			Vulnerability{Title: "SQL Injection in POST /tokens password parameter — table dump", CWE: "CWE-89", Endpoint: "/tokens", Method: "POST"},
+		},
 		"another header": {headerSQLi, Vulnerability{
 			Title: "SQL injection in the User-Agent header", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
 		}},
@@ -141,6 +145,10 @@ func TestOneBugWrittenDifferentlyIsOneFinding(t *testing.T) {
 			headerSQLi,
 			stored("SQL injection in X-Auth-Token bypasses the admin check", "CWE-89", sameBugTarget, "/user", "POST"),
 		},
+		"a parameter named in one report only": {
+			stored("SQL injection in the id parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
+			stored("SQL injection in a query parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
+		},
 		"a cookie the bug only reaches": {
 			stored("Reflected XSS in the q parameter", "CWE-79", sameBugTarget, "/search", "GET"),
 			stored("Reflected XSS on /search steals the session cookie", "CWE-79", sameBugTarget, "/search", "GET"),
@@ -189,11 +197,23 @@ func TestInjectionEntry(t *testing.T) {
 		"SQL injection in X-Auth-Token bypasses the admin check":       "x-auth-token",
 		"SQL injection in the User-Agent request header":               "user-agent",
 		"XSS through a cookie":                                         "cookie",
-		"SQL injection in the id parameter":                            "input",
+		"SQL injection in the id parameter":                            "input:id",
 		"SQL injection in the path segment":                            "input",
 		"SQL injection in X-Auth-Token header and path parameter":      "",
 		"SQL injection in login":                                       "",
-		"SQL injection in an x-www-form-urlencoded body, id parameter": "input",
+		"SQL injection in an x-www-form-urlencoded body, id parameter": "input:id",
+		"SQL Injection in POST /tokens password parameter — data read": "input:password",
+		"XSS in the `q` query parameter":                               "input:q",
+		"XSS in the ?q= parameter":                                     "input:q",
+		"XSS in parameter 'q'":                                         "input:q",
+		"SQL injection in the user.name JSON field":                    "input:user.name",
+		"SQL injection in GET /user/{user} path parameter":             "input",
+		"SQL injection in a POST body parameter":                       "input",
+		"SSRF in url parameter":                                        "input",
+		"SQL injection in the username and password parameters":        "input",
+		"SQL injection in the username and password parameter":         "input",
+		"SQL injection in username/password parameter":                 "input",
+		"SQL injection in the id parameter and the name parameter":     "input",
 		"SQL injection in the TrackingId cookie":                       "cookie",
 		"SQL injection in the cookie value":                            "cookie",
 		"SQL injection in the TrackingId tracking cookie":              "cookie",
@@ -213,5 +233,50 @@ func TestInjectionEntry(t *testing.T) {
 		if got := injectionEntry(text); got != want {
 			t.Errorf("injectionEntry(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+// A finding saved without naming its input takes the one from the first repeated
+// report that does. Otherwise it would absorb every other input at that address,
+// and a proven bug would overwrite it.
+func TestRepeatedReportSettlesTheInputOfAFinding(t *testing.T) {
+	const ctxID = "duplicate-input"
+	report := func(title, entry string) Vulnerability {
+		return Vulnerability{Title: title, CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/user/{user}", Method: "GET", InputEntry: entry}
+	}
+	store := getStoreByID(ctxID)
+	t.Cleanup(func() { ResetVulnerabilitiesForContext(ctxID) })
+	first := report("SQL injection in GET /user/{user} bypasses the owner check", "")
+	first.ID = "XALG-1"
+	store.vulns = []Vulnerability{first}
+
+	path := report("SQL injection in GET /user/{user} path parameter", "")
+	header := report("SQL injection in the X-Auth-Token header", "")
+	header.Verified = true
+	if findUpgradeableVulnerabilityIndex(store.vulns, header) != 0 {
+		t.Fatal("a proven report must still replace an unproven one that names no input")
+	}
+
+	existing, _, dup := findDuplicateFinding(store.vulns, path, false)
+	if !dup {
+		t.Fatal("the path report repeats the first one")
+	}
+	recordDuplicateInput(ctxID, existing.ID, path)
+	if findUpgradeableVulnerabilityIndex(store.vulns, header) != -1 {
+		t.Fatal("the header bug replaced the path bug")
+	}
+	if _, msg, dup := findDuplicateFinding(store.vulns, header, false); dup {
+		t.Fatalf("the header bug was dropped: %s", msg)
+	}
+	if _, _, dup := findDuplicateFinding(store.vulns, report("SQL injection reads any account", ""), false); !dup {
+		t.Fatal("a repeated report was stored a second time")
+	}
+
+	// A report that belongs elsewhere says nothing about this finding.
+	other := report("SQL injection in the id parameter", "")
+	other.Endpoint = "/orders"
+	recordDuplicateInput(ctxID, existing.ID, other)
+	if got := store.vulns[0].InputEntry; got != "input" {
+		t.Fatalf("input = %q, want the one of the path report", got)
 	}
 }
