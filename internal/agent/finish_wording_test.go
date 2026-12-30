@@ -10,7 +10,7 @@ import (
 // full coverage when work remains.
 
 var engineJargon = []string{
-	"⚠️", "ASSESSMENT", "untested_at_finish", "finish_gate_exhausted", "hypothesis ledger",
+	"⚠️", "ASSESSMENT", "untested_at_finish", "finish_gate_exhausted", "target_unreachable", "hypothesis ledger",
 	"principled finish", "iterations", "diminishing-returns", "residual", "WITHOUT",
 }
 

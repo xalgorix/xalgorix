@@ -35,12 +35,15 @@ const (
 const (
 	StopReasonFinishGateExhausted = "finish_gate_exhausted"
 	StopReasonUntestedAtFinish    = "untested_at_finish"
+	// StopReasonTargetUnreachable: more checks were given up because the target
+	// could not be reached than ran against it.
+	StopReasonTargetUnreachable = "target_unreachable"
 )
 
 // completionStopReason maps incomplete-assessment reasons to the typed stop
 // reason recorded on the scan ("" when none applies). Gate exhaustion wins.
 func completionStopReason(reasons []string) string {
-	for _, prefix := range []string{StopReasonFinishGateExhausted, StopReasonUntestedAtFinish} {
+	for _, prefix := range []string{StopReasonFinishGateExhausted, StopReasonTargetUnreachable, StopReasonUntestedAtFinish} {
 		for _, r := range reasons {
 			if strings.HasPrefix(r, prefix+":") {
 				return prefix
@@ -130,6 +133,15 @@ func scanCompletionAssessment(state *ScanState) (string, []string) {
 		reasons = append(reasons, StopReasonFinishGateExhausted+": the scan stopped making new progress before every check was confirmed")
 	}
 
+	// Checks given up because the target could not be reached are blocked work,
+	// which a finished scan may carry. Once they outnumber the checks that ran,
+	// the scan says little about the target and must not read as full coverage.
+	if !state.DelegatedAgent {
+		if unreachable, ran := reachabilityCounts(state); unreachable > ran {
+			reasons = append(reasons, fmt.Sprintf("%s: %s blocked because the target could not be reached", StopReasonTargetUnreachable, plannedChecks(unreachable)))
+		}
+	}
+
 	// Principled finish that closed plan work WITHOUT executing it and has no
 	// validated finding: a zero-finding report must not read as full coverage
 	// of a plan that was mostly never run.
@@ -146,6 +158,25 @@ func scanCompletionAssessment(state *ScanState) (string, []string) {
 		return CompletionStatusCompleted, nil
 	}
 	return CompletionStatusIncomplete, reasons
+}
+
+// reachabilityCounts returns how many planned vulnerability checks were given up
+// because the target could not be reached, and how many ran. Recon and other
+// tasks without a vulnerability class say nothing about test coverage.
+func reachabilityCounts(state *ScanState) (unreachable, ran int) {
+	if state == nil || state.Plan == nil {
+		return 0, 0
+	}
+	for _, t := range state.Plan.Tasks {
+		switch {
+		case t.VulnClass == "":
+		case t.Status == TaskCompleted:
+			ran++
+		case t.Status == TaskSkipped && t.Disposition == DispositionBlockedUnreachable:
+			unreachable++
+		}
+	}
+	return unreachable, ran
 }
 
 // scanHasBlockedWork reports explicitly blocked-but-honest work: plan tasks
@@ -200,6 +231,7 @@ func formatIncompleteSummary(status string, reasons []string) string {
 var customerReasonPrefixes = []struct{ from, to string }{
 	{StopReasonUntestedAtFinish + ": ", ""},
 	{StopReasonFinishGateExhausted + ": ", ""},
+	{StopReasonTargetUnreachable + ": ", ""},
 	{"hypotheses claimed but not closed: ", "leads still open: "},
 	{"hypotheses proven but unreported: ", "confirmed leads not yet reported: "},
 	{"plan task ", "planned check "},

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
@@ -199,6 +200,11 @@ func phaseCoverageEvidenceClasses(state *ScanState, phase int) []string {
 // actionable candidate holds a verified (proven+reported), rejected, or
 // blocked/unverifiable disposition. It never demands re-testing negative
 // classes at the end.
+//
+// The engine queues candidates by the hundred from the plan and the discovered
+// surface. They are test ideas, not claims, so the ones left when a finish is
+// accepted do not keep the phase open. A high-confidence lead of the model, or
+// one that carries exploit evidence, still does (activeVerificationLeads).
 func verificationDisposition(state *ScanState) PhaseDisposition {
 	d := PhaseDisposition{Phase: 20}
 	l := ledgerForState(state)
@@ -216,8 +222,24 @@ func verificationDisposition(state *ScanState) PhaseDisposition {
 		d.Status = PhaseActive
 		d.Reason = "hypotheses under verification"
 	case counts[scanctx.HypothesisQueued] > 0:
-		d.Status = PhasePending
-		d.Reason = "queued candidates await verification"
+		queued := counts[scanctx.HypothesisQueued]
+		settled := l.Len() - queued
+		finished := state.CompletionStatus == CompletionStatusCompleted || state.CompletionStatus == CompletionStatusCompletedWithBlocked
+		leads := len(activeVerificationLeads(state, time.Time{}))
+		switch {
+		case !finished:
+			d.Status = PhasePending
+			d.Reason = "queued candidates await verification"
+		case leads > 0:
+			d.Status = PhasePending
+			d.Reason = fmt.Sprintf("%d lead(s) left unverified at the finish", leads)
+		case settled == 0:
+			d.Status = PhaseNotApplicable
+			d.Reason = fmt.Sprintf("no lead was raised for verification; %d test idea(s) left in the queue", queued)
+		default:
+			d.Status = PhaseCompleted
+			d.Reason = fmt.Sprintf("%d candidate(s) dispositioned; %d test idea(s) left in the queue", settled, queued)
+		}
 	case l.Len() == 0:
 		d.Status = PhaseNotApplicable
 		d.Reason = "no actionable candidates were raised"
