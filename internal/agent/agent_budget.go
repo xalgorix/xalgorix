@@ -26,9 +26,40 @@ type scanBudget struct {
 	progressFacts map[string]bool // protected by persistMu
 	idle          idleClock       // protected by persistMu
 	idleExpired   atomic.Bool     // set when the watchdog ends the scan
+
+	// stuckAdvances counts stalled tasks skipped in a row without new evidence,
+	// by any agent of the scan, since the progress count was
+	// stuckAdvancesProgress. Every skip restarts the shared idle clock, so the
+	// limit on skips in a row has to be shared too. Protected by persistMu.
+	stuckAdvances         int
+	stuckAdvancesProgress int64
 }
 
 func newScanBudget() *scanBudget { return &scanBudget{} }
+
+// reserveStuckAdvance counts one more skip of a stalled task, or reports false
+// when limit skips in a row have already found nothing new.
+func (b *scanBudget) reserveStuckAdvance(limit int) bool {
+	b.persistMu.Lock()
+	defer b.persistMu.Unlock()
+	if progress := b.progress.Load(); progress != b.stuckAdvancesProgress {
+		b.stuckAdvances, b.stuckAdvancesProgress = 0, progress
+	}
+	if b.stuckAdvances >= limit {
+		return false
+	}
+	b.stuckAdvances++
+	return true
+}
+
+// releaseStuckAdvance gives back a skip that did not happen.
+func (b *scanBudget) releaseStuckAdvance() {
+	b.persistMu.Lock()
+	defer b.persistMu.Unlock()
+	if b.stuckAdvances > 0 {
+		b.stuckAdvances--
+	}
+}
 
 func (b *scanBudget) start() {
 	if b == nil {

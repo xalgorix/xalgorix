@@ -305,7 +305,15 @@ func (a *Agent) tryAdvancePastStuck() bool {
 	if a.state.StuckAdvancesSinceProgress >= limit {
 		return false // blocked on every remaining task — let the scan stop honestly
 	}
+	// The limit holds for the whole scan: each agent's own count would give a
+	// scan of several agents several times the skips on one shared idle clock.
+	if a.scanBudget != nil && !a.scanBudget.reserveStuckAdvance(limit) {
+		return false
+	}
 	if !a.advancePastStuckTask() {
+		if a.scanBudget != nil {
+			a.scanBudget.releaseStuckAdvance()
+		}
 		return false // nothing left to move on to
 	}
 	a.state.StuckAdvancesSinceProgress++
