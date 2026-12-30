@@ -167,8 +167,10 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 	budget.idle.restart(now.Add(-30 * time.Minute))
 	budget.idle.commandStarted(now.Add(-25 * time.Minute))
 	budget.idle.commandEnded(now.Add(-5 * time.Minute))
-	if !budget.reserveStuckAdvance(3) || !budget.reserveStuckAdvance(3) {
-		t.Fatal("setup: skips refused")
+	for i := 0; i < 2; i++ {
+		if !budget.reserveStuckAdvance(3) {
+			t.Fatal("setup: skip refused")
+		}
 	}
 	dir := t.TempDir()
 	if err := budget.saveCheckpoint(dir, "resume-limits"); err != nil {
@@ -178,8 +180,10 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 	if err := resumed.loadCheckpoint(dir, "resume-limits"); err != nil {
 		t.Fatal(err)
 	}
-	if !resumed.reserveStuckAdvance(3) || resumed.reserveStuckAdvance(3) {
-		t.Fatal("a resume gave the skips in a row back")
+	third := resumed.reserveStuckAdvance(3)
+	fourth := resumed.reserveStuckAdvance(3)
+	if !third || fourth {
+		t.Fatalf("after a resume: third skip allowed=%v, fourth allowed=%v; want true, false", third, fourth)
 	}
 	// 20 of the 30 minutes of command allowance were used before the resume.
 	resumed.idle.commandStarted(time.Now())
