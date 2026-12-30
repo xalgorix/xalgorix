@@ -193,15 +193,24 @@ func TestVerifierOffersToolsOnlyOnTheNativeChannel(t *testing.T) {
 // A refused request says nothing about the finding, so it must not use up the
 // verifier's turns or end the check.
 func TestVerifierWaitsOutRefusedRequests(t *testing.T) {
+	// Counted in retries, not in requests at the server: while a provider refuses
+	// everything, most retries are held back without sending anything.
 	const refusals = verifierMaxTurns + 4
-	h := newVerifierHarness(t, true, func(h *verifierHarness, n int, w http.ResponseWriter) {
-		if n < refusals {
+	var retries atomic.Int32
+	accepted := 0 // the verifier sends one request at a time
+	h := newVerifierHarness(t, true, func(h *verifierHarness, _ int, w http.ResponseWriter) {
+		if retries.Load() < refusals {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = io.WriteString(w, `{"error":{"message":"rate limit exceeded"}}`)
 			return
 		}
-		retestThenConfirm(t)(h, n-refusals, w)
+		accepted++
+		retestThenConfirm(t)(h, accepted-1, w)
 	})
+	h.agent.rateLimitBackoffFn = func(int) time.Duration {
+		retries.Add(1)
+		return time.Millisecond
+	}
 	if verdict := h.verify(); !verdict.Confirmed {
 		t.Fatalf("verdict = %+v, want confirmed once the provider accepts requests", verdict)
 	}
