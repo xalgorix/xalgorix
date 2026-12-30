@@ -2202,6 +2202,8 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 	calls := parseOpenAIToolCalls(choice.Message.ToolCalls)
 	if callsOut != nil {
 		*callsOut = calls
+	} else if len(calls) > 0 {
+		log.Printf("[llm] Reply carried %d structured tool call(s) that this caller does not read", len(calls))
 	}
 	content := string(choice.Message.Content)
 	if strings.TrimSpace(content) == "" && len(calls) == 0 {
