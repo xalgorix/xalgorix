@@ -3,6 +3,7 @@ package reporting
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -67,8 +68,16 @@ func isInjectionClass(class string) bool {
 }
 
 var (
-	namedHeaderRe = regexp.MustCompile(`\bx-[a-z0-9]+(?:-[a-z0-9]+)*|\b(?:authorization|user-agent|referer|host|origin|accept-language|forwarded)(?: request)? header|\bcookies?\b`)
-	namedInputRe  = regexp.MustCompile(`\b(?:param|parameter|path segment|url segment|(?:form|body|json) field)s?\b`)
+	namedHeaderRe = regexp.MustCompile(`\bx-[a-z0-9]+(?:-[a-z0-9]+)*|\b(?:authorization|user-agent|referer|host|origin|accept-language|forwarded)(?: request)? header`)
+	// namedCookieRe matches a cookie the input goes in through ("in the
+	// TrackingId cookie", "cookie value"), not one the bug only reaches, as in
+	// "steals the session cookie".
+	namedCookieRe = regexp.MustCompile(`\b(?:in|via|through|into)\s+(?:the\s+|an?\s+)?(?:[\w.-]+\s+)?cookies?\b|\bcookies?\s+(?:header|value|parameter|param|field)s?\b`)
+	// responseHeaders are set by the server. A report names them for what the
+	// bug gets past ("bypasses X-XSS-Protection"); no input goes in through them.
+	responseHeaders = []string{"x-xss-protection", "x-frame-options", "x-content-type-options", "x-powered-by",
+		"x-permitted-cross-domain-policies", "x-dns-prefetch-control", "x-download-options", "x-ua-compatible"}
+	namedInputRe = regexp.MustCompile(`\b(?:param|parameter|path segment|url segment|(?:form|body|json) field)s?\b`)
 	// endpointNoteRe matches a remark that only says where the input goes in.
 	// Other remarks ("(mutation deleteUser)") can be what tells two bugs apart.
 	endpointNoteRe = regexp.MustCompile(`(?i)\s+\((?:(?:path|url) (?:parameter|param|segment)|x-[a-z0-9-]+(?: request)? header)\)$`)
@@ -79,7 +88,16 @@ var (
 // names neither or both.
 func injectionEntry(text string) string {
 	lower := strings.ReplaceAll(strings.ToLower(text), "x-www-form-urlencoded", "")
-	header := namedHeaderRe.FindString(lower)
+	header := ""
+	for _, name := range namedHeaderRe.FindAllString(lower, -1) {
+		if !slices.Contains(responseHeaders, name) {
+			header = name
+			break
+		}
+	}
+	if header == "" && namedCookieRe.MatchString(lower) {
+		header = "cookie"
+	}
 	input := namedInputRe.MatchString(lower)
 	switch {
 	case header != "" && !input:

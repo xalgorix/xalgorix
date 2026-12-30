@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	oobsrv "github.com/xalgord/xalgorix/v4/internal/oob"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
@@ -22,7 +23,7 @@ import (
 // sleepMagnitudeRe extracts the numeric argument of SLEEP/pg_sleep/WAITFOR-style
 // delays from timing-SQLi proof, so we can tell a single-shot test (one
 // magnitude) from a real differential test (two or more distinct magnitudes).
-var sleepMagnitudeRe = regexp.MustCompile(`(?:sleep|pg_sleep|delay)\s*[('"\[:\s]\s*0*(\d+)`)
+var sleepMagnitudeRe = regexp.MustCompile(`(?:sleep|pg_sleep|delay)\s*(?:%28|[('"\[:\s])\s*0*(\d+)`)
 var cveIDRe = regexp.MustCompile(`(?i)\bCVE-[0-9]{4}-[0-9]{4,7}\b`)
 var provedRequestRE = regexp.MustCompile(`(?im)^\s*(?:vulnerable path|exploit(?: request)?|probe(?: request)?)\s*:\s*(GET|POST|PUT|PATCH|DELETE|HEAD)\s+(\S+)`)
 var standaloneSQLiRe = regexp.MustCompile(`(?:^|[^a-z0-9])sqli(?:$|[^a-z0-9])`)
@@ -691,7 +692,7 @@ If you cannot exploit it, downgrade severity to 'info' and report as information
 	}
 
 	// ── Gate 3: Check for common false positive patterns ──
-	if rejection := checkFalsePositive(title, args["description"], severity, proof); rejection != "" {
+	if rejection := checkFalsePositiveCWE(title, args["description"], args["cwe_id"], severity, proof); rejection != "" {
 		// Audit trail: record what the false-positive gate dropped (and at what
 		// severity) so the keyword/PII lists can be reviewed and tuned if a
 		// legitimate finding is ever bounced.
@@ -1318,8 +1319,11 @@ func findDuplicateFinding(existing []Vulnerability, incoming Vulnerability, retr
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: The same CVE is already reported on target '%s' as %s ('%s'). Skipping the alternate proof endpoint '%s'.", target, vuln.ID, vuln.Title, endpoint), true
 		}
 
-		// Exact finding match after trimming/case normalization.
-		if sameTarget && normalizedTitle != "" && normalizedTitle == existingTitle && bug.route == existingBug.route {
+		// Exact finding match after trimming/case normalization. The route no
+		// longer carries the method, so a method or entry point both reports
+		// name must agree: one title can cover a read and a delete.
+		if sameTarget && normalizedTitle != "" && normalizedTitle == existingTitle && bug.route == existingBug.route &&
+			agree(bug.method, existingBug.method) && agree(bug.entry, existingBug.entry) {
 			return vuln, fmt.Sprintf("⚠️ DUPLICATE: '%s' at endpoint '%s' already reported as %s. Skipping.", title, endpoint, vuln.ID), true
 		}
 
@@ -1431,7 +1435,10 @@ func findUpgradeableVulnerabilityIndex(existing []Vulnerability, incoming Vulner
 		if bug.class == "" || bug.class != candidateBug.class || !sameDedupTarget(bug.target, candidateBug.target) {
 			continue
 		}
-		sameTitle := incomingTitle != "" && incomingTitle == normalizeFindingText(candidate.Title)
+		// One title on two addresses, or for two methods, is two bugs: the
+		// proven one must not replace the other.
+		sameTitle := incomingTitle != "" && incomingTitle == normalizeFindingText(candidate.Title) &&
+			agree(bug.route, candidateBug.route) && agree(bug.method, candidateBug.method) && agree(bug.entry, candidateBug.entry)
 		sameCVE := sharesCVE(incomingCVEs, findingCVEs(candidate.Title, candidate.Description, candidate.CVE))
 		if bug.samePlace(candidateBug) || sameTitle || sameCVE {
 			return i
@@ -1485,19 +1492,26 @@ func sharesCVE(left, right map[string]struct{}) bool {
 // address of an external entity is XXE, for example, and is judged by the rules
 // for XXE: the entity is in the request body, so there is no redirect that the
 // scanner could have followed to its own callback.
+//
+// Only bugs whose own payload makes the server call out, as XXE, code
+// execution, SQL injection and template injection do, or a browser, as XSS
+// does, can be proven by a callback without being SSRF. A callback in the proof
+// of any other bug, such as missing authorization on a fetch address, is a
+// request the server made for the scanner: when the report says SSRF, the SSRF
+// rule judges it, whatever its title calls it.
 func isSSRFClaim(title, description, cwe string) bool {
 	title, cwe = strings.ToLower(title), strings.ToLower(cwe)
-	if strings.Contains(cwe, "918") {
+	if hasCWE(cwe, "918") {
 		return true
 	}
 	switch reportVulnClass(title, "", cwe) {
-	case "", "ssrf":
-		text := title + " " + strings.ToLower(description)
-		return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 	case "xxe":
 		return mentionsSSRF(title) && !anyContains(title, "xxe", "xml")
-	default:
+	case "rce", "sqli", "ssti", "xss":
 		return mentionsSSRF(title)
+	default:
+		text := title + " " + strings.ToLower(description)
+		return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 	}
 }
 
@@ -2180,16 +2194,17 @@ func reportVulnClass(title, description, cwe string) string {
 	// An SSRF report usually says where it leads (code execution, files, access
 	// control), so its own title and CWE come before the description. A title
 	// that also claims code execution stays with the stricter rce class.
-	case strings.Contains(c, "918") && mentionsSSRF(strings.ToLower(title)) && reportVulnClass(title, "", "") == "ssrf":
+	case hasCWE(c, "918") && mentionsSSRF(strings.ToLower(title)) && reportVulnClass(title, "", "") == "ssrf":
 		return "ssrf"
 	case strings.Contains(lower, "csrf") || strings.Contains(lower, "cross-site request forgery") ||
-		strings.Contains(lower, "cross site request forgery") || strings.Contains(c, "352"):
+		strings.Contains(lower, "cross site request forgery") || hasCWE(c, "352"):
 		return "csrf"
-	case strings.Contains(lower, "sql injection") || strings.Contains(lower, "sqli") || strings.Contains(c, "89"):
+	case strings.Contains(lower, "sql injection") || strings.Contains(lower, "sql-injection") ||
+		strings.Contains(lower, "sqli") || hasCWE(c, "89"):
 		return "sqli"
-	case strings.Contains(lower, "template injection") || strings.Contains(lower, "ssti") || strings.Contains(c, "1336"):
+	case strings.Contains(lower, "template injection") || strings.Contains(lower, "ssti") || hasCWE(c, "1336"):
 		return "ssti"
-	case strings.Contains(lower, "xxe") || strings.Contains(lower, "xml external entity") || strings.Contains(c, "611"):
+	case strings.Contains(lower, "xxe") || strings.Contains(lower, "xml external entity") || hasCWE(c, "611"):
 		return "xxe"
 	case strings.Contains(lower, "remote code execution") || strings.Contains(lower, "code execution") ||
 		strings.Contains(lower, "command injection") || strings.Contains(lower, "command execution") ||
@@ -2197,11 +2212,10 @@ func reportVulnClass(title, description, cwe string) string {
 		cweToVulnType(c) == "rce":
 		return "rce"
 	case strings.Contains(lower, "path traversal") || strings.Contains(lower, "local file inclusion") ||
-		strings.Contains(lower, "local file read") || strings.Contains(c, "cwe-22") ||
-		strings.Contains(c, "cwe-23") || strings.Contains(c, "cwe-98"):
+		strings.Contains(lower, "local file read") || hasCWE(c, "22", "23", "98"):
 		return "lfi"
 	case strings.Contains(lower, "xss") || strings.Contains(lower, "cross-site script") ||
-		strings.Contains(lower, "cross site script") || strings.Contains(c, "79"):
+		strings.Contains(lower, "cross site script") || hasCWE(c, "79"):
 		return "xss"
 	// Auth-enforcement bypass is kept distinct from idor/bola so verify_authbypass
 	// proof binds to the right class. Keyed narrowly on explicit bypass phrasing
@@ -2213,16 +2227,15 @@ func reportVulnClass(title, description, cwe string) string {
 	case strings.Contains(lower, "auth bypass") || strings.Contains(lower, "authentication bypass") ||
 		strings.Contains(lower, "authorization bypass") || strings.Contains(lower, "auth enforcement bypass") ||
 		strings.Contains(lower, "authentication enforcement bypass") || strings.Contains(lower, "forced browsing") ||
-		strings.Contains(c, "287") || strings.Contains(c, "288") || strings.Contains(c, "425"):
+		hasCWE(c, "287", "288", "425"):
 		return "auth-bypass"
 	case strings.Contains(lower, "idor") || strings.Contains(lower, "insecure direct object") ||
 		strings.Contains(lower, "bola") || strings.Contains(lower, "broken object level") ||
 		strings.Contains(lower, "bfla") || strings.Contains(lower, "broken function level") ||
 		strings.Contains(lower, "broken access control") ||
-		strings.Contains(c, "639") || strings.Contains(c, "862") || strings.Contains(c, "863") ||
-		strings.Contains(c, "566") || strings.Contains(c, "285") || strings.Contains(c, "284"):
+		hasCWE(c, "639", "862", "863", "566", "285", "284"):
 		return "idor"
-	case mentionsSSRF(lower) || strings.Contains(c, "918"):
+	case mentionsSSRF(lower) || hasCWE(c, "918"):
 		return "ssrf"
 	}
 	return ""
@@ -2511,11 +2524,26 @@ func ledgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) 
 	return findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint).Proof
 }
 
-// sqlDelayRe matches SQL's own ways to wait. A script that waits, as in
-// time.sleep(90), is not one of them.
-var sqlDelayRe = regexp.MustCompile(`(?:^|[^.\w])sleep\s*\(|pg_sleep|waitfor delay|\bbenchmark\(`)
+// sqlDelayRe matches SQL's own ways to wait, also URL-encoded as in
+// id=1%20AND%20SLEEP%285%29. A script that waits, as in time.sleep(90), is not
+// one of them; Oracle's dbms_lock.sleep is.
+var sqlDelayRe = regexp.MustCompile(`(?:^|[^.\w]|%[0-9a-f]{2})sleep\s*(?:\(|%28)|dbms_(?:lock|session)\.sleep|pg_sleep|waitfor(?:\s|%20|\+)+delay|\bbenchmark\s*(?:\(|%28)`)
+
+// claimsSQLi reports whether a report claims SQL injection itself: by its
+// title, its CWE, or its class. A report of another bug that only mentions the
+// SQL injection next to it does not.
+func claimsSQLi(title, description, cwe string) bool {
+	return anyContains(strings.ToLower(title), "sql injection", "sql-injection", "sql inject", "sqli", "blind sql") ||
+		hasCWE(cwe, "89") || extractVulnTypeWithCWE(title, description, cwe) == "sqli"
+}
 
 func checkFalsePositive(title, description, severity, proof string) string {
+	return checkFalsePositiveCWE(title, description, "", severity, proof)
+}
+
+// checkFalsePositiveCWE is checkFalsePositive for a report that may name its
+// CWE, which says what the report claims as much as its title does.
+func checkFalsePositiveCWE(title, description, cwe, severity, proof string) string {
 	lower := strings.ToLower(title + " " + description)
 	isHighSev := severity == "critical" || severity == "high" || severity == "medium"
 
@@ -3174,18 +3202,20 @@ func checkFalsePositive(title, description, severity, proof string) string {
 	// jitter, rate-limiting, or the payload never executing all look identical.
 	// Require either hard confirmation (data extraction / DB error) or a
 	// DIFFERENTIAL timing comparison (baseline / SLEEP(0) vs SLEEP(N)).
-	isSQLi := strings.Contains(lower, "sql injection") ||
+	claimedSQLi := claimsSQLi(title, description, cwe)
+	isSQLi := claimedSQLi || strings.Contains(lower, "sql injection") ||
+		strings.Contains(lower, "sql-injection") ||
 		strings.Contains(lower, "sqli") ||
 		strings.Contains(lower, "blind sql")
 	if isSQLi && isHighSev {
 		lp := strings.ToLower(proof)
 
 		isTiming := sqlDelayRe.MatchString(lp)
-		// These words are about a delay only when the title says SQL injection.
-		// Reports of other bugs name SQL injection as well, and "the token
-		// expired 131 seconds ago" is not a slow answer.
-		if titleLower := strings.ToLower(title); anyContains(titleLower, "sql injection", "sqli", "blind sql") {
-			isTiming = isTiming || anyContains(lp, "sleep(", "time-based", "time based",
+		// These words are about a delay only when the report claims SQL
+		// injection. Reports of other bugs name SQL injection as well, and "the
+		// token expired 131 seconds ago" is not a slow answer.
+		if claimedSQLi {
+			isTiming = isTiming || anyContains(lp, "sleep(", "sleep%28", "time-based", "time based",
 				"response time", "delay of", "took ", "seconds")
 		}
 
@@ -4306,12 +4336,54 @@ func extractVulnTypeFromText(lower string) string {
 // "cwe 79", and "79" all normalize to "79".
 var cweDigitsRe = regexp.MustCompile(`[0-9]+`)
 
+// cweNumberRe matches a CWE written with its prefix: "CWE-79", "cwe 79",
+// "CWE: 79", "CWE-079".
+var cweNumberRe = regexp.MustCompile(`(?i)\bcwe\s*[-_:#]?\s*([0-9]+)`)
+
+// cweNumbers returns the CWE numbers a report's cwe_id names, without leading
+// zeros. Numbers next to a CWE prefix are the ones that count, so the "01" and
+// "2021" of "A01:2021 / CWE-639" are not read as CWEs. Bare numbers such as
+// "79" or "79, 89" count when the value has no letters at all.
+func cweNumbers(cwe string) []string {
+	var runs []string
+	for _, m := range cweNumberRe.FindAllStringSubmatch(cwe, -1) {
+		runs = append(runs, m[1])
+	}
+	if len(runs) == 0 && !strings.ContainsFunc(cwe, unicode.IsLetter) {
+		runs = cweDigitsRe.FindAllString(cwe, -1)
+	}
+	numbers := make([]string, 0, len(runs))
+	for _, run := range runs {
+		if n := strings.TrimLeft(run, "0"); n != "" {
+			numbers = append(numbers, n)
+		} else {
+			numbers = append(numbers, "0")
+		}
+	}
+	return numbers
+}
+
+// hasCWE reports whether cwe names one of the given CWE numbers. CWE-798 is
+// not CWE-79, and CWE-189 is not CWE-89.
+func hasCWE(cwe string, numbers ...string) bool {
+	for _, n := range cweNumbers(cwe) {
+		if slices.Contains(numbers, n) {
+			return true
+		}
+	}
+	return false
+}
+
 // cweToVulnType maps a CWE identifier to the same canonical class names
 // extractVulnType uses, so deduplication can still recognize a finding's class
 // when the title/description carry no class keyword but a CWE is set. Only
 // high-confidence, common mappings are included; anything unmapped yields "".
 func cweToVulnType(cwe string) string {
-	switch cweDigitsRe.FindString(cwe) {
+	first := ""
+	if numbers := cweNumbers(cwe); len(numbers) > 0 {
+		first = numbers[0]
+	}
+	switch first {
 	case "79":
 		return "xss"
 	case "89":
@@ -4407,7 +4479,7 @@ func extractVulnTypeWithCWE(title, description, cwe string) string {
 		return byCWE
 	}
 	t := extractVulnType(title, description)
-	if cweDigitsRe.MatchString(cwe) && !isTargetWideVulnClass(t) {
+	if len(cweNumbers(cwe)) > 0 && !isTargetWideVulnClass(t) {
 		return ""
 	}
 	return t
