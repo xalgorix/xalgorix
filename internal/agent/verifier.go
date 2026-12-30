@@ -54,6 +54,10 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 	if a.stopped.Load() {
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "scan stopped before verification"}
 	}
+	// The verifier has a deadline and the scan waits for it, so it must not
+	// spend its time queued behind other scans.
+	a.client.SetUrgent(true)
+	defer a.client.SetUrgent(false)
 
 	// Restricted, read-only tool registry — no reporting, no agent spawning.
 	vreg := tools.NewRegistry()
