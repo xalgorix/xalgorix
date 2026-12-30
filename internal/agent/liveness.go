@@ -394,6 +394,18 @@ func (a *Agent) pauseIdleClock(d time.Duration) {
 	a.scanBudget.persistMu.Unlock()
 }
 
+// excludeQueueWait leaves a wait of d that just passed out of the idle time: a
+// request queued for a busy LLM provider is not a scan without progress.
+func (a *Agent) excludeQueueWait(d time.Duration) {
+	a.touchActivity()
+	if a.scanBudget == nil || d <= 0 {
+		return
+	}
+	a.scanBudget.persistMu.Lock()
+	a.scanBudget.idle.pause(time.Now().Add(-d), d)
+	a.scanBudget.persistMu.Unlock()
+}
+
 // defaultPlanCompleteFindingIdle is how many iterations a root scan may run
 // after its plan is fully exhausted without proving any NEW finding before the
 // engine finalizes the assessment. It is generous on purpose: it only bounds
