@@ -98,7 +98,8 @@ func TestEncodedDifferentialDelayIsAccepted(t *testing.T) {
 			"id=1%20AND%20SLEEP%2810%29 in 10.2 s.",
 		"waitfor": "id=1;waitfor delay '0:0:0'-- answered in 0.1 s, id=1;waitfor delay '0:0:5'-- in 5.1 s, " +
 			"id=1;waitfor delay '0:0:10'-- in 10.1 s.",
-		"encoded waitfor": "id=1;waitfor%20delay%20%270:0:0%27-- answered in 0.1 s, id=1;waitfor%20delay%20%270:0:5%27-- in 5.1 s.",
+		"encoded waitfor":       "id=1;waitfor%20delay%20%270:0:0%27-- answered in 0.1 s, id=1;waitfor%20delay%20%270:0:5%27-- in 5.1 s.",
+		"double-quoted waitfor": "id=1;waitfor delay \"0:0:0\"-- answered in 0.1 s, id=1;waitfor delay \"0:0:5\"-- in 5.1 s.",
 	} {
 		if got := checkFalsePositiveCWE("Time-based SQL injection in id", "", "CWE-89", "high", proof); got != "" {
 			t.Errorf("%s: a differential timing test was refused: %s", name, got)

@@ -74,6 +74,9 @@ var (
 	// one the bug only reaches, as in "steals the session cookie" or
 	// "exfiltrates cookie values".
 	namedCookieRe = regexp.MustCompile(`\b(?:in|via|through|into)\s+(?:the\s+|an?\s+)?(?:[\w.-]+\s+){0,2}cookies?\b|\bcookies?\s+(?:header|parameter|param|field)s?\b|\bcookie[- ]based\b|\(\s*cookies?\b|\bcookie\s*:`)
+	// cookieTheftRe matches what a bug does to a cookie it reaches; it is
+	// left out before namedCookieRe looks for the way in.
+	cookieTheftRe = regexp.MustCompile(`\b(?:steal|steals|stealing|stole|stolen|leak|leaks|leaking|leaked|exfiltrates?|exfiltrating|hijacks?|hijacking)\s+(?:the\s+|an?\s+|their\s+|users?'?\s+)?(?:[\w.-]+\s+)?cookies?\b|\bcookies?\s+(?:theft|stealing|exfiltration|hijack\w*)\b|\bcookie[- ]based\s+session\s+hijack\w*`)
 	// responseHeaders are set by the server. A report names them for what the
 	// bug gets past ("bypasses X-XSS-Protection"); no input goes in through them.
 	responseHeaders = []string{"x-xss-protection", "x-frame-options", "x-content-type-options", "x-powered-by",
@@ -96,7 +99,7 @@ func injectionEntry(text string) string {
 			break
 		}
 	}
-	if header == "" && namedCookieRe.MatchString(lower) {
+	if header == "" && namedCookieRe.MatchString(cookieTheftRe.ReplaceAllString(lower, " ")) {
 		header = "cookie"
 	}
 	input := namedInputRe.MatchString(lower)

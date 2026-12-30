@@ -27,7 +27,7 @@ var sleepMagnitudeRe = regexp.MustCompile(`(?:sleep|pg_sleep|delay)\s*(?:%28|[('
 
 // waitforDelayRe reads the hours, minutes and seconds of a SQL Server
 // WAITFOR DELAY 'h:m:s', also URL-encoded.
-var waitforDelayRe = regexp.MustCompile(`waitfor(?:\s|%20|\+)+delay(?:\s|%20|\+)*(?:'|%27)?\s*(\d{1,6}):(\d{1,6}):(\d{1,6})`)
+var waitforDelayRe = regexp.MustCompile(`waitfor(?:\s|%20|\+)+delay(?:\s|%20|\+)*(?:'|"|%27|%22)?\s*(\d{1,6}):(\d{1,6}):(\d{1,6})`)
 var cveIDRe = regexp.MustCompile(`(?i)\bCVE-[0-9]{4}-[0-9]{4,7}\b`)
 var provedRequestRE = regexp.MustCompile(`(?im)^\s*(?:vulnerable path|exploit(?: request)?|probe(?: request)?)\s*:\s*(GET|POST|PUT|PATCH|DELETE|HEAD)\s+(\S+)`)
 var standaloneSQLiRe = regexp.MustCompile(`(?:^|[^a-z0-9])sqli(?:$|[^a-z0-9])`)
@@ -1516,9 +1516,15 @@ func isSSRFClaim(title, description, cwe string) bool {
 	case "rce", "sqli", "ssti", "xss":
 		return mentionsSSRF(title)
 	}
-	text := title + " " + strings.ToLower(description)
+	text := title + " " + ssrfDenialRe.ReplaceAllString(strings.ToLower(description), " ")
 	return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 }
+
+// ssrfDenialRe matches a description saying the bug is not SSRF ("this is not
+// an SSRF", "unrelated to the SSRF on /import"). "Not SSRF-protected" and "no
+// SSRF protection" describe an SSRF, so a hyphen after the name, and "no",
+// do not count.
+var ssrfDenialRe = regexp.MustCompile(`\b(?:not to be confused with|unrelated to|separate from|different from|is not|isn't|not)\s+(?:an?\s+|the\s+)?(?:ssrf|server[- ]side request forgery)(?:$|[^\w-])`)
 
 func usesSSRFOOBEvidence(token, method, proof, description string) bool {
 	if strings.TrimSpace(token) != "" {
