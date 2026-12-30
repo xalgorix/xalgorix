@@ -41,6 +41,13 @@ type budgetCheckpoint struct {
 	ProgressFacts map[string]bool `json:"progress_facts,omitempty"`
 	ProgressAt    time.Time       `json:"progress_at,omitempty"`
 	UpdatedAt     time.Time       `json:"updated_at,omitempty"`
+	// CommandCredit is the running-command time already left out of the idle
+	// period, so a resume does not grant the allowance again.
+	CommandCredit time.Duration `json:"command_credit,omitempty"`
+	// StuckAdvances and StuckAdvancesProgress carry the scan-wide count of
+	// stalled tasks skipped in a row.
+	StuckAdvances         int   `json:"stuck_advances,omitempty"`
+	StuckAdvancesProgress int64 `json:"stuck_advances_progress,omitempty"`
 }
 
 // UnmarshalJSON rebuilds the executable index; serialized task data alone
@@ -118,15 +125,18 @@ func (b *scanBudget) saveCheckpoint(dir, scanID string) error {
 	b.startedMu.RUnlock()
 	now := time.Now().UTC()
 	progressAt := b.idle.progressAt
+	var credit time.Duration
 	if !progressAt.IsZero() {
 		// The live clock runs ahead of now during a provider wait. Save the idle
 		// time spent so far, which is what a resumed scan starts from.
 		progressAt = now.Add(-b.idle.idle(now))
+		credit = b.idle.credit(now)
 	}
 	data, err := json.Marshal(budgetCheckpoint{Version: executionCheckpointVersion, ScanID: scanID, StartedAt: started,
 		Iterations: b.iterationCount(), ToolCalls: b.toolCallCount(), Tokens: b.tokenCount(),
 		Progress: int(b.progress.Load()), ProgressFacts: b.progressFacts,
-		ProgressAt: progressAt, UpdatedAt: now})
+		ProgressAt: progressAt, UpdatedAt: now, CommandCredit: credit,
+		StuckAdvances: b.stuckAdvances, StuckAdvancesProgress: b.stuckAdvancesProgress})
 	if err != nil {
 		return err
 	}
@@ -165,7 +175,14 @@ func (b *scanBudget) loadCheckpoint(dir, scanID string) error {
 		// Retain spent active idle time without charging a paused server's downtime.
 		// Earlier versions could save a clock that ran ahead during a provider
 		// wait; that means no idle time was spent, not that the record is damaged.
-		b.idle.restart(time.Now().Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt))))
+		// The command allowance already used stays used.
+		now := time.Now()
+		credit := shorterOf(max(0, saved.CommandCredit), maxCommandCredit)
+		b.idle.restart(now.Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt))).Add(-credit))
+		b.idle.commandsCredit = credit
+	}
+	if saved.StuckAdvances > 0 {
+		b.stuckAdvances, b.stuckAdvancesProgress = saved.StuckAdvances, saved.StuckAdvancesProgress
 	}
 	return nil
 }

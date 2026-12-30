@@ -2535,9 +2535,20 @@ func (a *Agent) Run(targets []string, instruction string) {
 		}
 		a.hooks.Fire(OnHealthyResponse, a.state, nil)
 
-		for _, tc := range toolCalls {
+		for i, tc := range toolCalls {
 			if a.stopped.Load() {
 				break
+			}
+			// The idle time ran out while earlier calls of this turn ran. Their
+			// results reach the model, but further commands would run past the
+			// limit one after another, and the check between turns could neither
+			// skip the stalled task nor stop. Other tools are short and may
+			// record evidence, so they still run.
+			if a.idleLimitSkips(i, tc.Name) {
+				a.emit(Event{Type: "tool_call", ToolName: tc.Name, ToolArgs: tc.Args})
+				a.emit(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: tools.Result{Output: idleLimitSkipMessage}, TotalTokens: tokenCount()})
+				a.appendToolOutcome(tc, idleLimitSkipMessage)
+				continue
 			}
 			// A malformed native `arguments` payload is reported back to the
 			// model as a tool result rather than silently dropping the call: the
