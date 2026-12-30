@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"log"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,7 +35,7 @@ func identifyBug(v Vulnerability) bugIdentity {
 		method: method,
 	}
 	if isInjectionClass(id.class) {
-		id.entry = injectionEntry(v.Title + " " + note)
+		id.entry = clearerEntry(v.InputEntry, injectionEntry(v.Title+" "+note))
 	}
 	return id
 }
@@ -46,7 +47,7 @@ func identifyBug(v Vulnerability) bugIdentity {
 func (b bugIdentity) samePlace(other bugIdentity) bool {
 	return b.route != "" && b.route == other.route &&
 		sameDedupTarget(b.target, other.target) &&
-		agree(b.method, other.method) && agree(b.entry, other.entry)
+		agree(b.method, other.method) && sameEntry(b.entry, other.entry)
 }
 
 func (b bugIdentity) sameBug(other bugIdentity) bool {
@@ -55,6 +56,52 @@ func (b bugIdentity) sameBug(other bugIdentity) bool {
 
 func agree(left, right string) bool {
 	return left == "" || right == "" || left == right
+}
+
+// sameEntry is agree for entry points: an unnamed input is not told apart from
+// a named one.
+func sameEntry(left, right string) bool {
+	return agree(left, right) ||
+		left == anyInput && strings.HasPrefix(right, anyInput+":") ||
+		right == anyInput && strings.HasPrefix(left, anyInput+":")
+}
+
+// clearerEntry returns the one of two agreeing entry points that says more.
+func clearerEntry(first, second string) string {
+	if first == "" || first == anyInput && second != "" {
+		return second
+	}
+	return first
+}
+
+// recordDuplicateInput keeps where the input goes in when a report was dropped
+// as a duplicate of a finding that does not say it. The finding then stands for
+// that bug, and a report of the same class through another input is a new one
+// instead of a duplicate or a replacement.
+func recordDuplicateInput(contextID, vulnID string, dropped Vulnerability) {
+	bug := identifyBug(dropped)
+	if bug.entry == "" {
+		return
+	}
+	store := getStoreByID(contextID)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for i := range store.vulns {
+		v := &store.vulns[i]
+		if v.ID != vulnID {
+			continue
+		}
+		known := identifyBug(*v)
+		if entry := clearerEntry(known.entry, bug.entry); entry != known.entry && bug.sameBug(known) {
+			v.InputEntry = entry
+			// The finding itself is already saved. Without this hint a resumed
+			// scan only decides as it did before.
+			if err := store.persistLocked(); err != nil {
+				log.Printf("[reporting] could not save the input of %s: %v", vulnID, err)
+			}
+		}
+		return
+	}
 }
 
 // isInjectionClass lists the classes where one address can hold several bugs,
@@ -87,9 +134,13 @@ var (
 	endpointNoteRe = regexp.MustCompile(`(?i)\s+\((?:(?:path|url) (?:parameter|param|segment)|x-[a-z0-9-]+(?: request)? header)\)$`)
 )
 
+// anyInput is the entry point of a report that names a parameter, field or path
+// segment without saying which.
+const anyInput = "input"
+
 // injectionEntry names the input a report says it injects through: the header,
-// or "input" for a parameter, field or path segment. It is empty when the text
-// names neither or both.
+// or "input:<name>" for a parameter or field, or anyInput. It is empty when the
+// text names neither or both.
 func injectionEntry(text string) string {
 	lower := strings.ReplaceAll(strings.ToLower(text), "x-www-form-urlencoded", "")
 	header := ""
@@ -107,9 +158,70 @@ func injectionEntry(text string) string {
 	case header != "" && !input:
 		return strings.TrimSuffix(strings.TrimSuffix(header, " header"), " request")
 	case header == "" && input:
-		return "input"
+		if name := namedInput(lower); name != "" {
+			return anyInput + ":" + name
+		}
+		return anyInput
 	}
 	return ""
+}
+
+var (
+	inputNameRe = regexp.MustCompile(`^[a-z_$][\w.$\[\]-]*$`)
+	// quotedInputRe matches the name after the word, as in "parameter 'q'".
+	quotedInputRe = regexp.MustCompile("^:?\\s*[\"'`]([^\"'`\\s]+)[\"'`]")
+	// inputKinds stand between the name and the word: "id query parameter".
+	inputKinds = []string{"query", "querystring", "string", "body", "json", "form", "post", "get", "put", "patch", "delete",
+		"request", "http", "input"}
+	// notInputNames come before the word without naming the input. The values of
+	// a path go by different names in different reports ("{user}", "<id>").
+	notInputNames = []string{"path", "url", "uri", "route", "the", "a", "an", "this", "that", "its", "each", "every", "any", "all",
+		"some", "one", "two", "multiple", "several", "many", "various", "both", "other", "another", "same", "different", "via",
+		"through", "in", "into", "on", "of", "for", "with", "by", "from", "to", "using", "and", "or", "vulnerable", "injectable",
+		"injected", "unsanitized", "unsanitised", "unvalidated", "unescaped", "untrusted", "arbitrary", "user-supplied",
+		"user-controlled", "attacker-controlled", "hidden", "numeric", "integer", "first", "second", "single", "injection",
+		"sqli", "xss", "ssrf", "lfi", "rce", "ssti", "crlf", "traversal", "inclusion", "reflected", "stored", "blind"}
+)
+
+// namedInput returns the one parameter or field a lower-case title names, or ""
+// when it names none or several.
+func namedInput(title string) string {
+	found := ""
+	for _, at := range namedInputRe.FindAllStringIndex(title, -1) {
+		name := ""
+		if word := title[at[0]:at[1]]; !strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "segment") {
+			name = inputNameBefore(strings.Fields(title[:at[0]]))
+			if m := quotedInputRe.FindStringSubmatch(strings.TrimSpace(title[at[1]:])); name == "" && m != nil && inputNameRe.MatchString(m[1]) {
+				name = m[1]
+			}
+		}
+		if name == "" || found != "" && found != name {
+			return ""
+		}
+		found = name
+	}
+	return found
+}
+
+func inputNameBefore(words []string) string {
+	for len(words) > 0 && slices.Contains(inputKinds, words[len(words)-1]) {
+		words = words[:len(words)-1]
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(strings.Trim(words[len(words)-1], "\"'`("), "?"), "=")
+	if !inputNameRe.MatchString(name) || slices.Contains(notInputNames, name) {
+		return ""
+	}
+	if len(words) > 1 {
+		// "username and password parameter", "username, password parameter"
+		before, listed := strings.CutSuffix(words[len(words)-2], ",")
+		if before == "and" || before == "or" || before == "&" || listed && !slices.Contains(inputKinds, before) {
+			return ""
+		}
+	}
+	return name
 }
 
 // dropCookieTheft removes theft wording that cookieTheftRe matched, unless a
