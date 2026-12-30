@@ -683,6 +683,7 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 	a.ctx, a.cancel = context.WithCancel(a.ctx)
 	// Wire context to LLM client so cancel interrupts pending HTTP requests
 	a.client.SetContext(a.ctx)
+	a.client.SetQueueWaitHook(a.excludeQueueWait)
 
 	if a.agentGraph == nil {
 		a.ownsAgentGraph = true
@@ -1187,6 +1188,10 @@ func scannerTemperatureFor(state *ScanState) float64 {
 		t = 0.2
 	}
 	if state.MalformedToolOutputCount > 0 && t < 0.2 {
+		t = 0.2
+	}
+	// At 0.0 the model answers an unchanged prompt with the same empty reply.
+	if state.EmptyResponseCount > 0 && t < 0.2 {
 		t = 0.2
 	}
 	return t
@@ -2101,7 +2106,9 @@ func (a *Agent) Run(targets []string, instruction string) {
 			msgsSnapshot = llm.NormalizeNativeToolHistory(msgsSnapshot)
 			response, apiToolCalls, usage, err = a.client.ChatWithUsageToolCalls(msgsSnapshot, a.nativeToolDefs)
 		} else {
-			response, usage, err = a.client.ChatWithUsage(msgsSnapshot)
+			// No tools are offered, but some servers turn the tags a model
+			// writes into structured calls, so read those too.
+			response, apiToolCalls, usage, err = a.client.ChatWithUsageToolCalls(msgsSnapshot, nil)
 		}
 		a.recordTokenAttribution(usage, msgsSnapshot, iter, category, 0)
 		if usage != nil && usage.TotalTokens > 0 && a.state != nil {
@@ -2274,7 +2281,11 @@ func (a *Agent) Run(targets []string, instruction string) {
 		// populated tool_calls array; counting that as an empty response would
 		// burn the 12-response budget without ever executing anything.
 		if strings.TrimSpace(response) == "" && len(apiToolCalls) == 0 {
-			emptyResult := a.hooks.Fire(OnEmptyResponse, a.state, nil)
+			finishReason := ""
+			if usage != nil {
+				finishReason = usage.FinishReason
+			}
+			emptyResult := a.hooks.Fire(OnEmptyResponse, a.state, map[string]string{"finish_reason": finishReason})
 			a.emit(Event{Type: "message", Content: fmt.Sprintf("⚠️ LLM returned empty response (%d/12)", a.state.EmptyResponseCount), TotalTokens: tokenCount()})
 			if emptyResult.ForceSkip {
 				a.emit(Event{Type: "error", Content: emptyResult.EmitMessage, TotalTokens: tokenCount()})
@@ -2282,9 +2293,17 @@ func (a *Agent) Run(targets []string, instruction string) {
 				return
 			}
 			if emptyResult.Nudge != "" {
-				a.msgMu.Lock()
-				a.messages = append(a.messages, llm.Message{Role: "user", Content: emptyResult.Nudge})
-				a.msgMu.Unlock()
+				a.appendUserNudge(emptyResult.Nudge)
+			}
+			if pause := emptyResponseBackoff(a.state.EmptyResponseCount); pause > 0 {
+				a.pauseIdleClock(pause)
+				select {
+				case <-a.ctx.Done():
+					a.emitContextStop()
+					return
+				case <-time.After(pause):
+				}
+				a.touchActivity()
 			}
 			continue
 		}
@@ -2304,11 +2323,11 @@ func (a *Agent) Run(targets []string, instruction string) {
 		// stays as the fallback for every other backend — and for a native
 		// model that still emits tags out of habit.
 		toolCalls := apiToolCalls
-		nativeTurn := len(apiToolCalls) > 0
+		nativeTurn := a.nativeToolCalling && len(apiToolCalls) > 0
 		if nativeTurn {
 			toolCalls = llm.EnsureToolCallIDs(toolCalls, fmt.Sprintf("call_%d", iter))
-		} else {
-			toolCalls = llm.ParseToolCalls(responseClean)
+		} else if parsed := llm.ParseToolCalls(responseClean); len(parsed) > 0 || len(apiToolCalls) == 0 {
+			toolCalls = parsed
 		}
 		// ── Drop empty-Args calls for tools that require parameters ──
 		// When a model drifts and splits a multi-parameter call's fields

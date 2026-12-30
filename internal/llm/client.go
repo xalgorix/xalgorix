@@ -53,6 +53,10 @@ type StreamChunk struct {
 
 // Client is the LLM API client.
 type Client struct {
+	// queueWait receives the time requests spend queued for a busy provider.
+	queueWait atomic.Pointer[func(time.Duration)]
+	// urgent sends this client's requests ahead of others queued for the provider.
+	urgent        atomic.Bool
 	cfg           *config.Config
 	httpClient    *http.Client
 	apiModel      string
@@ -118,6 +122,10 @@ type TokenUsage struct {
 	Cost        *float64          `json:"cost,omitempty"`
 	IsBYOK      bool              `json:"is_byok,omitempty"`
 	CostDetails *UsageCostDetails `json:"cost_details,omitempty"`
+	// FinishReason is why the model stopped, as the provider reported it
+	// ("stop", "length", ...). It belongs to the reply, not to its usage, and is
+	// empty when unknown.
+	FinishReason string `json:"-"`
 }
 
 // UsageCostDetails is OpenRouter's breakdown of usage.cost.
@@ -851,13 +859,23 @@ func (c *Client) ResolveEndpoint(ctx context.Context) (Endpoint, error) {
 //
 // Validates: Requirements 2.2, 2.3, 11.2.
 func (c *Client) resolveRequestEndpoint(ctx context.Context) (Endpoint, error) {
+	ep, err := c.resolveUnrotatedEndpoint(ctx)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return c.applyKeyRotation(ep), nil
+}
+
+// resolveUnrotatedEndpoint is resolveRequestEndpoint without the choice of a
+// pooled key, so asking where a request goes does not advance the rotation.
+func (c *Client) resolveUnrotatedEndpoint(ctx context.Context) (Endpoint, error) {
 	if c.resolver != nil {
 		ep, err := c.resolver.Resolve(ctx)
 		if err != nil {
 			return Endpoint{}, err
 		}
 		ep.Model = normalizeEndpointModel(c.cfg.LLMProvider, ep.URL, ep.Model)
-		return c.applyKeyRotation(ep), nil
+		return ep, nil
 	}
 	url, model, err := c.resolveEndpoint()
 	if err != nil {
@@ -875,13 +893,47 @@ func (c *Client) resolveRequestEndpoint(ctx context.Context) (Endpoint, error) {
 	case c.usesAnthropicAPI(url):
 		hs = "anthropic"
 	}
-	return c.applyKeyRotation(Endpoint{
+	return Endpoint{
 		URL:         url,
 		Model:       model,
 		HeaderStyle: hs,
 		Auth:        AuthAPIKey,
 		APIKey:      c.cfg.APIKey,
-	}), nil
+	}, nil
+}
+
+// paceKey identifies the provider account a request counts against. Pooled keys
+// share one entry. Any other key has its own, so an exhausted account does not
+// slow down scans that use a different one.
+func (c *Client) paceKey(ep Endpoint) string {
+	account := ep.APIKey
+	if c.keyRotator != nil && c.keyRotator.Contains(account) {
+		account = ""
+	}
+	return ep.URL + "\x00" + ep.Model + "\x00" + account
+}
+
+// SetQueueWaitHook registers fn to receive the time this client's requests
+// spend queued for a busy provider. It is not carried over by Clone.
+func (c *Client) SetQueueWaitHook(fn func(time.Duration)) {
+	if c != nil {
+		c.queueWait.Store(&fn)
+	}
+}
+
+// SetUrgent makes this client's requests go ahead of others queued for a busy
+// provider. It is meant for short work with a deadline.
+func (c *Client) SetUrgent(urgent bool) {
+	if c != nil {
+		c.urgent.Store(urgent)
+	}
+}
+
+func (c *Client) queueWaitHook() func(time.Duration) {
+	if fn := c.queueWait.Load(); fn != nil {
+		return *fn
+	}
+	return nil
 }
 
 // applyKeyRotation replaces the resolved endpoint's API key with the
@@ -1279,7 +1331,7 @@ func (c *Client) ChatWithUsageToolCalls(messages []Message, tools []ToolDefiniti
 // It resolves the endpoint without touching key rotation, so calling it does
 // not advance the round-robin of API keys.
 func (c *Client) NativeToolCallingSupported() bool {
-	ep, err := c.resolveRequestEndpoint(c.loadCtx())
+	ep, err := c.resolveUnrotatedEndpoint(c.loadCtx())
 	if err != nil {
 		return false
 	}
@@ -1988,6 +2040,20 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 		}
 	}
 
+	// Wait for a turn when this provider refuses the number of requests the
+	// running scans send. The endpoint is resolved again afterwards, because a
+	// pooled key or token picked before a long wait may no longer be the one to
+	// use.
+	target, err := c.resolveUnrotatedEndpoint(reqCtx)
+	if err != nil {
+		return "", nil, err
+	}
+	endTurn, err := pacerFor(c.paceKey(target)).acquire(reqCtx, c.urgent.Load(), c.queueWaitHook())
+	if err != nil {
+		return "", nil, fmt.Errorf("llm queue: %w", err)
+	}
+	defer func() { endTurn(err) }()
+
 	// Reserve one in-flight LLM slot (R3.3 / R3.4). The slot is held
 	// for the entire request, including body read, so a stalled
 	// upstream cannot let more requests pile up than the cap allows.
@@ -2199,9 +2265,14 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 		c.mu.Unlock()
 	}
 	choice := chatResp.Choices[0]
+	if usage != nil {
+		usage.FinishReason = choice.FinishReason
+	}
 	calls := parseOpenAIToolCalls(choice.Message.ToolCalls)
 	if callsOut != nil {
 		*callsOut = calls
+	} else if len(calls) > 0 {
+		log.Printf("[llm] Reply carried %d structured tool call(s) that this caller does not read", len(calls))
 	}
 	content := string(choice.Message.Content)
 	if strings.TrimSpace(content) == "" && len(calls) == 0 {

@@ -123,34 +123,30 @@ func TestPauseIdleClockExcludesProviderWait(t *testing.T) {
 // A provider rate-limit storm longer than the stuck-loop limit must not end
 // the scan as stuck_loop_limit: retries are not model turns.
 func TestProviderRetriesDoNotSpendStuckLimit(t *testing.T) {
+	// Counted in retries, not in requests at the server: while a provider refuses
+	// everything, most retries are held back without sending anything.
 	const storm = semanticNonProgressLimit + 40
-	var requests int32
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&requests, 1) <= storm {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "Rate limit exceeded. Please retry later.", "type": "tokens"}})
-			return
-		}
-		select { // park the first request after the storm until the test ends
-		case <-r.Context().Done():
-		case <-release:
-		}
+	var retries int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "Rate limit exceeded. Please retry later.", "type": "tokens"}})
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
 
 	cfg := &config.Config{LLM: "openai/gpt-test", APIBase: srv.URL, APIKey: "sk-test", MaxRateLimitWaitSec: 3600}
 	events := make(chan Event, 4096)
 	a := NewAgent(cfg, "provider-retry-idle", events, scopeguard.Config{BindAddr: "127.0.0.1"},
 		WithLLMClient(llm.NewClient(cfg)),
-		withRateLimitBackoff(func(int) time.Duration { return time.Millisecond }))
+		withRateLimitBackoff(func(int) time.Duration {
+			atomic.AddInt32(&retries, 1)
+			return time.Millisecond
+		}))
 	done := make(chan struct{})
 	go func() { a.Run([]string{"example.com"}, "assess"); close(done) }()
 
 	deadline := time.After(60 * time.Second)
-	for atomic.LoadInt32(&requests) <= storm {
+	for atomic.LoadInt32(&retries) <= storm {
 		select {
 		case <-done:
 			for ev := range drain(events) {
@@ -160,7 +156,7 @@ func TestProviderRetriesDoNotSpendStuckLimit(t *testing.T) {
 			}
 			t.Fatal("scan ended during the provider storm")
 		case <-deadline:
-			t.Fatalf("storm did not complete: %d requests", atomic.LoadInt32(&requests))
+			t.Fatalf("storm did not complete: %d retries", atomic.LoadInt32(&retries))
 		case <-time.After(5 * time.Millisecond):
 		}
 	}

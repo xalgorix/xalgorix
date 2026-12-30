@@ -3404,7 +3404,9 @@ func minInt(a, b int) int {
 }
 
 // ── hookEmptyResponseHandler ─────────────────────────────────────────────────
-// Handles LLM returning empty responses. Nudges after 5, force-stops after 12.
+// Handles LLM returning empty responses. The first may be a provider hiccup and
+// is just retried, unless the model spent its whole output allowance without
+// answering, which it would do again. Nudges from the second, force-stops at 12.
 func hookEmptyResponseHandler(state *ScanState, args map[string]string) HookResult {
 	state.EmptyResponseCount++
 
@@ -3415,13 +3417,29 @@ func hookEmptyResponseHandler(state *ScanState, args map[string]string) HookResu
 		}
 	}
 
-	if state.EmptyResponseCount >= 5 {
+	if strings.EqualFold(args["finish_reason"], "length") {
 		return HookResult{
-			Nudge: "Your last responses were empty. You MUST call a tool NOW. Use terminal_execute to run your next command, or call finish if you are truly done.",
+			Nudge: "Your last response reached the output limit before it contained an answer or a tool call. Keep your reasoning short and call ONE tool now.",
+		}
+	}
+
+	if state.EmptyResponseCount >= 2 {
+		return HookResult{
+			Nudge: "Your last response was empty. You MUST call a tool NOW. Use terminal_execute to run your next command, or call finish if you are truly done.",
 		}
 	}
 
 	return HookResult{}
+}
+
+// emptyResponseBackoff is the pause before the next request after count empty
+// responses in a row. A provider in trouble can answer empty within
+// milliseconds, and 12 of those would end the scan before it recovers.
+func emptyResponseBackoff(count int) time.Duration {
+	if count < 3 {
+		return 0
+	}
+	return time.Duration(minInt(count-2, 6)) * 5 * time.Second
 }
 
 // ── hookNoToolHandler ────────────────────────────────────────────────────────
