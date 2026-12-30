@@ -12,13 +12,18 @@ func TestSSRFRuleAppliesWhateverTheTitleCallsIt(t *testing.T) {
 	proof := "GET /fetch?url=http://k3v9.oob.example.net/ returned HTTP/1.1 200 OK. " +
 		"The callback server recorded a DNS lookup for k3v9.oob.example.net within a second."
 	for name, c := range map[string]struct{ title, cwe string }{
-		"missing authorization":   {"Missing authorization on /fetch reaches internal hosts", "CWE-862"},
-		"broken access control":   {"Broken access control on the URL fetcher", "CWE-284"},
-		"authentication bypass":   {"Authentication bypass on /fetch", ""},
-		"local file read":         {"Local file read through the URL fetcher", ""},
-		"hard-coded credentials":  {"Hard-coded credentials let anyone use the fetcher", "CWE-798"},
-		"no class in the title":   {"URL fetcher reaches internal hosts", ""},
-		"class only in a bad CWE": {"URL fetcher reaches internal hosts", "CWE-189"},
+		"missing authorization":     {"Missing authorization on /fetch reaches internal hosts", "CWE-862"},
+		"broken access control":     {"Broken access control on the URL fetcher", "CWE-284"},
+		"authentication bypass":     {"Authentication bypass on /fetch", ""},
+		"local file read":           {"Local file read through the URL fetcher", ""},
+		"hard-coded credentials":    {"Hard-coded credentials let anyone use the fetcher", "CWE-798"},
+		"no class in the title":     {"URL fetcher reaches internal hosts", ""},
+		"class only in a bad CWE":   {"URL fetcher reaches internal hosts", "CWE-189"},
+		"SQLite in the title":       {"Internal SQLite admin reachable through the URL fetcher", ""},
+		"SQL injection CWE only":    {"URL fetcher reaches internal hosts", "CWE-89"},
+		"code execution CWE only":   {"URL fetcher reaches internal hosts", "CWE-94"},
+		"SSRF CWE with an en dash":  {"URL fetcher reaches internal hosts", "CWE" + string(rune(0x2013)) + "918"},
+		"SSRF CWE with an ID label": {"URL fetcher reaches internal hosts", "CWE-ID: 918"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, saved := reportForRules(t, map[string]string{
@@ -85,12 +90,63 @@ func TestSingleDelayIsNotProofOfSQLiWhateverTheTitle(t *testing.T) {
 	}
 }
 
-// A differential test written URL-encoded is still a differential test.
+// A differential test written URL-encoded, or with WAITFOR DELAY, is still a
+// differential test.
 func TestEncodedDifferentialDelayIsAccepted(t *testing.T) {
-	proof := "id=1%20AND%20SLEEP%280%29 answered in 0.2 s, id=1%20AND%20SLEEP%285%29 in 5.1 s, " +
-		"id=1%20AND%20SLEEP%2810%29 in 10.2 s."
-	if got := checkFalsePositiveCWE("Time-based SQL injection in id", "", "CWE-89", "high", proof); got != "" {
-		t.Fatalf("a differential timing test was refused: %s", got)
+	for name, proof := range map[string]string{
+		"encoded sleep": "id=1%20AND%20SLEEP%280%29 answered in 0.2 s, id=1%20AND%20SLEEP%285%29 in 5.1 s, " +
+			"id=1%20AND%20SLEEP%2810%29 in 10.2 s.",
+		"waitfor": "id=1;waitfor delay '0:0:0'-- answered in 0.1 s, id=1;waitfor delay '0:0:5'-- in 5.1 s, " +
+			"id=1;waitfor delay '0:0:10'-- in 10.1 s.",
+		"encoded waitfor": "id=1;waitfor%20delay%20%270:0:0%27-- answered in 0.1 s, id=1;waitfor%20delay%20%270:0:5%27-- in 5.1 s.",
+	} {
+		if got := checkFalsePositiveCWE("Time-based SQL injection in id", "", "CWE-89", "high", proof); got != "" {
+			t.Errorf("%s: a differential timing test was refused: %s", name, got)
+		}
+	}
+	single := "id=1;waitfor delay '0:0:5'-- answered after 5 seconds."
+	if got := checkFalsePositiveCWE("Time-based SQL injection in id", "", "CWE-89", "high", single); !strings.Contains(got, "single delayed response") {
+		t.Fatalf("one WAITFOR DELAY was taken for a differential test: %q", got)
+	}
+}
+
+// A report of another bug that mentions SQL injection, or keeps its data in
+// SQLite, is not judged as time-based SQL injection, with or without a CWE.
+func TestOtherBugsAreNotJudgedAsTimeBasedSQLi(t *testing.T) {
+	proof := "POST /tokens returned a token valid for 60 seconds. After time.sleep(90), 131 seconds after issue, " +
+		"GET /account with the same token returned HTTP/1.1 200 OK and {\"user\":\"demo\",\"email\":\"demo@example.com\"}. " +
+		"A made-up token returned HTTP/1.1 401 Unauthorized."
+	for name, c := range map[string]struct{ title, description, cwe string }{
+		"no CWE":         {"Session tokens never expire", "The server stores an expiry but never checks it. The SQL injection on the login makes stolen tokens easier to get.", ""},
+		"OWASP category": {"Session tokens never expire", "The server stores an expiry but never checks it. The SQL injection on the login makes stolen tokens easier to get.", "A07:2021"},
+		"kept in SQLite": {"Session tokens stored in SQLite never expire", "The server stores an expiry but never checks it.", "CWE-613"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, saved := reportForRules(t, map[string]string{
+				"title": c.title, "description": c.description, "cwe_id": c.cwe, "severity": "medium", "cvss": "5.4",
+				"verification_method": "authenticated", "exploitation_proof": proof,
+				"target": "https://app.example.com", "endpoint": "/account", "method": "GET",
+			})
+			if len(saved) != 1 {
+				t.Fatalf("a proven token-lifetime bug was refused: %s", out)
+			}
+		})
+	}
+}
+
+// A project collaborator is not a callback server.
+func TestCollaboratorAloneIsNoCallbackEvidence(t *testing.T) {
+	if usesSSRFOOBEvidence("", "authenticated", "Added myself as a project collaborator: HTTP/1.1 200 OK", "") {
+		t.Fatal("a project collaborator counted as callback evidence")
+	}
+	for _, proof := range []string{
+		"Burp Collaborator received an HTTP request from 203.0.113.7",
+		"1 collaborator interaction from the target",
+		"payload host abc.oastify.com was requested",
+	} {
+		if !usesSSRFOOBEvidence("", "", proof, "") {
+			t.Errorf("callback evidence not recognized: %q", proof)
+		}
 	}
 }
 
@@ -119,16 +175,22 @@ func TestSQLDelayPattern(t *testing.T) {
 
 func TestCWENumbers(t *testing.T) {
 	for cwe, want := range map[string]string{
-		"CWE-79":             "79",
-		"cwe 89":             "89",
-		"CWE: 22":            "22",
-		"CWE-079":            "79",
-		"79":                 "79",
-		"79, 89":             "79 89",
-		"A01:2021 / CWE-639": "639",
-		"A01:2021":           "",
-		"CWE-89, CWE-79":     "89 79",
-		"":                   "",
+		"CWE-79":                            "79",
+		"cwe 89":                            "89",
+		"CWE: 22":                           "22",
+		"CWE-079":                           "79",
+		"79":                                "79",
+		"79, 89":                            "79 89",
+		"A01:2021 / CWE-639":                "639",
+		"A01:2021":                          "",
+		"CWE" + string(rune(0x2013)) + "79": "79",
+		"CWE-ID: 79":                        "79",
+		"CWE ID 79":                         "79",
+		"CWE79":                             "79",
+		"CWE_79":                            "79",
+		"CWE #79":                           "79",
+		"CWE-89, CWE-79":                    "89 79",
+		"":                                  "",
 	} {
 		if got := strings.Join(cweNumbers(cwe), " "); got != want {
 			t.Errorf("cweNumbers(%q) = %q, want %q", cwe, got, want)

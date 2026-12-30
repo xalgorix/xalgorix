@@ -24,6 +24,10 @@ import (
 // delays from timing-SQLi proof, so we can tell a single-shot test (one
 // magnitude) from a real differential test (two or more distinct magnitudes).
 var sleepMagnitudeRe = regexp.MustCompile(`(?:sleep|pg_sleep|delay)\s*(?:%28|[('"\[:\s])\s*0*(\d+)`)
+
+// waitforDelayRe reads the hours, minutes and seconds of a SQL Server
+// WAITFOR DELAY 'h:m:s', also URL-encoded.
+var waitforDelayRe = regexp.MustCompile(`waitfor(?:\s|%20|\+)+delay(?:\s|%20|\+)*(?:'|%27)?\s*(\d{1,6}):(\d{1,6}):(\d{1,6})`)
 var cveIDRe = regexp.MustCompile(`(?i)\bCVE-[0-9]{4}-[0-9]{4,7}\b`)
 var provedRequestRE = regexp.MustCompile(`(?im)^\s*(?:vulnerable path|exploit(?: request)?|probe(?: request)?)\s*:\s*(GET|POST|PUT|PATCH|DELETE|HEAD)\s+(\S+)`)
 var standaloneSQLiRe = regexp.MustCompile(`(?:^|[^a-z0-9])sqli(?:$|[^a-z0-9])`)
@@ -1495,24 +1499,25 @@ func sharesCVE(left, right map[string]struct{}) bool {
 //
 // Only bugs whose own payload makes the server call out, as XXE, code
 // execution, SQL injection and template injection do, or a browser, as XSS
-// does, can be proven by a callback without being SSRF. A callback in the proof
-// of any other bug, such as missing authorization on a fetch address, is a
-// request the server made for the scanner: when the report says SSRF, the SSRF
-// rule judges it, whatever its title calls it.
+// does, can be proven by a callback without being SSRF. The title has to name
+// one of those; a CWE alone is easy to get wrong. A callback in the proof of
+// any other bug, such as missing authorization on a fetch address, is a request
+// the server made for the scanner: when the report says SSRF, the SSRF rule
+// judges it.
 func isSSRFClaim(title, description, cwe string) bool {
 	title, cwe = strings.ToLower(title), strings.ToLower(cwe)
-	if hasCWE(cwe, "918") {
+	if hasCWE(cwe, "918") || strings.Contains(cwe, "918") {
 		return true
 	}
-	switch reportVulnClass(title, "", cwe) {
-	case "xxe":
+	if reportVulnClass(title, "", cwe) == "xxe" {
 		return mentionsSSRF(title) && !anyContains(title, "xxe", "xml")
+	}
+	switch reportVulnClass(title, "", "") {
 	case "rce", "sqli", "ssti", "xss":
 		return mentionsSSRF(title)
-	default:
-		text := title + " " + strings.ToLower(description)
-		return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 	}
+	text := title + " " + strings.ToLower(description)
+	return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 }
 
 func usesSSRFOOBEvidence(token, method, proof, description string) bool {
@@ -1529,7 +1534,10 @@ func usesSSRFOOBEvidence(token, method, proof, description string) bool {
 		"callback observed", "observed callback", "http callback",
 		"https callback", "oob interaction", "oast interaction",
 		"out-of-band", "out of band", "interact.sh", "interactsh",
-		"collaborator", "burpcollaborator", "webhook.site", "requestbin",
+		// Not "collaborator" alone: a project collaborator is no callback.
+		"burp collaborator", "burpcollaborator", "oastify", "collaborator interaction",
+		"collaborator hit", "collaborator received", "collaborator server", "collaborator payload",
+		"webhook.site", "requestbin",
 		"canarytoken", "pingback", "http request received",
 		"request received at", "xalgorix-oob-ok", "dns interaction",
 		"dns query received")
@@ -2200,7 +2208,7 @@ func reportVulnClass(title, description, cwe string) string {
 		strings.Contains(lower, "cross site request forgery") || hasCWE(c, "352"):
 		return "csrf"
 	case strings.Contains(lower, "sql injection") || strings.Contains(lower, "sql-injection") ||
-		strings.Contains(lower, "sqli") || hasCWE(c, "89"):
+		standaloneSQLiRe.MatchString(lower) || hasCWE(c, "89"):
 		return "sqli"
 	case strings.Contains(lower, "template injection") || strings.Contains(lower, "ssti") || hasCWE(c, "1336"):
 		return "ssti"
@@ -2529,12 +2537,13 @@ func ledgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) 
 // one of them; Oracle's dbms_lock.sleep is.
 var sqlDelayRe = regexp.MustCompile(`(?:^|[^.\w]|%[0-9a-f]{2})sleep\s*(?:\(|%28)|dbms_(?:lock|session)\.sleep|pg_sleep|waitfor(?:\s|%20|\+)+delay|\bbenchmark\s*(?:\(|%28)`)
 
-// claimsSQLi reports whether a report claims SQL injection itself: by its
-// title, its CWE, or its class. A report of another bug that only mentions the
-// SQL injection next to it does not.
-func claimsSQLi(title, description, cwe string) bool {
-	return anyContains(strings.ToLower(title), "sql injection", "sql-injection", "sql inject", "sqli", "blind sql") ||
-		hasCWE(cwe, "89") || extractVulnTypeWithCWE(title, description, cwe) == "sqli"
+// claimsSQLi reports whether a report claims SQL injection itself, by its title
+// or its CWE. A report of another bug that only mentions the SQL injection next
+// to it does not, CWE or not, and neither does one about data kept in SQLite.
+func claimsSQLi(title, cwe string) bool {
+	lowerTitle := strings.ToLower(title)
+	return anyContains(lowerTitle, "sql injection", "sql-injection", "sql inject", "blind sql") ||
+		standaloneSQLiRe.MatchString(lowerTitle) || hasCWE(cwe, "89")
 }
 
 func checkFalsePositive(title, description, severity, proof string) string {
@@ -3202,10 +3211,10 @@ func checkFalsePositiveCWE(title, description, cwe, severity, proof string) stri
 	// jitter, rate-limiting, or the payload never executing all look identical.
 	// Require either hard confirmation (data extraction / DB error) or a
 	// DIFFERENTIAL timing comparison (baseline / SLEEP(0) vs SLEEP(N)).
-	claimedSQLi := claimsSQLi(title, description, cwe)
+	claimedSQLi := claimsSQLi(title, cwe)
 	isSQLi := claimedSQLi || strings.Contains(lower, "sql injection") ||
 		strings.Contains(lower, "sql-injection") ||
-		strings.Contains(lower, "sqli") ||
+		standaloneSQLiRe.MatchString(lower) ||
 		strings.Contains(lower, "blind sql")
 	if isSQLi && isHighSev {
 		lp := strings.ToLower(proof)
@@ -3237,7 +3246,15 @@ func checkFalsePositiveCWE(title, description, cwe, severity, proof string) stri
 			// when there are >=2 distinct sleep magnitudes (e.g. SLEEP(0) vs
 			// SLEEP(5) vs SLEEP(10)) OR an explicit baseline/control/repeat phrase.
 			distinctMags := map[string]bool{}
-			for _, m := range sleepMagnitudeRe.FindAllStringSubmatch(lp, -1) {
+			// WAITFOR DELAY '0:0:5' is read as its seconds; read as a sleep
+			// it would give 0 for every value.
+			for _, m := range waitforDelayRe.FindAllStringSubmatch(lp, -1) {
+				h, _ := strconv.Atoi(m[1])
+				mi, _ := strconv.Atoi(m[2])
+				s, _ := strconv.Atoi(m[3])
+				distinctMags[strconv.Itoa(h*3600+mi*60+s)] = true
+			}
+			for _, m := range sleepMagnitudeRe.FindAllStringSubmatch(waitforDelayRe.ReplaceAllString(lp, " "), -1) {
 				distinctMags[m[1]] = true
 			}
 			hasDiff := len(distinctMags) >= 2
@@ -4337,8 +4354,8 @@ func extractVulnTypeFromText(lower string) string {
 var cweDigitsRe = regexp.MustCompile(`[0-9]+`)
 
 // cweNumberRe matches a CWE written with its prefix: "CWE-79", "cwe 79",
-// "CWE: 79", "CWE-079".
-var cweNumberRe = regexp.MustCompile(`(?i)\bcwe\s*[-_:#]?\s*([0-9]+)`)
+// "CWE: 79", "CWE-079", "CWE–79" with a dash other than a hyphen, "CWE-ID: 79".
+var cweNumberRe = regexp.MustCompile(`(?i)\bcwe[\s\p{Pd}_:#]*(?:id[\s\p{Pd}_:#]*)?([0-9]+)`)
 
 // cweNumbers returns the CWE numbers a report's cwe_id names, without leading
 // zeros. Numbers next to a CWE prefix are the ones that count, so the "01" and

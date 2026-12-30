@@ -70,9 +70,10 @@ func isInjectionClass(class string) bool {
 var (
 	namedHeaderRe = regexp.MustCompile(`\bx-[a-z0-9]+(?:-[a-z0-9]+)*|\b(?:authorization|user-agent|referer|host|origin|accept-language|forwarded)(?: request)? header`)
 	// namedCookieRe matches a cookie the input goes in through ("in the
-	// TrackingId cookie", "cookie value"), not one the bug only reaches, as in
-	// "steals the session cookie".
-	namedCookieRe = regexp.MustCompile(`\b(?:in|via|through|into)\s+(?:the\s+|an?\s+)?(?:[\w.-]+\s+)?cookies?\b|\bcookies?\s+(?:header|value|parameter|param|field)s?\b`)
+	// TrackingId tracking cookie", "cookie-based", "(cookie: TrackingId)"), not
+	// one the bug only reaches, as in "steals the session cookie" or
+	// "exfiltrates cookie values".
+	namedCookieRe = regexp.MustCompile(`\b(?:in|via|through|into)\s+(?:the\s+|an?\s+)?(?:[\w.-]+\s+){0,2}cookies?\b|\bcookies?\s+(?:header|parameter|param|field)s?\b|\bcookie[- ]based\b|\(\s*cookies?\b|\bcookie\s*:`)
 	// responseHeaders are set by the server. A report names them for what the
 	// bug gets past ("bypasses X-XSS-Protection"); no input goes in through them.
 	responseHeaders = []string{"x-xss-protection", "x-frame-options", "x-content-type-options", "x-powered-by",
