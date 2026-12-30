@@ -60,6 +60,8 @@ func TestSSRFClaimByClass(t *testing.T) {
 		"fetcher not SSRF-protected":        {"URL fetcher", "The fetcher is not SSRF-protected.", "", true},
 		"no SSRF protection":                {"URL fetcher", "No SSRF protection on the fetcher.", "", true},
 		"denial next to a claim":            {"Missing authorization on /fetch", "Not an open redirect: this is SSRF.", "CWE-862", true},
+		"fetcher not SSRF protected":        {"Missing authorization on /fetch", "The fetcher is not SSRF protected: the server fetched our callback URL.", "CWE-862", true},
+		"fetcher not SSRF safe":             {"URL fetcher reaches internal hosts", "The fetcher is not SSRF safe.", "", true},
 		"OWASP category is not a CWE-1 bug": {"Fetch endpoint", "SSRF to the metadata service.", "A01:2021", true},
 	} {
 		t.Run(name, func(t *testing.T) {

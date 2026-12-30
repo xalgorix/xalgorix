@@ -99,7 +99,7 @@ func injectionEntry(text string) string {
 			break
 		}
 	}
-	if header == "" && namedCookieRe.MatchString(cookieTheftRe.ReplaceAllString(lower, " ")) {
+	if header == "" && namedCookieRe.MatchString(cookieTheftRe.ReplaceAllStringFunc(lower, dropCookieTheft)) {
 		header = "cookie"
 	}
 	input := namedInputRe.MatchString(lower)
@@ -110,6 +110,18 @@ func injectionEntry(text string) string {
 		return "input"
 	}
 	return ""
+}
+
+// dropCookieTheft removes theft wording that cookieTheftRe matched, unless a
+// preposition filled its one-word slot: "leaking via cookie" names the way in.
+func dropCookieTheft(match string) string {
+	for _, word := range strings.Fields(match) {
+		switch word {
+		case "in", "via", "through", "into":
+			return match
+		}
+	}
+	return " "
 }
 
 // splitReportedEndpoint separates the address from what reports write around

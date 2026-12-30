@@ -205,6 +205,7 @@ func TestInjectionEntry(t *testing.T) {
 		"Stored XSS on /comments (cookie theft)":                       "",
 		"XSS leads to cookie-based session hijack":                     "",
 		"XSS through a cookie steals the session":                      "cookie",
+		"Blind SQLi leaking via cookie":                                "cookie",
 		"Reflected XSS on /search steals the session cookie":           "",
 		"Reflected XSS bypasses X-XSS-Protection":                      "",
 		"XSS past X-XSS-Protection via the X-Forwarded-Host header":    "x-forwarded-host",

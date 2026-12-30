@@ -1516,7 +1516,7 @@ func isSSRFClaim(title, description, cwe string) bool {
 	case "rce", "sqli", "ssti", "xss":
 		return mentionsSSRF(title)
 	}
-	text := title + " " + ssrfDenialRe.ReplaceAllString(strings.ToLower(description), " ")
+	text := title + " " + stripSSRFDenials(strings.ToLower(description))
 	return mentionsSSRF(text) || strings.Contains(text, "cwe-918")
 }
 
@@ -1525,6 +1525,31 @@ func isSSRFClaim(title, description, cwe string) bool {
 // SSRF protection" describe an SSRF, so a hyphen after the name, and "no",
 // do not count.
 var ssrfDenialRe = regexp.MustCompile(`\b(?:not to be confused with|unrelated to|separate from|different from|is not|isn't|not)\s+(?:an?\s+|the\s+)?(?:ssrf|server[- ]side request forgery)(?:$|[^\w-])`)
+
+// ssrfProtectionWords follow "not SSRF" when the text says a fetcher lacks
+// protection ("is not SSRF protected"), which describes an SSRF.
+var ssrfProtectionWords = []string{"protected", "protection", "safe", "proof", "filter", "filtered", "filtering",
+	"check", "checks", "checked", "guard", "guarded", "mitigation", "mitigated", "resistant", "hardened",
+	"defense", "validation", "validated", "allowlist", "allowlisted"}
+
+// stripSSRFDenials removes the parts of a lowercase description that deny
+// SSRF, and keeps those that say a fetcher is not protected against it.
+func stripSSRFDenials(lower string) string {
+	var b strings.Builder
+	last := 0
+	for _, at := range ssrfDenialRe.FindAllStringIndex(lower, -1) {
+		next := strings.TrimLeft(lower[at[1]:], " \t")
+		word := next[:len(next)-len(strings.TrimLeftFunc(next, func(r rune) bool { return unicode.IsLetter(r) }))]
+		if slices.Contains(ssrfProtectionWords, word) {
+			continue
+		}
+		b.WriteString(lower[last:at[0]])
+		b.WriteByte(' ')
+		last = at[1]
+	}
+	b.WriteString(lower[last:])
+	return b.String()
+}
 
 func usesSSRFOOBEvidence(token, method, proof, description string) bool {
 	if strings.TrimSpace(token) != "" {
