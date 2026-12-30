@@ -38,25 +38,27 @@ type scanBudget struct {
 func newScanBudget() *scanBudget { return &scanBudget{} }
 
 // reserveStuckAdvance counts one more skip of a stalled task, or reports false
-// when limit skips in a row have already found nothing new.
-func (b *scanBudget) reserveStuckAdvance(limit int) bool {
+// when limit skips in a row have already found nothing new. It returns the
+// progress count the skip was counted under, for releaseStuckAdvance.
+func (b *scanBudget) reserveStuckAdvance(limit int) (int64, bool) {
 	b.persistMu.Lock()
 	defer b.persistMu.Unlock()
 	if progress := b.progress.Load(); progress != b.stuckAdvancesProgress {
 		b.stuckAdvances, b.stuckAdvancesProgress = 0, progress
 	}
 	if b.stuckAdvances >= limit {
-		return false
+		return 0, false
 	}
 	b.stuckAdvances++
-	return true
+	return b.stuckAdvancesProgress, true
 }
 
-// releaseStuckAdvance gives back a skip that did not happen.
-func (b *scanBudget) releaseStuckAdvance() {
+// releaseStuckAdvance gives back a skip that did not happen. After new
+// evidence the count started again, and what it holds now are other skips.
+func (b *scanBudget) releaseStuckAdvance(reservedUnder int64) {
 	b.persistMu.Lock()
 	defer b.persistMu.Unlock()
-	if b.stuckAdvances > 0 {
+	if b.stuckAdvances > 0 && b.stuckAdvancesProgress == reservedUnder {
 		b.stuckAdvances--
 	}
 }

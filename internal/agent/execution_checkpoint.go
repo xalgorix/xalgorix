@@ -178,7 +178,7 @@ func (b *scanBudget) loadCheckpoint(dir, scanID string) error {
 		// The command allowance already used stays used.
 		now := time.Now()
 		credit := shorterOf(max(0, saved.CommandCredit), maxCommandCredit)
-		b.idle.restart(now.Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt)) - credit))
+		b.idle.restart(now.Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt))).Add(-credit))
 		b.idle.commandsCredit = credit
 	}
 	if saved.StuckAdvances > 0 {

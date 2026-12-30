@@ -13,11 +13,12 @@ const (
 	// idleRecheck is how often the watchdog looks again while a command runs.
 	idleRecheck = 15 * time.Second
 	// maxIdleOverrun is how long past the idle limit the watchdog still waits
-	// for running commands. One command is killed after
-	// watchdogProcessMaxDuration, so it always gets to finish; a model turn of
-	// many long commands, one after another, does not keep a scan without
-	// evidence going for hours.
-	maxIdleOverrun = watchdogProcessMaxDuration
+	// for running commands. A command is killed after
+	// watchdogProcessMaxDuration, checked on a 30-second tick, so one that runs
+	// when the limit is reached gets to end and still leaves the grace after it;
+	// a model turn of many long commands, one after another, does not keep a
+	// scan without evidence going for hours.
+	maxIdleOverrun = watchdogProcessMaxDuration + idleStopGrace + time.Minute
 )
 
 // idleClock measures how long a scan has gone without new assessment evidence.

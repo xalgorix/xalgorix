@@ -67,6 +67,63 @@ func TestWatchdogStillLetsOneCommandFinish(t *testing.T) {
 	}
 }
 
+// A command that starts just before the limit runs its full time, plus the
+// 30-second tick on which it is killed, and still leaves the grace after it.
+func TestCommandCrossingTheLimitKeepsItsGrace(t *testing.T) {
+	const limit = time.Hour
+	for _, startsBefore := range []time.Duration{5 * time.Second, time.Minute} {
+		start := time.Now()
+		var c idleClock
+		c.restart(start)
+		commandStart := maxCommandCredit + limit - startsBefore
+		commandEnd := commandStart + watchdogProcessMaxDuration + 20*time.Second
+		commandAt := func(t time.Duration) bool {
+			return t < maxCommandCredit || (t >= commandStart && t < commandEnd)
+		}
+		got, stopped := firstStop(&c, start, limit, commandAt)
+		if !stopped || got < commandEnd+idleStopGrace {
+			t.Fatalf("command started %s before the limit, ended at %s: stopped=%v at %s, want after %s",
+				startsBefore, commandEnd, stopped, got, commandEnd+idleStopGrace)
+		}
+	}
+}
+
+// The grace after a command does not reach past the end of the overrun.
+func TestGraceEndsWithTheOverrun(t *testing.T) {
+	const limit = time.Hour
+	start := time.Now()
+	var c idleClock
+	c.restart(start)
+	overdue := start.Add(2 * time.Hour)
+	c.commandStarted(overdue)
+	if got := c.untilStop(overdue, limit); got != idleRecheck {
+		t.Fatalf("overdue with a command running: look again in %s, want %s", got, idleRecheck)
+	}
+	ended := overdue.Add(maxIdleOverrun - 30*time.Second)
+	c.commandEnded(ended)
+	if got := c.untilStop(ended, limit); got != 30*time.Second {
+		t.Fatalf("command ended 30 s before the overrun ends: look again in %s, want 30s", got)
+	}
+}
+
+// A skip given back after new evidence must not give back another agent's
+// skip counted since.
+func TestGivingBackASkipAfterEvidenceKeepsOtherSkips(t *testing.T) {
+	b := newScanBudget()
+	firstUnder, ok := b.reserveStuckAdvance(3)
+	if !ok {
+		t.Fatal("first skip refused")
+	}
+	b.progress.Add(1)
+	if _, ok := b.reserveStuckAdvance(3); !ok {
+		t.Fatal("skip after evidence refused")
+	}
+	b.releaseStuckAdvance(firstUnder)
+	if b.stuckAdvances != 1 {
+		t.Fatalf("%d skips counted, want the one made after the evidence", b.stuckAdvances)
+	}
+}
+
 func TestEvidenceEndsTheOverrun(t *testing.T) {
 	const limit = time.Hour
 	start := time.Now()
@@ -168,7 +225,7 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 	budget.idle.commandStarted(now.Add(-25 * time.Minute))
 	budget.idle.commandEnded(now.Add(-5 * time.Minute))
 	for i := 0; i < 2; i++ {
-		if !budget.reserveStuckAdvance(3) {
+		if _, ok := budget.reserveStuckAdvance(3); !ok {
 			t.Fatal("setup: skip refused")
 		}
 	}
@@ -180,10 +237,13 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 	if err := resumed.loadCheckpoint(dir, "resume-limits"); err != nil {
 		t.Fatal(err)
 	}
-	third := resumed.reserveStuckAdvance(3)
-	fourth := resumed.reserveStuckAdvance(3)
+	_, third := resumed.reserveStuckAdvance(3)
+	_, fourth := resumed.reserveStuckAdvance(3)
 	if !third || fourth {
 		t.Fatalf("after a resume: third skip allowed=%v, fourth allowed=%v; want true, false", third, fourth)
+	}
+	if idle := resumed.idle.idle(time.Now()); idle < 9*time.Minute || idle > 11*time.Minute {
+		t.Fatalf("resumed with %s idle time, want about 10m", idle)
 	}
 	// 20 of the 30 minutes of command allowance were used before the resume.
 	resumed.idle.commandStarted(time.Now())
