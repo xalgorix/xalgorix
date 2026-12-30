@@ -55,6 +55,11 @@ func TestSSRFClaimByClass(t *testing.T) {
 		"XXE giving SSRF":                   {"XXE in upload gives SSRF", "", "CWE-611", false},
 		"access control without any SSRF":   {"Missing authorization on /orders", "Reads other people's orders.", "CWE-862", false},
 		"CWE-189 is not SQL injection":      {"Integer overflow in the size field", "Leads to SSRF through the fetcher.", "CWE-189", true},
+		"injection denying SSRF":            {"Database query injection in id", "Blind injection via xp_dirtree; this is not an SSRF.", "CWE-89", false},
+		"shell commands denying SSRF":       {"Ping utility runs injected shell commands", "Not SSRF: the shell runs nslookup.", "CWE-78", false},
+		"fetcher not SSRF-protected":        {"URL fetcher", "The fetcher is not SSRF-protected.", "", true},
+		"no SSRF protection":                {"URL fetcher", "No SSRF protection on the fetcher.", "", true},
+		"denial next to a claim":            {"Missing authorization on /fetch", "Not an open redirect: this is SSRF.", "CWE-862", true},
 		"OWASP category is not a CWE-1 bug": {"Fetch endpoint", "SSRF to the metadata service.", "A01:2021", true},
 	} {
 		t.Run(name, func(t *testing.T) {
