@@ -180,10 +180,6 @@ func (b *scanBudget) loadCheckpoint(dir, scanID string) error {
 		credit := shorterOf(max(0, saved.CommandCredit), maxCommandCredit)
 		b.idle.restart(now.Add(-max(0, saved.UpdatedAt.Sub(saved.ProgressAt)) - credit))
 		b.idle.commandsCredit = credit
-		// A scan saved while its idle time was spent gets the grace that follows
-		// a command, so its first turn can skip the stalled task before the
-		// watchdog stops it.
-		b.idle.commandsEnded = now
 	}
 	if saved.StuckAdvances > 0 {
 		b.stuckAdvances, b.stuckAdvancesProgress = saved.StuckAdvances, saved.StuckAdvancesProgress

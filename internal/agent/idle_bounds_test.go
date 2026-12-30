@@ -191,26 +191,3 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 		t.Fatalf("after a 30-minute command the scan is idle for %s, want about 30m", idle)
 	}
 }
-
-// A scan saved while its idle time was spent gets the grace after a command,
-// so its first turn can skip the stalled task instead of being stopped at once.
-func TestResumedOverdueScanGetsTheGrace(t *testing.T) {
-	const limit = time.Hour
-	budget := newScanBudget()
-	budget.idle.restart(time.Now().Add(-limit - 5*time.Minute))
-	dir := t.TempDir()
-	if err := budget.saveCheckpoint(dir, "overdue"); err != nil {
-		t.Fatal(err)
-	}
-	resumed := newScanBudget()
-	if err := resumed.loadCheckpoint(dir, "overdue"); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if wait := resumed.idle.untilStop(now, limit); wait <= 0 || wait > idleStopGrace {
-		t.Fatalf("resumed overdue scan: look again in %s, want the grace", wait)
-	}
-	if wait := resumed.idle.untilStop(now.Add(idleStopGrace+time.Second), limit); wait != 0 {
-		t.Fatalf("after the grace the scan still goes on for %s", wait)
-	}
-}
