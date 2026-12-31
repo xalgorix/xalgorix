@@ -230,6 +230,8 @@ func TestReconHTTPProbeIgnoresVerboseConnectFailures(t *testing.T) {
 		"curl: (52) Empty reply from server":                                               true,
 		// A loop over hosts where one does not resolve: the others answered.
 		"200 a.t.example\n301 b.t.example\ncurl: (6) Could not resolve host: c.t.example": false,
+		// An IP address at the start of a line is no status code.
+		"192.0.2.5\ncurl: (7) Failed to connect to 192.0.2.5 port 443 after 3 ms": true,
 	} {
 		state := NewScanState()
 		hookReconResultTracker(state, map[string]string{

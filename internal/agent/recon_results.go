@@ -156,9 +156,10 @@ var reconHTTPLikeFailureMarkers = []string{
 var curlErrorCode = regexp.MustCompile(`curl: \((\d+)\)`)
 
 // httpAnswerEvidence matches signs that some request in the output was
-// answered: a status line, a status code at the start of a line (as -w
-// "%{http_code}" prints it), or an HTML page.
-var httpAnswerEvidence = regexp.MustCompile(`(?m)http/[0-9.]+\s+[1-5][0-9][0-9]|^\s*[1-5][0-9][0-9]\b|<html|<!doctype`)
+// answered: a status line, a line holding only a status code and at most one
+// word (as -w "%{http_code} $host" prints it; not an IP address such as
+// 192.0.2.5), or an HTML page.
+var httpAnswerEvidence = regexp.MustCompile(`(?m)http/[0-9.]+\s+[1-5][0-9][0-9]|^\s*[1-5][0-9]{2}(?:\s+\S+)?\s*$|<html|<!doctype`)
 
 // curlFailedWithoutAnswer reports a curl error line whose code means the
 // request got no usable answer, in an output without any answer. These codes
