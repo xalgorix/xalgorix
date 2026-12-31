@@ -51,6 +51,63 @@ func TestMostlyUnreachableScanIsNotFullCoverage(t *testing.T) {
 	}
 }
 
+// A check tested until nothing was left closes as skipped "exhausted": an
+// engine coverage task cannot be marked completed while coverage is missing.
+// Counting only completed tasks made a reachable target read as unreachable.
+// The model can set exhausted without testing, so it counts only when the
+// engine saw the class tested.
+func TestExhaustedChecksCountAsRunWhenTested(t *testing.T) {
+	withExhausted := func(t *testing.T) *ScanState {
+		_, st := newTestCtxState(t)
+		st.Plan = planWithReachability(3, 2)
+		for i := range 10 {
+			st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("tested-%d", i), VulnClass: "ssrf", Phase: 8, Status: TaskSkipped, Disposition: DispositionExhausted})
+		}
+		return st
+	}
+
+	st := withExhausted(t)
+	st.VulnClassesTested = map[string]bool{"ssrf": true}
+	if status, reasons := settleCompletion(st); status == CompletionStatusIncomplete || st.CompletionStopReason == StopReasonTargetUnreachable {
+		t.Fatalf("completion = %s/%q (%v): 12 checks ran and 3 were blocked", status, st.CompletionStopReason, reasons)
+	}
+
+	st = withExhausted(t)
+	if unreachable, ran := reachabilityCounts(st); unreachable != 3 || ran != 2 {
+		t.Fatalf("exhausted without the class tested: reachabilityCounts = %d, %d; want 3, 2", unreachable, ran)
+	}
+	if status, _ := settleCompletion(st); status != CompletionStatusIncomplete || st.CompletionStopReason != StopReasonTargetUnreachable {
+		t.Fatalf("exhausted without the class tested: completion = %s/%q, want incomplete/%s", status, st.CompletionStopReason, StopReasonTargetUnreachable)
+	}
+
+	// Skips that say nothing ran do not count, whatever the engine saw.
+	// blocked_no_progress is what the engine gives tasks on a dead target.
+	for _, disposition := range []string{DispositionBlockedNoProgress, DispositionNotApplicable, DispositionSuperseded, DispositionUntestedAtFinish, DispositionCoverageSufficient, DispositionBlockedMissingAuth} {
+		t.Run("not run: "+disposition, func(t *testing.T) {
+			_, st := newTestCtxState(t)
+			st.Plan = planWithReachability(3, 2)
+			st.VulnClassesTested = map[string]bool{"ssrf": true}
+			for i := range 10 {
+				st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("skip-%d", i), VulnClass: "ssrf", Phase: 8, Status: TaskSkipped, Disposition: disposition})
+			}
+			if unreachable, ran := reachabilityCounts(st); unreachable != 3 || ran != 2 {
+				t.Fatalf("reachabilityCounts = %d unreachable, %d ran; want 3, 2", unreachable, ran)
+			}
+		})
+	}
+
+	// A dead target: checks blocked as unreachable and the rest abandoned
+	// after no progress. Nothing ran, so the scan stays partial.
+	_, st = newTestCtxState(t)
+	st.Plan = planWithReachability(2, 0)
+	for i := range 3 {
+		st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("stuck-%d", i), VulnClass: "sqli", Phase: 6, Status: TaskSkipped, Disposition: DispositionBlockedNoProgress})
+	}
+	if status, _ := settleCompletion(st); status != CompletionStatusIncomplete || st.CompletionStopReason != StopReasonTargetUnreachable {
+		t.Fatalf("dead target: completion = %s/%q, want incomplete/%s", status, st.CompletionStopReason, StopReasonTargetUnreachable)
+	}
+}
+
 // Findings made before the target went away do not make up for the checks that
 // never reached it.
 func TestUnreachableScanStaysPartialWithFindings(t *testing.T) {

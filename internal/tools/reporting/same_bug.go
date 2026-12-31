@@ -180,6 +180,10 @@ var (
 		"through", "in", "into", "on", "of", "for", "with", "by", "from", "to", "using", "and", "or", "vulnerable", "injectable",
 		"injected", "unsanitized", "unsanitised", "unvalidated", "unescaped", "untrusted", "arbitrary", "user-supplied",
 		"user-controlled", "attacker-controlled", "hidden", "numeric", "integer", "first", "second", "single", "injection",
+		"crafted", "affected", "undocumented", "malicious", "specific", "certain", "optional", "additional", "extra",
+		"unknown", "sensitive", "unsafe", "insecure", "unfiltered", "unencoded", "unchecked", "unauthenticated", "exposed",
+		"tainted", "controllable", "validated", "sanitized", "filtered", "escaped", "encoded", "checked",
+		"controlled", "supplied", "provided", "user-provided",
 		"sqli", "xss", "ssrf", "lfi", "rce", "ssti", "crlf", "traversal", "inclusion", "reflected", "stored", "blind"}
 )
 
@@ -204,14 +208,18 @@ func namedInput(title string) string {
 }
 
 func inputNameBefore(words []string) string {
-	for len(words) > 0 && slices.Contains(inputKinds, words[len(words)-1]) {
+	for len(words) > 0 && slices.Contains(inputKinds, kindWord(words[len(words)-1])) {
 		words = words[:len(words)-1]
 	}
 	if len(words) == 0 {
 		return ""
 	}
-	name := strings.TrimSuffix(strings.TrimPrefix(strings.Trim(words[len(words)-1], "\"'`("), "?"), "=")
-	if !inputNameRe.MatchString(name) || slices.Contains(notInputNames, name) {
+	last := words[len(words)-1]
+	name := strings.TrimSuffix(strings.TrimPrefix(strings.Trim(last, "\"'`("), "?"), "=")
+	// A quoted word is a name even when it is also a common word: "the `extra`
+	// parameter" names the input extra.
+	quoted := strings.ContainsAny(last, "\"'`")
+	if !inputNameRe.MatchString(name) || !quoted && describesInput(name) {
 		return ""
 	}
 	if len(words) > 1 {
@@ -222,6 +230,32 @@ func inputNameBefore(words []string) string {
 		}
 	}
 	return name
+}
+
+// kindWord returns the word to compare with inputKinds. A kind written in
+// brackets, as in "id (query parameter)" or `id ("query" parameter)`, read as
+// the name and made that report a different input from "id parameter". Only a
+// word that opens a bracket is unwrapped: "the `query` parameter" names the
+// input query.
+func kindWord(word string) string {
+	if strings.HasPrefix(word, "(") {
+		return strings.Trim(word, "()\"'`")
+	}
+	return word
+}
+
+// describesInput reports a word that describes a parameter instead of naming
+// it: "the crafted parameter", "an attacker-supplied parameter".
+func describesInput(word string) bool {
+	if slices.Contains(notInputNames, word) {
+		return true
+	}
+	for _, suffix := range []string{"-supplied", "-controlled", "-controllable", "-provided", "-defined"} {
+		if strings.HasSuffix(word, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // dropCookieTheft removes theft wording that cookieTheftRe matched, unless a

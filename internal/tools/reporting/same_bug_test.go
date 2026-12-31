@@ -62,6 +62,18 @@ func TestDifferentBugsAtOneAddressAreAllKept(t *testing.T) {
 			Vulnerability{Title: "SQL Injection in POST /tokens username parameter — bypass", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/tokens", Method: "POST"},
 			Vulnerability{Title: "SQL Injection in POST /tokens password parameter — table dump", CWE: "CWE-89", Endpoint: "/tokens", Method: "POST"},
 		},
+		"another parameter, both kinds in brackets": {
+			Vulnerability{Title: "XSS in q (query parameter)", CWE: "CWE-79", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "XSS in id (query parameter)", CWE: "CWE-79", Endpoint: "/search", Method: "GET"},
+		},
+		"another parameter whose name is a kind word": {
+			Vulnerability{Title: "SQL injection in the `id` parameter", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "SQL injection in the `query` parameter", CWE: "CWE-89", Endpoint: "/search", Method: "GET"},
+		},
+		"another parameter whose name is a common word": {
+			Vulnerability{Title: "SQL injection in the `id` parameter", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "SQL injection in the `extra` parameter", CWE: "CWE-89", Endpoint: "/search", Method: "GET"},
+		},
 		"another header": {headerSQLi, Vulnerability{
 			Title: "SQL injection in the User-Agent header", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
 		}},
@@ -149,6 +161,14 @@ func TestOneBugWrittenDifferentlyIsOneFinding(t *testing.T) {
 			stored("SQL injection in the id parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
 			stored("SQL injection in a query parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
 		},
+		"the kind of parameter in brackets": {
+			stored("SQL injection in the id parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
+			stored("SQL injection in id (query parameter)", "CWE-89", sameBugTarget, "/orders", "GET"),
+		},
+		"a word about the parameter instead of its name": {
+			stored("SQL injection in the id parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
+			stored("SQL injection via a crafted parameter", "CWE-89", sameBugTarget, "/orders", "GET"),
+		},
 		"a cookie the bug only reaches": {
 			stored("Reflected XSS in the q parameter", "CWE-79", sameBugTarget, "/search", "GET"),
 			stored("Reflected XSS on /search steals the session cookie", "CWE-79", sameBugTarget, "/search", "GET"),
@@ -206,6 +226,17 @@ func TestInjectionEntry(t *testing.T) {
 		"XSS in the `q` query parameter":                               "input:q",
 		"XSS in the ?q= parameter":                                     "input:q",
 		"XSS in parameter 'q'":                                         "input:q",
+		"XSS in q (query parameter)":                                   "input:q",
+		"SQLi in id (GET parameter)":                                   "input:id",
+		"SQLi in the id (\"query\" parameter)":                         "input:id",
+		"SQL injection via the crafted parameter":                      "input",
+		"SQL injection in the affected parameter":                      "input",
+		"XSS in an improperly validated parameter":                     "input",
+		"SQL injection in an undocumented parameter":                   "input",
+		"SQL injection in an attacker-supplied parameter":              "input",
+		"SQL injection in the `query` parameter":                       "input:query",
+		"SQL injection in the 'input' parameter":                       "input:input",
+		"SQL injection in the `extra` parameter":                       "input:extra",
 		"SQL injection in the user.name JSON field":                    "input:user.name",
 		"SQL injection in GET /user/{user} path parameter":             "input",
 		"SQL injection in a POST body parameter":                       "input",
