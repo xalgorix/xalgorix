@@ -174,27 +174,19 @@ func reachabilityCounts(state *ScanState) (unreachable, ran int) {
 			ran++
 		case t.Status == TaskSkipped && t.Disposition == DispositionBlockedUnreachable:
 			unreachable++
-		case t.Status == TaskSkipped && skippedAfterTesting(t.Disposition):
+		case t.Status == TaskSkipped && t.Disposition == DispositionExhausted && classExercisedTargetWide(state, t.VulnClass):
+			// Tested until nothing was left. An engine coverage task cannot be
+			// marked completed by hand while coverage is missing, so a tested
+			// check often closes this way; counting only completed ones made a
+			// reachable target read as unreachable. The model can set
+			// exhausted without testing, so it counts only when the engine saw
+			// the class tested. blocked_no_progress (given up after no new
+			// evidence, as on a dead target), coverage_sufficient and
+			// untested_at_finish (closed without running) never count.
 			ran++
 		}
 	}
 	return unreachable, ran
-}
-
-// skippedAfterTesting reports a skip disposition given to a check that ran
-// against the target: tested until nothing was left (exhausted), or abandoned
-// by the engine after it stopped making progress (blocked_no_progress). An
-// engine coverage task cannot be marked completed by hand while coverage is
-// missing, so these are how tested checks often close; counting only completed
-// ones made a reachable target read as unreachable. coverage_sufficient is not
-// one of them: like untested_at_finish it means the task closed without
-// running (isUntestedAtFinish).
-func skippedAfterTesting(disposition string) bool {
-	switch disposition {
-	case DispositionExhausted, DispositionBlockedNoProgress:
-		return true
-	}
-	return false
 }
 
 // scanHasBlockedWork reports explicitly blocked-but-honest work: plan tasks

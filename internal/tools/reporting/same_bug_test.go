@@ -62,6 +62,18 @@ func TestDifferentBugsAtOneAddressAreAllKept(t *testing.T) {
 			Vulnerability{Title: "SQL Injection in POST /tokens username parameter — bypass", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/tokens", Method: "POST"},
 			Vulnerability{Title: "SQL Injection in POST /tokens password parameter — table dump", CWE: "CWE-89", Endpoint: "/tokens", Method: "POST"},
 		},
+		"another parameter, both kinds in brackets": {
+			Vulnerability{Title: "XSS in q (query parameter)", CWE: "CWE-79", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "XSS in id (query parameter)", CWE: "CWE-79", Endpoint: "/search", Method: "GET"},
+		},
+		"another parameter whose name is a kind word": {
+			Vulnerability{Title: "SQL injection in the `id` parameter", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "SQL injection in the `query` parameter", CWE: "CWE-89", Endpoint: "/search", Method: "GET"},
+		},
+		"another parameter whose name is a common word": {
+			Vulnerability{Title: "SQL injection in the `id` parameter", CWE: "CWE-89", Target: sameBugTarget, Endpoint: "/search", Method: "GET"},
+			Vulnerability{Title: "SQL injection in the `extra` parameter", CWE: "CWE-89", Endpoint: "/search", Method: "GET"},
+		},
 		"another header": {headerSQLi, Vulnerability{
 			Title: "SQL injection in the User-Agent header", CWE: "CWE-89", Endpoint: "/user", Method: "POST",
 		}},
@@ -221,6 +233,10 @@ func TestInjectionEntry(t *testing.T) {
 		"SQL injection in the affected parameter":                      "input",
 		"XSS in an improperly validated parameter":                     "input",
 		"SQL injection in an undocumented parameter":                   "input",
+		"SQL injection in an attacker-supplied parameter":              "input",
+		"SQL injection in the `query` parameter":                       "input:query",
+		"SQL injection in the 'input' parameter":                       "input:input",
+		"SQL injection in the `extra` parameter":                       "input:extra",
 		"SQL injection in the user.name JSON field":                    "input:user.name",
 		"SQL injection in GET /user/{user} path parameter":             "input",
 		"SQL injection in a POST body parameter":                       "input",
