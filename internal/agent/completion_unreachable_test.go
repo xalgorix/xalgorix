@@ -51,6 +51,40 @@ func TestMostlyUnreachableScanIsNotFullCoverage(t *testing.T) {
 	}
 }
 
+// Checks that ran and then closed as skipped (tested until nothing was left,
+// abandoned after no progress) ran against the target. An engine coverage task
+// cannot be marked completed while coverage is missing, so counting only
+// completed tasks made a reachable target read as unreachable.
+func TestTestedSkippedChecksCountAsRun(t *testing.T) {
+	for _, disposition := range []string{DispositionExhausted, DispositionBlockedNoProgress} {
+		t.Run(disposition, func(t *testing.T) {
+			_, st := newTestCtxState(t)
+			st.Plan = planWithReachability(3, 2)
+			for i := range 10 {
+				st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("tested-%d", i), VulnClass: "ssrf", Phase: 8, Status: TaskSkipped, Disposition: disposition})
+			}
+			status, reasons := settleCompletion(st)
+			if status == CompletionStatusIncomplete || st.CompletionStopReason == StopReasonTargetUnreachable {
+				t.Fatalf("completion = %s/%q (%v): 12 checks ran and 3 were blocked", status, st.CompletionStopReason, reasons)
+			}
+		})
+	}
+
+	// Skips that say nothing ran still do not count.
+	for _, disposition := range []string{DispositionNotApplicable, DispositionSuperseded, DispositionUntestedAtFinish, DispositionCoverageSufficient, DispositionBlockedMissingAuth} {
+		t.Run("not run: "+disposition, func(t *testing.T) {
+			_, st := newTestCtxState(t)
+			st.Plan = planWithReachability(3, 2)
+			for i := range 10 {
+				st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("skip-%d", i), VulnClass: "ssrf", Phase: 8, Status: TaskSkipped, Disposition: disposition})
+			}
+			if unreachable, ran := reachabilityCounts(st); unreachable != 3 || ran != 2 {
+				t.Fatalf("reachabilityCounts = %d unreachable, %d ran; want 3, 2", unreachable, ran)
+			}
+		})
+	}
+}
+
 // Findings made before the target went away do not make up for the checks that
 // never reached it.
 func TestUnreachableScanStaysPartialWithFindings(t *testing.T) {

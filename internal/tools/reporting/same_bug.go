@@ -180,6 +180,10 @@ var (
 		"through", "in", "into", "on", "of", "for", "with", "by", "from", "to", "using", "and", "or", "vulnerable", "injectable",
 		"injected", "unsanitized", "unsanitised", "unvalidated", "unescaped", "untrusted", "arbitrary", "user-supplied",
 		"user-controlled", "attacker-controlled", "hidden", "numeric", "integer", "first", "second", "single", "injection",
+		"crafted", "affected", "undocumented", "malicious", "specific", "certain", "optional", "additional", "extra",
+		"unknown", "sensitive", "unsafe", "insecure", "unfiltered", "unencoded", "unchecked", "unauthenticated", "exposed",
+		"tainted", "controllable", "validated", "sanitized", "filtered", "escaped", "encoded", "checked",
+		"controlled", "supplied", "provided", "user-provided",
 		"sqli", "xss", "ssrf", "lfi", "rce", "ssti", "crlf", "traversal", "inclusion", "reflected", "stored", "blind"}
 )
 
@@ -204,7 +208,10 @@ func namedInput(title string) string {
 }
 
 func inputNameBefore(words []string) string {
-	for len(words) > 0 && slices.Contains(inputKinds, words[len(words)-1]) {
+	// The kind may be written in brackets or quotes, as in "id (query
+	// parameter)"; read as a name, it made that report a different input from
+	// "id parameter".
+	for len(words) > 0 && slices.Contains(inputKinds, strings.Trim(words[len(words)-1], "()\"'`")) {
 		words = words[:len(words)-1]
 	}
 	if len(words) == 0 {
