@@ -138,11 +138,11 @@ var reconToolFailureMarkers = []string{
 // reconHTTPLikeFailureMarkers applies to outputs of HTTP-client commands
 // (curl/httpx against web servers): response bodies are arbitrary web data
 // and must never be misread as tool errors, so only client-side errors
-// (the "curl: (" error format, missing helpers) mark failure.
+// (curl's "curl: (N)" error format, missing helpers) mark failure.
 var reconHTTPLikeFailureMarkers = []string{
 	"command not found",
 	"no such file or directory",
-	"curl: (", "httpx: error", "jq: error",
+	"httpx: error", "jq: error",
 	"python: ", "traceback (most recent call last)",
 	// curl -v reports a failed connection on "* " lines. With -s the
 	// "curl: (N)" line is missing, and a pipe such as "| head" hides the
@@ -152,6 +152,24 @@ var reconHTTPLikeFailureMarkers = []string{
 	"* resolving timed out", "* operation timed out",
 }
 
+// curlErrorCode matches curl's error line, "curl: (N) ...".
+var curlErrorCode = regexp.MustCompile(`curl: \((\d+)\)`)
+
+// curlFailedWithoutAnswer reports a curl error line whose code means the
+// request got no usable answer. These codes do not: 18 (partial body), 22
+// (an HTTP error status under --fail: the target answered), 23 (the reader of
+// its output stopped early, as in "| head") and 63 (body over --max-filesize).
+func curlFailedWithoutAnswer(out string) bool {
+	for _, m := range curlErrorCode.FindAllStringSubmatch(out, -1) {
+		switch m[1] {
+		case "18", "22", "23", "63":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // reconRunFailed classifies a tool result as a failed attempt. curlLike
 // narrows the marker set because HTTP response bodies are data.
 func reconRunFailed(out string, curlLike bool) bool {
@@ -159,6 +177,9 @@ func reconRunFailed(out string, curlLike bool) bool {
 	markers := reconToolFailureMarkers
 	if curlLike {
 		markers = reconHTTPLikeFailureMarkers
+		if curlFailedWithoutAnswer(l) {
+			return true
+		}
 	}
 	for _, m := range markers {
 		if strings.Contains(l, m) {

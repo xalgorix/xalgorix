@@ -75,18 +75,24 @@ func TestSilentCurlTimeoutsBuildTheOutageStreak(t *testing.T) {
 	}
 	dir := t.TempDir()
 	port := strconv.Itoa(silentListener(t))
-	// -m 1 keeps the test fast; the scan's calls hit the injected
-	// --connect-timeout instead, with the same exit code 28.
 	commands := []string{
-		`curl -sk -m 1 --max-redirs 5 -D h443.txt -o body443.html http://127.0.0.1:` + port + `/a ; echo "exit=$?"; head -c 2000 body443.html`,
-		`curl -sk -m 1 --max-redirs 5 -D h80.txt -o body80.html http://127.0.0.1:` + port + `/b ; echo "exit=$?"; head -c 2000 body80.html`,
+		`curl -sk --max-redirs 5 -D h443.txt -o body443.html http://127.0.0.1:` + port + `/a ; echo "exit=$?"; head -c 2000 body443.html`,
+		`curl -sk --max-redirs 5 -D h80.txt -o body80.html http://127.0.0.1:` + port + `/b ; echo "exit=$?"; head -c 2000 body80.html`,
+	}
+	// The scan in the issue hit the 10-second connect timeout the terminal
+	// adds. A local listener accepts the connection, so here the request runs
+	// into the overall limit the terminal adds instead, cut from 180 seconds
+	// to 1 to keep the test fast. Both exit 28; the command sets no limit of
+	// its own, so either one is an outage signal.
+	fast := func(command string) string {
+		return strings.Replace(command, "curl -sk", "curl -sk -m 1", 1)
 	}
 
 	asWritten := NewScanState()
 	asRun := NewScanState()
 	for i := 0; i < 4; i++ {
 		command := commands[i%2]
-		raw := runShell(t, dir, command)
+		raw := runShell(t, dir, fast(command))
 		if !strings.Contains(raw, "exit=28") || strings.Contains(raw, "curl: (") {
 			t.Fatalf("precondition: silent curl printed %q, want exit=28 and no curl error line", raw)
 		}
@@ -94,7 +100,8 @@ func TestSilentCurlTimeoutsBuildTheOutageStreak(t *testing.T) {
 			"tool_name": "terminal_execute", "command": command, "output": raw,
 		})
 
-		rewritten := runShell(t, dir, terminal.CapHTTPRequestTimeout(command))
+		run := strings.Replace(terminal.CapHTTPRequestTimeout(command), "--max-time 180", "--max-time 1", 1)
+		rewritten := runShell(t, dir, run)
 		if !strings.Contains(rewritten, "curl: (28)") {
 			t.Fatalf("rewritten command printed %q, want curl's timeout line", rewritten)
 		}
@@ -113,23 +120,45 @@ func TestSilentCurlTimeoutsBuildTheOutageStreak(t *testing.T) {
 	}
 }
 
-// Every curl timeout is exit code 28; some of its messages contain neither
-// "connection timed out" nor "operation timed out".
-func TestHookTargetHealthDetectorCountsEveryCurlTimeout(t *testing.T) {
+// curl timeouts before any answer count as outage signals, whatever their
+// wording. Running out of an overall limit the command set itself is the probe
+// working (a SLEEP(10) payload under -m 5), so it does not count.
+func TestHookTargetHealthDetectorCountsCurlConnectTimeouts(t *testing.T) {
 	for _, line := range []string{
 		"curl: (28) Resolving timed out after 10000 milliseconds",
 		"curl: (28) SSL connection timeout",
 		"curl: (28) Connection timed out after 10001 milliseconds",
 		"curl: (28) Failed to connect to t port 443 after 10002 ms: Timeout was reached",
 	} {
+		for _, command := range []string{"curl -sk https://t/ -o body.html", "curl -sk -m 5 https://t/ -o body.html"} {
+			state := NewScanState()
+			hookTargetHealthDetector(state, map[string]string{
+				"tool_name": "terminal_execute",
+				"command":   command,
+				"output":    "exit=28\n" + line + "\nhead: cannot open 'body.html' for reading: No such file or directory\n[exit code: 1]",
+			})
+			if state.ConsecutiveTargetErrors != 1 {
+				t.Errorf("%s / %q: ConsecutiveTargetErrors = %d, want 1", command, line, state.ConsecutiveTargetErrors)
+			}
+		}
+	}
+
+	overall := "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received"
+	for command, want := range map[string]int{
+		// The command's own limit: the probe working as intended.
+		"curl -s -m 5 \"https://t/?id=1%27%20AND%20SLEEP(10)--\"":      0,
+		"curl -s -m5 https://t/slow":                                   0,
+		"curl -s --max-time 5 https://t/slow":                          0,
+		"curl -s --max-time=5 https://t/slow":                          0,
+		"curl -sk https://t/slow --connect-timeout 3 -m 5 -o out.html": 0,
+		"curl -s https://t/slow | grep -m1 x":                          1,
+		"curl -s https://t/slow":                                       1,
+		"curl -s https://t/slow; timeout 5 curl -s https://t/other":    1,
+	} {
 		state := NewScanState()
-		hookTargetHealthDetector(state, map[string]string{
-			"tool_name": "terminal_execute",
-			"command":   "curl -sk https://t/ -o body.html",
-			"output":    "exit=28\n" + line + "\nhead: cannot open 'body.html' for reading: No such file or directory\n[exit code: 1]",
-		})
-		if state.ConsecutiveTargetErrors != 1 {
-			t.Errorf("%q: ConsecutiveTargetErrors = %d, want 1", line, state.ConsecutiveTargetErrors)
+		hookTargetHealthDetector(state, map[string]string{"tool_name": "terminal_execute", "command": command, "output": overall})
+		if state.ConsecutiveTargetErrors != want {
+			t.Errorf("%s: ConsecutiveTargetErrors = %d, want %d", command, state.ConsecutiveTargetErrors, want)
 		}
 	}
 }
@@ -182,6 +211,30 @@ func TestReconHTTPProbeIgnoresVerboseConnectFailures(t *testing.T) {
 	if !state.ReconCoverage.HTTPProbed {
 		t.Fatal("a verbose probe with an HTTP answer must complete the HTTP probe")
 	}
+
+	// curl errors that still mean the target answered do not fail the probe:
+	// an HTTP error status under --fail (22), a reader that stopped early
+	// (23), a partial body (18). Errors without an answer do.
+	for out, wantFailed := range map[string]bool{
+		"<html>ok</html>\ncurl: (23) Failure writing output to destination":                false,
+		"curl: (22) The requested URL returned error: 403":                                 false,
+		"<html>\ncurl: (18) transfer closed with 1024 bytes remaining to read":             false,
+		"curl: (7) Failed to connect to t.example port 443 after 3 ms: Couldn't connect":   true,
+		"curl: (6) Could not resolve host: t.example":                                      true,
+		"curl: (28) Connection timed out after 10001 milliseconds":                         true,
+		"curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to t.example:443": true,
+		"curl: (52) Empty reply from server":                                               true,
+	} {
+		state := NewScanState()
+		hookReconResultTracker(state, map[string]string{
+			"tool_name": "terminal_execute",
+			"command":   "curl -s https://t.example/ | head -50",
+			"output":    out,
+		})
+		if failed := !state.ReconCoverage.HTTPProbed; failed != wantFailed {
+			t.Errorf("%q: probe failed = %t, want %t", out, failed, wantFailed)
+		}
+	}
 }
 
 // Skill documents and searches describe technologies; they are no sign of
@@ -210,6 +263,9 @@ func TestHookTechDetectorReadsOnlyTargetOutput(t *testing.T) {
 		"Server: Apache-Coyote/1.1\nX-Powered-By: Servlet/3.1",
 		"Set-Cookie: JSESSIONID=abc; Path=/",
 		"Content-Type: application/java-archive",
+		`<input type="hidden" name="javax.faces.ViewState" value="x">`,
+		"javax.servlet.ServletException: boom",
+		"Powered by JavaServer Faces",
 	} {
 		state := NewScanState()
 		hookTechDetector(state, map[string]string{"tool_name": "terminal_execute", "output": out})
@@ -227,7 +283,8 @@ func TestHookTechDetectorReadsOnlyTargetOutput(t *testing.T) {
 }
 
 // "; cat" and "| cat" chain the agent's own shell commands. They count as
-// command injection only inside a value the command sends.
+// command injection only when the command sends them: quoted, escaped or
+// URL-encoded. The shell runs an unquoted one itself.
 func TestCommandInjectionCoverageIgnoresShellChaining(t *testing.T) {
 	notPayload := []string{
 		`curl -sk -D tmp/h443.txt -o tmp/body443.html https://t/ ; echo "exit=$?"; cat tmp/h443.txt; head -c 2000 tmp/body443.html`,
@@ -237,10 +294,15 @@ func TestCommandInjectionCoverageIgnoresShellChaining(t *testing.T) {
 		`curl -s -H "Accept: */*" https://t/ | cat`,
 		`curl -s "https://t/?a=1" | cat -A`,
 		`curl -s https://t/?a=1 | cat -A`,
+		`curl -s https://t/?id=1|cat -v`,
+		`curl -s -o out.html https://t/search?q=test; cat out.html`,
 		`x=$(curl -s https://t/); cat <<< "$x"`,
 		`curl -s --data "a=b" https://t/ > r.txt; cat r.txt`,
 		`for u in a b; do curl -s https://t/$u -o o; cat o; done`,
 		`echo exit=$?; cat h.txt`,
+		`COOKIE=session=abc; cat cookies.txt`,
+		`n=3; cat x`,
+		`grep -E 'a|b' out.txt | cat -n`,
 	}
 	for _, command := range notPayload {
 		if hasStr(detectedCommandVulnClasses(command), "cmdi") {
@@ -256,6 +318,14 @@ func TestCommandInjectionCoverageIgnoresShellChaining(t *testing.T) {
 		`curl -s -H "X-Forwarded-For: 1.1.1.1; cat /etc/passwd" https://t/`,
 		`curl -s "https://t/ping?ip=1;cat%20/flag"`,
 		`curl -s "https://t/ping?ip=1;cat${IFS}/flag"`,
+		`curl -s -d "ip=127.0.0.1 | cat /etc/passwd" https://t/ping`,
+		`curl -s -d "ip=127.0.0.1 ; cat /etc/passwd" https://t/ping`,
+		`curl -s -d '{"ip":"127.0.0.1 | cat /etc/passwd"}' https://t/ping`,
+		`for p in '; cat /etc/passwd' '| cat /etc/passwd'; do curl -s --data-urlencode "ip=1$p" https://t/ping; done`,
+		`curl -s -A "() { :; }; cat /etc/passwd" https://t/cgi-bin/x`,
+		`curl -s https://t/ping?ip=1%3Bcat%20/flag`,
+		`curl -s https://t/ping?ip=1\;cat\ /flag`,
+		`import requests; requests.post("https://t/ping", data={'ip': '127.0.0.1; cat /etc/passwd'})`,
 	}
 	for _, command := range payload {
 		if !hasStr(detectedCommandVulnClasses(command), "cmdi") {

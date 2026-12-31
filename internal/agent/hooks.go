@@ -1490,14 +1490,47 @@ func recordCommandClassCoverage(state *ScanState, endpoint, command string) {
 	}
 }
 
-// commandInjectionCatPayload matches "; cat" or "| cat" inside a value the
-// command sends: right after the "=" of a parameter, or the ":" of a JSON
-// field or header (followed by a quote or a space, so the ":" of "https://"
-// does not count), with no space, quote, "$" or "&" in between
-// (host=1.1.1.1; cat /etc/passwd, "host":"x|cat ...", X-Forwarded-For: a;cat
-// ...). The agent's own shell chaining (curl https://t/x; cat out.html,
-// echo "exit=$?"; cat h.txt) does not match.
-var commandInjectionCatPayload = regexp.MustCompile(`(?:=\s*"?|:\s*"|:\s+)[^\s"'&$;|]*[;|]\s*cat(?:\s|%20|%09|\+|\$\{?ifs)`)
+// catAfterSeparator matches "cat" and a separator right after a ";" or "|".
+var catAfterSeparator = regexp.MustCompile(`^\s*cat(?:\s|\\\s|%20|%09|\+|\$\{?ifs)`)
+
+// encodedCatPayload matches a URL-encoded "; cat" or "| cat".
+var encodedCatPayload = regexp.MustCompile(`(?:%3b|%7c)(?:%20|%09|\+)*cat(?:\s|%20|%09|\+|\$\{?ifs|%24%7bifs)`)
+
+// commandSendsCatPayload reports a "; cat" or "| cat" that a command sends
+// rather than runs: inside quotes ('; cat /etc/passwd', "ip=1 | cat ...",
+// {"host":"x;cat ..."}, a Shellshock header), escaped (\;cat), or URL-encoded
+// (%3bcat). The shell runs an unquoted ";" or "|" itself, even in the middle of
+// an unquoted URL, so those are the agent's own chaining (curl ... -o out.html;
+// cat out.html, echo "exit=$?"; cat h.txt). The text must be lower case.
+func commandSendsCatPayload(command string) bool {
+	if encodedCatPayload.MatchString(command) {
+		return true
+	}
+	var quote byte
+	escaped := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		separator := c == ';' || c == '|'
+		switch {
+		case escaped:
+			escaped = false
+			if separator && catAfterSeparator.MatchString(command[i+1:]) {
+				return true
+			}
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if separator && catAfterSeparator.MatchString(command[i+1:]) {
+				return true
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+	return false
+}
 
 // detectedVulnClasses returns only classes for which the text contains an
 // actual testing indicator. In particular, a local target URL by itself is not
@@ -1508,7 +1541,7 @@ func detectedVulnClasses(text string) []string {
 
 // detectedCommandVulnClasses is detectedVulnClasses for a command the agent
 // runs. "; cat" and "| cat" are everyday shell chaining there, so they count
-// as command injection only inside a value the command sends (issue #1065).
+// as command injection only when the command sends them (issue #1065).
 func detectedCommandVulnClasses(command string) []string {
 	return vulnClassesIn(command, true)
 }
@@ -1517,7 +1550,7 @@ func vulnClassesIn(text string, shellCommand bool) []string {
 	text = strings.ToLower(text)
 	catPayload := strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ")
 	if shellCommand {
-		catPayload = commandInjectionCatPayload.MatchString(text)
+		catPayload = commandSendsCatPayload(text)
 	}
 	var classes []string
 	if strings.Contains(text, "sqlmap") || strings.Contains(text, "' or ") ||
@@ -2599,6 +2632,11 @@ func targetHealthNetworkCall(args map[string]string) bool {
 	}
 }
 
+// curlOwnTimeLimit matches a curl overall time limit the command sets itself
+// (-m 5, -m5, --max-time 5, --max-time=5) in the curl command, not in a later
+// stage such as "| grep -m1".
+var curlOwnTimeLimit = regexp.MustCompile(`\bcurl\b[^|;&]*?\s(?:-m\s*[0-9.]|--max-time[=\s])`)
+
 func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResult {
 	if localOnlyTools[strings.TrimSpace(args["tool_name"])] || !targetHealthNetworkCall(args) {
 		return HookResult{}
@@ -2612,12 +2650,16 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 		"no route to host", "operation timed out", "connection timed out",
 		"network is unreachable", "host is down", "ssl_error_syscall",
 		"curl: (7) failed to connect", "curl: (6) could not resolve host",
-		// Every curl timeout has exit code 28, including the wordings the
-		// phrases above miss ("Resolving timed out", "SSL connection
-		// timeout"). Silent curl calls print it since the terminal adds
-		// --show-error (issue #1065).
-		"curl: (28)",
+		// curl timeouts before an answer could start, worded so the phrases
+		// above miss them. Silent curl calls print these since the terminal
+		// adds --show-error (issue #1065).
+		"resolving timed out", "ssl connection timeout", "curl: (28) failed to connect",
 	}
+	// "Operation timed out" is curl's overall time limit. When the command set
+	// that limit itself (-m 5 around a SLEEP(10) payload), running out of it
+	// is the probe working as intended, not the target going away. The limit
+	// the terminal adds is minutes long, so hitting that one still counts.
+	ownTimeLimit := curlOwnTimeLimit.MatchString(args["command"])
 
 	// Gateway-level unavailability: the balancer/proxy answers the TCP
 	// connection but no backend serves requests — HAProxy/nginx
@@ -2638,6 +2680,9 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 
 	isHealthFailure := false
 	for _, failSignal := range healthFailures {
+		if failSignal == "operation timed out" && ownTimeLimit {
+			continue
+		}
 		if strings.Contains(combined, failSignal) {
 			isHealthFailure = true
 			break
@@ -2705,10 +2750,11 @@ var techDetectorIgnoredTools = map[string]bool{
 	"report_vulnerability": true, "submit_verdict": true, "finish": true, "agentmail": true,
 }
 
-// techWordSignals are signals that also start longer, unrelated words, so
-// they must stand alone: "java" is in every "javascript".
+// techWordSignals are signals that also start longer, unrelated words: "java"
+// is in every "javascript". "javax.faces", "JavaServer" and "java.lang" still
+// match.
 var techWordSignals = map[string]*regexp.Regexp{
-	"java": regexp.MustCompile(`\bjava\b`),
+	"java": regexp.MustCompile(`java(?:[^s]|s[^c]|$)`),
 }
 
 func techSignalPresent(output, signal string) bool {

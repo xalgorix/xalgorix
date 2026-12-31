@@ -1,12 +1,17 @@
 package terminal
 
 import (
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
 
 // TestCapHTTPRequestTimeoutShowsSilentCurlFailures runs the rewritten command
@@ -152,6 +157,16 @@ func TestCapHTTPRequestTimeout(t *testing.T) {
 			want: "curl -s --show-error http://t/ --connect-timeout 10 --max-time 180",
 		},
 		{
+			name: "a short option that only contains an S is not -S",
+			in:   "curl -s -XSEARCH http://t/",
+			want: "curl -s -XSEARCH http://t/ --connect-timeout 10 --max-time 180 --show-error",
+		},
+		{
+			name: "lower-case -s alone is not -S",
+			in:   "curl -s -k http://t/",
+			want: "curl -s -k http://t/ --connect-timeout 10 --max-time 180 --show-error",
+		},
+		{
 			name: "explicit --no-show-error is kept",
 			in:   "curl -s --no-show-error http://t/",
 			want: "curl -s --no-show-error http://t/ --connect-timeout 10 --max-time 180",
@@ -170,6 +185,70 @@ func TestCapHTTPRequestTimeout(t *testing.T) {
 				t.Errorf("CapHTTPRequestTimeout(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// The real runner: a refused request now shows curl's error, while a request
+// that worked and was piped to head shows no "curl: (23)" line. With
+// --show-error, curl reports head closing the pipe early as a write failure;
+// that line read as a failed request to the model and to the recon checks.
+func TestRunShellShowsCurlFailuresButNotClosedReaders(t *testing.T) {
+	for _, bin := range []string{"curl", "bash", "head"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s is not available", bin)
+		}
+	}
+	body := strings.Repeat("A", 400*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	sc := scanctx.New("term-curl-errors", t.TempDir())
+	sc.Terminal.SetWorkDir(sc.ScanDir)
+	scanctx.Activate(sc)
+	defer func() {
+		CleanupContext(sc.ID)
+		scanctx.Deactivate(sc.ID)
+	}()
+
+	for _, command := range []string{
+		"curl -s " + srv.URL + "/ | head -c 100",
+		"curl -s " + srv.URL + "/ | head -5",
+		"curl -s " + srv.URL + "/ | grep -m1 -o AAAA",
+	} {
+		out, _ := runShellInternal(sc.ID, command)
+		if strings.Contains(out, "curl: (") {
+			t.Errorf("%s: a request that worked shows a curl error:\n%s", command, out)
+		}
+		if !strings.Contains(out, "AAAA") {
+			t.Errorf("%s: body missing from output:\n%s", command, out)
+		}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String() + "/"
+	_ = ln.Close()
+	out, _ := runShellInternal(sc.ID, "curl -s "+refused)
+	if !strings.Contains(out, "curl: (7)") {
+		t.Fatalf("a refused silent request shows no curl error:\n%s", out)
+	}
+}
+
+func TestDropCurlReaderClosedLines(t *testing.T) {
+	in := "<html>\ncurl: (23) Failure writing output to destination, passed 16384 returned 4096\n" +
+		"curl: (23) Failed writing body (0 != 16384)\ncurl: (7) Failed to connect to t port 1 after 0 ms: Couldn't connect to server\n"
+	want := "<html>\ncurl: (7) Failed to connect to t port 1 after 0 ms: Couldn't connect to server\n"
+	if got := dropCurlReaderClosedLines(in); got != want {
+		t.Fatalf("dropCurlReaderClosedLines:\n got %q\nwant %q", got, want)
+	}
+	// A failed write to a file keeps its warning, which says what went wrong.
+	file := "Warning: Failed to open the file x/y.html: No such file or directory\ncurl: (23) Failure writing output to destination\n"
+	if got := dropCurlReaderClosedLines(file); !strings.Contains(got, "Failed to open the file") {
+		t.Fatalf("the file warning was dropped: %q", got)
 	}
 }
 

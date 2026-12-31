@@ -320,17 +320,16 @@ func CapHTTPRequestTimeout(command string) string {
 	})
 }
 
-// curlShortShowErrorFlag matches a short-option cluster that carries -S, such
-// as -S or -sS.
-var curlShortShowErrorFlag = regexp.MustCompile(`(?:^|\s)-[A-Za-z]*S[A-Za-z]*(?:\s|$)`)
-
 // curlShowErrorSet reports whether a curl segment already decides whether
-// errors are shown: --show-error, -S in a short-option cluster, or an explicit
-// --no-show-error, which is kept.
+// errors are shown: --show-error, -S, -sS or -Ss, or an explicit
+// --no-show-error, which is kept. Other short-option clusters are not parsed
+// (-XSEARCH is no -S); repeating the flag is harmless.
 func curlShowErrorSet(segment string) bool {
-	return hasCommandFlag(segment, "--show-error") || hasCommandFlag(segment, "--no-show-error") ||
-		curlShortShowErrorFlag.MatchString(segment)
+	return curlShowErrorFlag.MatchString(segment)
 }
+
+// curlShowErrorFlag is case-sensitive: -s alone silences errors.
+var curlShowErrorFlag = regexp.MustCompile(`(?:^|\s)(?:-S|-sS|-Ss|--show-error|--no-show-error)(?:\s|$)`)
 
 // hasCommandFlag reports whether a flag (long or short) is already present in a
 // command segment, matched as a whole token so -maxtime does not match e.g.
@@ -1862,7 +1861,27 @@ func runShellInternal(contextID string, command string) (string, int) {
 		}
 	}
 
+	if strings.Contains(command, "curl") {
+		stdoutStr = dropCurlReaderClosedLines(stdoutStr)
+		stderrStr = dropCurlReaderClosedLines(stderrStr)
+	}
 	return commandNotice + formatOutput(stdoutStr, stderrStr, exitCode), exitCode
+}
+
+// curlReaderClosedLine is the error curl prints when the command reading its
+// output stops early, as in "curl -s URL | head -20": the request worked and
+// head simply had enough. Older curl versions word it differently.
+var curlReaderClosedLine = regexp.MustCompile(`(?m)^curl: \(23\) (?:Failure writing output to destination|Failed writing body|Failed writing received data to disk/application)[^\n]*\n?`)
+
+// dropCurlReaderClosedLines removes those lines. With --show-error added to
+// every curl call, a successful "curl -s ... | head" would otherwise end with
+// an error line that reads as a failed request to the model and to the recon
+// checks.
+func dropCurlReaderClosedLines(output string) string {
+	if !strings.Contains(output, "curl: (23)") {
+		return output
+	}
+	return curlReaderClosedLine.ReplaceAllString(output, "")
 }
 
 func isCommandNotFound(output string) bool {
