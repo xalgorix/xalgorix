@@ -144,6 +144,12 @@ var reconHTTPLikeFailureMarkers = []string{
 	"no such file or directory",
 	"curl: (", "httpx: error", "jq: error",
 	"python: ", "traceback (most recent call last)",
+	// curl -v reports a failed connection on "* " lines. With -s the
+	// "curl: (N)" line is missing, and a pipe such as "| head" hides the
+	// exit code, so a probe that never reached the target counted as a
+	// completed HTTP probe (issue #1065).
+	"* connection timed out", "* failed to connect", "* could not resolve host",
+	"* resolving timed out", "* operation timed out",
 }
 
 // reconRunFailed classifies a tool result as a failed attempt. curlLike

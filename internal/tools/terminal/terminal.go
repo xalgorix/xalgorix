@@ -295,6 +295,13 @@ const httpRequestMaxTimeSeconds = 180
 // rewritten; tool-specific request timeouts (ffuf -maxtime, nmap --host-timeout,
 // …) are handled by their own caps. computeTimeout still provides an
 // independent process-tree deadline for the command as a whole.
+//
+// It also adds --show-error. With -s alone curl prints nothing when a request
+// fails, so a timed-out or refused request leaves no trace in the output: the
+// target-outage detector and the recon checks then cannot tell a dead target
+// from a quiet answer (issue #1065). --show-error only adds curl's one-line
+// error ("curl: (28) Connection timed out ...") on stderr when a request fails;
+// a successful request prints the same as before.
 func CapHTTPRequestTimeout(command string) string {
 	return rewriteShellSegments(command, func(segment string) string {
 		if !hasToolCommand(segment, "curl") {
@@ -306,8 +313,23 @@ func CapHTTPRequestTimeout(command string) string {
 		if !hasCommandFlag(segment, "--max-time") && !hasCommandFlag(segment, "-m") {
 			segment = appendCommandArg(segment, "--max-time "+strconv.Itoa(httpRequestMaxTimeSeconds))
 		}
+		if !curlShowErrorSet(segment) {
+			segment = appendCommandArg(segment, "--show-error")
+		}
 		return segment
 	})
+}
+
+// curlShortShowErrorFlag matches a short-option cluster that carries -S, such
+// as -S or -sS.
+var curlShortShowErrorFlag = regexp.MustCompile(`(?:^|\s)-[A-Za-z]*S[A-Za-z]*(?:\s|$)`)
+
+// curlShowErrorSet reports whether a curl segment already decides whether
+// errors are shown: --show-error, -S in a short-option cluster, or an explicit
+// --no-show-error, which is kept.
+func curlShowErrorSet(segment string) bool {
+	return hasCommandFlag(segment, "--show-error") || hasCommandFlag(segment, "--no-show-error") ||
+		curlShortShowErrorFlag.MatchString(segment)
 }
 
 // hasCommandFlag reports whether a flag (long or short) is already present in a

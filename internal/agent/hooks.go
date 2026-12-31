@@ -1311,7 +1311,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 		// Record the exact endpoint × class pairs represented by this request.
 		// Aggregate class booleans alone are insufficient: SQLi on /login must
 		// not make /search appear SQLi-tested.
-		recordDetectedClassCoverage(state, endpoint, cmd)
+		recordCommandClassCoverage(state, endpoint, cmd)
 
 		if strings.Contains(cmd, "ffuf") || strings.Contains(cmd, "gobuster") ||
 			strings.Contains(cmd, "dirsearch") || strings.Contains(cmd, "feroxbuster") {
@@ -1360,7 +1360,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 				Promote:    true,
 			})
 		}
-		recordDetectedClassCoverage(state, endpoint, code)
+		recordCommandClassCoverage(state, endpoint, code)
 	}
 
 	// Native HTTP tools and deterministic verifiers do not pass through the
@@ -1482,11 +1482,43 @@ func recordDetectedClassCoverage(state *ScanState, endpoint, text string) {
 	}
 }
 
+// recordCommandClassCoverage is recordDetectedClassCoverage for a shell
+// command or script the agent runs itself, whose own syntax is not a payload.
+func recordCommandClassCoverage(state *ScanState, endpoint, command string) {
+	for _, class := range detectedCommandVulnClasses(command) {
+		markEndpointClassCoverage(state, endpoint, class)
+	}
+}
+
+// commandInjectionCatPayload matches "; cat" or "| cat" inside a value the
+// command sends: right after the "=" of a parameter, or the ":" of a JSON
+// field or header (followed by a quote or a space, so the ":" of "https://"
+// does not count), with no space, quote, "$" or "&" in between
+// (host=1.1.1.1; cat /etc/passwd, "host":"x|cat ...", X-Forwarded-For: a;cat
+// ...). The agent's own shell chaining (curl https://t/x; cat out.html,
+// echo "exit=$?"; cat h.txt) does not match.
+var commandInjectionCatPayload = regexp.MustCompile(`(?:=\s*"?|:\s*"|:\s+)[^\s"'&$;|]*[;|]\s*cat(?:\s|%20|%09|\+|\$\{?ifs)`)
+
 // detectedVulnClasses returns only classes for which the text contains an
 // actual testing indicator. In particular, a local target URL by itself is not
 // an SSRF probe and a normal XML request is not an XXE probe.
 func detectedVulnClasses(text string) []string {
+	return vulnClassesIn(text, false)
+}
+
+// detectedCommandVulnClasses is detectedVulnClasses for a command the agent
+// runs. "; cat" and "| cat" are everyday shell chaining there, so they count
+// as command injection only inside a value the command sends (issue #1065).
+func detectedCommandVulnClasses(command string) []string {
+	return vulnClassesIn(command, true)
+}
+
+func vulnClassesIn(text string, shellCommand bool) []string {
 	text = strings.ToLower(text)
+	catPayload := strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ")
+	if shellCommand {
+		catPayload = commandInjectionCatPayload.MatchString(text)
+	}
 	var classes []string
 	if strings.Contains(text, "sqlmap") || strings.Contains(text, "' or ") ||
 		strings.Contains(text, "' and ") || strings.Contains(text, "union select") ||
@@ -1509,7 +1541,7 @@ func detectedVulnClasses(text string) []string {
 	}
 	if strings.Contains(text, "; id") || strings.Contains(text, "| id") ||
 		strings.Contains(text, "$(id)") || strings.Contains(text, "`id`") ||
-		strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ") {
+		catPayload {
 		classes = append(classes, "cmdi")
 	}
 	if strings.Contains(text, "../") || strings.Contains(text, "etc/passwd") ||
@@ -2580,6 +2612,11 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 		"no route to host", "operation timed out", "connection timed out",
 		"network is unreachable", "host is down", "ssl_error_syscall",
 		"curl: (7) failed to connect", "curl: (6) could not resolve host",
+		// Every curl timeout has exit code 28, including the wordings the
+		// phrases above miss ("Resolving timed out", "SSL connection
+		// timeout"). Silent curl calls print it since the terminal adds
+		// --show-error (issue #1065).
+		"curl: (28)",
 	}
 
 	// Gateway-level unavailability: the balancer/proxy answers the TCP
@@ -2654,9 +2691,39 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 	return HookResult{}
 }
 
+// techDetectorIgnoredTools return text that does not come from the target:
+// skill documents, web and CVE searches, the agent's own notes, plans and
+// reports. A skill that mentions "OWASP Java Encoder" is no sign that the
+// target runs Java (issue #1065). Tools that read target data saved earlier
+// (read_tool_output, ingest_har, source code tools) are still read.
+var techDetectorIgnoredTools = map[string]bool{
+	"read_skill": true, "list_skills": true, "search_skills": true,
+	"web_search": true, "cve_search": true, "exploit_search": true,
+	"read_notes": true, "add_note": true, "read_ledger": true,
+	"record_hypothesis": true, "add_hypothesis_evidence": true, "update_hypothesis": true,
+	"claim_next_hypothesis": true, "build_plan": true, "update_plan": true,
+	"report_vulnerability": true, "submit_verdict": true, "finish": true, "agentmail": true,
+}
+
+// techWordSignals are signals that also start longer, unrelated words, so
+// they must stand alone: "java" is in every "javascript".
+var techWordSignals = map[string]*regexp.Regexp{
+	"java": regexp.MustCompile(`\bjava\b`),
+}
+
+func techSignalPresent(output, signal string) bool {
+	if re, ok := techWordSignals[signal]; ok {
+		return re.MatchString(output)
+	}
+	return strings.Contains(output, signal)
+}
+
 // ── hookTechDetector ─────────────────────────────────────────────────────────
 // Detects technology stack from HTTP headers and response patterns.
 func hookTechDetector(state *ScanState, args map[string]string) HookResult {
+	if techDetectorIgnoredTools[strings.TrimSpace(args["tool_name"])] {
+		return HookResult{}
+	}
 	output := strings.ToLower(args["output"])
 
 	techSignals := map[string][]string{
@@ -2690,7 +2757,7 @@ func hookTechDetector(state *ScanState, args map[string]string) HookResult {
 			continue // already detected
 		}
 		for _, signal := range signals {
-			if strings.Contains(output, signal) {
+			if techSignalPresent(output, signal) {
 				state.DetectedTechs[tech] = true
 				detected = true
 				break
