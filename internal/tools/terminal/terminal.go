@@ -1844,6 +1844,10 @@ func runShellInternal(contextID string, command string) (string, int) {
 	if stderr.Truncated() {
 		stderrStr += "\n[stderr truncated at 512 KiB]"
 	}
+	if strings.Contains(command, "curl") {
+		stdoutStr = dropCurlReaderClosedLines(stdoutStr)
+		stderrStr = dropCurlReaderClosedLines(stderrStr)
+	}
 
 	exitCode := 0
 	if err != nil {
@@ -1861,10 +1865,6 @@ func runShellInternal(contextID string, command string) (string, int) {
 		}
 	}
 
-	if strings.Contains(command, "curl") {
-		stdoutStr = dropCurlReaderClosedLines(stdoutStr)
-		stderrStr = dropCurlReaderClosedLines(stderrStr)
-	}
 	return commandNotice + formatOutput(stdoutStr, stderrStr, exitCode), exitCode
 }
 

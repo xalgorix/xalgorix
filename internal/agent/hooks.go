@@ -2633,9 +2633,41 @@ func targetHealthNetworkCall(args map[string]string) bool {
 }
 
 // curlOwnTimeLimit matches a curl overall time limit the command sets itself
-// (-m 5, -m5, --max-time 5, --max-time=5) in the curl command, not in a later
-// stage such as "| grep -m1".
-var curlOwnTimeLimit = regexp.MustCompile(`\bcurl\b[^|;&]*?\s(?:-m\s*[0-9.]|--max-time[=\s])`)
+// (-m 5, -m5, -skm 5, --max-time 5, --max-time=5) in the curl command, not in
+// a later stage such as "| grep -m1". Match it against blankQuoted text, so an
+// "&" or ";" inside a quoted URL or payload does not end the curl command.
+var curlOwnTimeLimit = regexp.MustCompile(`\bcurl\b[^|;&]*?\s(?:-[A-Za-z]*m\s*[0-9.]|--max-time[=\s])`)
+
+// blankQuoted returns s with the text inside quotes replaced by spaces, so a
+// pattern about the shell command does not see the characters of a payload.
+func blankQuoted(s string) string {
+	b := []byte(s)
+	var quote byte
+	escaped := false
+	for i, c := range b {
+		switch {
+		case escaped:
+			escaped = false
+			if quote != 0 {
+				b[i] = ' '
+			}
+		case c == '\\' && quote != '\'':
+			escaped = true
+			if quote != 0 {
+				b[i] = ' '
+			}
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				b[i] = ' '
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+	return string(b)
+}
 
 func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResult {
 	if localOnlyTools[strings.TrimSpace(args["tool_name"])] || !targetHealthNetworkCall(args) {
@@ -2659,7 +2691,7 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 	// that limit itself (-m 5 around a SLEEP(10) payload), running out of it
 	// is the probe working as intended, not the target going away. The limit
 	// the terminal adds is minutes long, so hitting that one still counts.
-	ownTimeLimit := curlOwnTimeLimit.MatchString(args["command"])
+	ownTimeLimit := curlOwnTimeLimit.MatchString(blankQuoted(args["command"]))
 
 	// Gateway-level unavailability: the balancer/proxy answers the TCP
 	// connection but no backend serves requests — HAProxy/nginx

@@ -146,14 +146,18 @@ func TestHookTargetHealthDetectorCountsCurlConnectTimeouts(t *testing.T) {
 	overall := "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received"
 	for command, want := range map[string]int{
 		// The command's own limit: the probe working as intended.
-		"curl -s -m 5 \"https://t/?id=1%27%20AND%20SLEEP(10)--\"":      0,
-		"curl -s -m5 https://t/slow":                                   0,
-		"curl -s --max-time 5 https://t/slow":                          0,
-		"curl -s --max-time=5 https://t/slow":                          0,
-		"curl -sk https://t/slow --connect-timeout 3 -m 5 -o out.html": 0,
-		"curl -s https://t/slow | grep -m1 x":                          1,
-		"curl -s https://t/slow":                                       1,
-		"curl -s https://t/slow; timeout 5 curl -s https://t/other":    1,
+		"curl -s -m 5 \"https://t/?id=1%27%20AND%20SLEEP(10)--\"":        0,
+		"curl -s -m5 https://t/slow":                                     0,
+		"curl -s --max-time 5 https://t/slow":                            0,
+		"curl -s --max-time=5 https://t/slow":                            0,
+		"curl -sk https://t/slow --connect-timeout 3 -m 5 -o out.html":   0,
+		`curl -s "https://t/?a=1&id=1'+AND+SLEEP(10)--+-" -m 5`:          0,
+		`curl -s "https://t/?q=';WAITFOR+DELAY+'0:0:10'--" --max-time 5`: 0,
+		`curl -s -d "user=a&pass=b' AND SLEEP(10)-- -" https://t/ -m 5`:  0,
+		"curl -skm 5 https://t/slow":                                     0,
+		"curl -s https://t/slow | grep -m1 x":                            1,
+		"curl -s https://t/slow":                                         1,
+		"curl -s https://t/slow; timeout 5 curl -s https://t/other":      1,
 	} {
 		state := NewScanState()
 		hookTargetHealthDetector(state, map[string]string{"tool_name": "terminal_execute", "command": command, "output": overall})
@@ -224,6 +228,8 @@ func TestReconHTTPProbeIgnoresVerboseConnectFailures(t *testing.T) {
 		"curl: (28) Connection timed out after 10001 milliseconds":                         true,
 		"curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to t.example:443": true,
 		"curl: (52) Empty reply from server":                                               true,
+		// A loop over hosts where one does not resolve: the others answered.
+		"200 a.t.example\n301 b.t.example\ncurl: (6) Could not resolve host: c.t.example": false,
 	} {
 		state := NewScanState()
 		hookReconResultTracker(state, map[string]string{

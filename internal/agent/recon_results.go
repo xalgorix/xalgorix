@@ -155,11 +155,21 @@ var reconHTTPLikeFailureMarkers = []string{
 // curlErrorCode matches curl's error line, "curl: (N) ...".
 var curlErrorCode = regexp.MustCompile(`curl: \((\d+)\)`)
 
+// httpAnswerEvidence matches signs that some request in the output was
+// answered: a status line, a status code at the start of a line (as -w
+// "%{http_code}" prints it), or an HTML page.
+var httpAnswerEvidence = regexp.MustCompile(`(?m)http/[0-9.]+\s+[1-5][0-9][0-9]|^\s*[1-5][0-9][0-9]\b|<html|<!doctype`)
+
 // curlFailedWithoutAnswer reports a curl error line whose code means the
-// request got no usable answer. These codes do not: 18 (partial body), 22
-// (an HTTP error status under --fail: the target answered), 23 (the reader of
-// its output stopped early, as in "| head") and 63 (body over --max-filesize).
+// request got no usable answer, in an output without any answer. These codes
+// do not count: 18 (partial body), 22 (an HTTP error status under --fail: the
+// target answered), 23 (the reader of its output stopped early, as in
+// "| head") and 63 (body over --max-filesize). One dead host in a loop over
+// several, whose other requests were answered, does not fail the probe.
 func curlFailedWithoutAnswer(out string) bool {
+	if httpAnswerEvidence.MatchString(out) {
+		return false
+	}
 	for _, m := range curlErrorCode.FindAllStringSubmatch(out, -1) {
 		switch m[1] {
 		case "18", "22", "23", "63":
