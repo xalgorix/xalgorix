@@ -1311,7 +1311,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 		// Record the exact endpoint × class pairs represented by this request.
 		// Aggregate class booleans alone are insufficient: SQLi on /login must
 		// not make /search appear SQLi-tested.
-		recordDetectedClassCoverage(state, endpoint, cmd)
+		recordCommandClassCoverage(state, endpoint, cmd)
 
 		if strings.Contains(cmd, "ffuf") || strings.Contains(cmd, "gobuster") ||
 			strings.Contains(cmd, "dirsearch") || strings.Contains(cmd, "feroxbuster") {
@@ -1360,7 +1360,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 				Promote:    true,
 			})
 		}
-		recordDetectedClassCoverage(state, endpoint, code)
+		recordCommandClassCoverage(state, endpoint, code)
 	}
 
 	// Native HTTP tools and deterministic verifiers do not pass through the
@@ -1482,11 +1482,76 @@ func recordDetectedClassCoverage(state *ScanState, endpoint, text string) {
 	}
 }
 
+// recordCommandClassCoverage is recordDetectedClassCoverage for a shell
+// command or script the agent runs itself, whose own syntax is not a payload.
+func recordCommandClassCoverage(state *ScanState, endpoint, command string) {
+	for _, class := range detectedCommandVulnClasses(command) {
+		markEndpointClassCoverage(state, endpoint, class)
+	}
+}
+
+// catAfterSeparator matches "cat" and a separator right after a ";" or "|".
+var catAfterSeparator = regexp.MustCompile(`^\s*cat(?:\s|\\\s|%20|%09|\+|\$\{?ifs)`)
+
+// encodedCatPayload matches a URL-encoded "; cat" or "| cat".
+var encodedCatPayload = regexp.MustCompile(`(?:%3b|%7c)(?:%20|%09|\+)*cat(?:\s|%20|%09|\+|\$\{?ifs|%24%7bifs)`)
+
+// commandSendsCatPayload reports a "; cat" or "| cat" that a command sends
+// rather than runs: inside quotes ('; cat /etc/passwd', "ip=1 | cat ...",
+// {"host":"x;cat ..."}, a Shellshock header), escaped (\;cat), or URL-encoded
+// (%3bcat). The shell runs an unquoted ";" or "|" itself, even in the middle of
+// an unquoted URL, so those are the agent's own chaining (curl ... -o out.html;
+// cat out.html, echo "exit=$?"; cat h.txt). The text must be lower case.
+func commandSendsCatPayload(command string) bool {
+	if encodedCatPayload.MatchString(command) {
+		return true
+	}
+	var quote byte
+	escaped := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		separator := c == ';' || c == '|'
+		switch {
+		case escaped:
+			escaped = false
+			if separator && catAfterSeparator.MatchString(command[i+1:]) {
+				return true
+			}
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if separator && catAfterSeparator.MatchString(command[i+1:]) {
+				return true
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+	return false
+}
+
 // detectedVulnClasses returns only classes for which the text contains an
 // actual testing indicator. In particular, a local target URL by itself is not
 // an SSRF probe and a normal XML request is not an XXE probe.
 func detectedVulnClasses(text string) []string {
+	return vulnClassesIn(text, false)
+}
+
+// detectedCommandVulnClasses is detectedVulnClasses for a command the agent
+// runs. "; cat" and "| cat" are everyday shell chaining there, so they count
+// as command injection only when the command sends them (issue #1065).
+func detectedCommandVulnClasses(command string) []string {
+	return vulnClassesIn(command, true)
+}
+
+func vulnClassesIn(text string, shellCommand bool) []string {
 	text = strings.ToLower(text)
+	catPayload := strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ")
+	if shellCommand {
+		catPayload = commandSendsCatPayload(text)
+	}
 	var classes []string
 	if strings.Contains(text, "sqlmap") || strings.Contains(text, "' or ") ||
 		strings.Contains(text, "' and ") || strings.Contains(text, "union select") ||
@@ -1509,7 +1574,7 @@ func detectedVulnClasses(text string) []string {
 	}
 	if strings.Contains(text, "; id") || strings.Contains(text, "| id") ||
 		strings.Contains(text, "$(id)") || strings.Contains(text, "`id`") ||
-		strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ") {
+		catPayload {
 		classes = append(classes, "cmdi")
 	}
 	if strings.Contains(text, "../") || strings.Contains(text, "etc/passwd") ||
@@ -2567,6 +2632,43 @@ func targetHealthNetworkCall(args map[string]string) bool {
 	}
 }
 
+// curlOwnTimeLimit matches a curl overall time limit the command sets itself
+// (-m 5, -m5, -skm 5, --max-time 5, --max-time=5) in the curl command, not in
+// a later stage such as "| grep -m1". Match it against blankQuoted text, so an
+// "&" or ";" inside a quoted URL or payload does not end the curl command.
+var curlOwnTimeLimit = regexp.MustCompile(`\bcurl\b[^|;&]*?\s(?:-[A-Za-z]*m\s*[0-9.]|--max-time[=\s])`)
+
+// blankQuoted returns s with the text inside quotes replaced by spaces, so a
+// pattern about the shell command does not see the characters of a payload.
+func blankQuoted(s string) string {
+	b := []byte(s)
+	var quote byte
+	escaped := false
+	for i, c := range b {
+		switch {
+		case escaped:
+			escaped = false
+			if quote != 0 {
+				b[i] = ' '
+			}
+		case c == '\\' && quote != '\'':
+			escaped = true
+			if quote != 0 {
+				b[i] = ' '
+			}
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				b[i] = ' '
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+	return string(b)
+}
+
 func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResult {
 	if localOnlyTools[strings.TrimSpace(args["tool_name"])] || !targetHealthNetworkCall(args) {
 		return HookResult{}
@@ -2580,7 +2682,16 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 		"no route to host", "operation timed out", "connection timed out",
 		"network is unreachable", "host is down", "ssl_error_syscall",
 		"curl: (7) failed to connect", "curl: (6) could not resolve host",
+		// curl timeouts before an answer could start, worded so the phrases
+		// above miss them. Silent curl calls print these since the terminal
+		// adds --show-error (issue #1065).
+		"resolving timed out", "ssl connection timeout", "curl: (28) failed to connect",
 	}
+	// "Operation timed out" is curl's overall time limit. When the command set
+	// that limit itself (-m 5 around a SLEEP(10) payload), running out of it
+	// is the probe working as intended, not the target going away. The limit
+	// the terminal adds is minutes long, so hitting that one still counts.
+	ownTimeLimit := curlOwnTimeLimit.MatchString(blankQuoted(args["command"]))
 
 	// Gateway-level unavailability: the balancer/proxy answers the TCP
 	// connection but no backend serves requests — HAProxy/nginx
@@ -2601,6 +2712,9 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 
 	isHealthFailure := false
 	for _, failSignal := range healthFailures {
+		if failSignal == "operation timed out" && ownTimeLimit {
+			continue
+		}
 		if strings.Contains(combined, failSignal) {
 			isHealthFailure = true
 			break
@@ -2654,9 +2768,40 @@ func hookTargetHealthDetector(state *ScanState, args map[string]string) HookResu
 	return HookResult{}
 }
 
+// techDetectorIgnoredTools return text that does not come from the target:
+// skill documents, web and CVE searches, the agent's own notes, plans and
+// reports. A skill that mentions "OWASP Java Encoder" is no sign that the
+// target runs Java (issue #1065). Tools that read target data saved earlier
+// (read_tool_output, ingest_har, source code tools) are still read.
+var techDetectorIgnoredTools = map[string]bool{
+	"read_skill": true, "list_skills": true, "search_skills": true,
+	"web_search": true, "cve_search": true, "exploit_search": true,
+	"read_notes": true, "add_note": true, "read_ledger": true,
+	"record_hypothesis": true, "add_hypothesis_evidence": true, "update_hypothesis": true,
+	"claim_next_hypothesis": true, "build_plan": true, "update_plan": true,
+	"report_vulnerability": true, "submit_verdict": true, "finish": true, "agentmail": true,
+}
+
+// techWordSignals are signals that also start longer, unrelated words: "java"
+// is in every "javascript". "javax.faces", "JavaServer" and "java.lang" still
+// match.
+var techWordSignals = map[string]*regexp.Regexp{
+	"java": regexp.MustCompile(`java(?:[^s]|s[^c]|$)`),
+}
+
+func techSignalPresent(output, signal string) bool {
+	if re, ok := techWordSignals[signal]; ok {
+		return re.MatchString(output)
+	}
+	return strings.Contains(output, signal)
+}
+
 // ── hookTechDetector ─────────────────────────────────────────────────────────
 // Detects technology stack from HTTP headers and response patterns.
 func hookTechDetector(state *ScanState, args map[string]string) HookResult {
+	if techDetectorIgnoredTools[strings.TrimSpace(args["tool_name"])] {
+		return HookResult{}
+	}
 	output := strings.ToLower(args["output"])
 
 	techSignals := map[string][]string{
@@ -2690,7 +2835,7 @@ func hookTechDetector(state *ScanState, args map[string]string) HookResult {
 			continue // already detected
 		}
 		for _, signal := range signals {
-			if strings.Contains(output, signal) {
+			if techSignalPresent(output, signal) {
 				state.DetectedTechs[tech] = true
 				detected = true
 				break

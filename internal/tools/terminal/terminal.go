@@ -295,6 +295,13 @@ const httpRequestMaxTimeSeconds = 180
 // rewritten; tool-specific request timeouts (ffuf -maxtime, nmap --host-timeout,
 // …) are handled by their own caps. computeTimeout still provides an
 // independent process-tree deadline for the command as a whole.
+//
+// It also adds --show-error. With -s alone curl prints nothing when a request
+// fails, so a timed-out or refused request leaves no trace in the output: the
+// target-outage detector and the recon checks then cannot tell a dead target
+// from a quiet answer (issue #1065). --show-error only adds curl's one-line
+// error ("curl: (28) Connection timed out ...") on stderr when a request fails;
+// a successful request prints the same as before.
 func CapHTTPRequestTimeout(command string) string {
 	return rewriteShellSegments(command, func(segment string) string {
 		if !hasToolCommand(segment, "curl") {
@@ -306,9 +313,23 @@ func CapHTTPRequestTimeout(command string) string {
 		if !hasCommandFlag(segment, "--max-time") && !hasCommandFlag(segment, "-m") {
 			segment = appendCommandArg(segment, "--max-time "+strconv.Itoa(httpRequestMaxTimeSeconds))
 		}
+		if !curlShowErrorSet(segment) {
+			segment = appendCommandArg(segment, "--show-error")
+		}
 		return segment
 	})
 }
+
+// curlShowErrorSet reports whether a curl segment already decides whether
+// errors are shown: --show-error, -S, -sS or -Ss, or an explicit
+// --no-show-error, which is kept. Other short-option clusters are not parsed
+// (-XSEARCH is no -S); repeating the flag is harmless.
+func curlShowErrorSet(segment string) bool {
+	return curlShowErrorFlag.MatchString(segment)
+}
+
+// curlShowErrorFlag is case-sensitive: -s alone silences errors.
+var curlShowErrorFlag = regexp.MustCompile(`(?:^|\s)(?:-S|-sS|-Ss|--show-error|--no-show-error)(?:\s|$)`)
 
 // hasCommandFlag reports whether a flag (long or short) is already present in a
 // command segment, matched as a whole token so -maxtime does not match e.g.
@@ -1823,6 +1844,10 @@ func runShellInternal(contextID string, command string) (string, int) {
 	if stderr.Truncated() {
 		stderrStr += "\n[stderr truncated at 512 KiB]"
 	}
+	if strings.Contains(command, "curl") {
+		stdoutStr = dropCurlReaderClosedLines(stdoutStr)
+		stderrStr = dropCurlReaderClosedLines(stderrStr)
+	}
 
 	exitCode := 0
 	if err != nil {
@@ -1841,6 +1866,22 @@ func runShellInternal(contextID string, command string) (string, int) {
 	}
 
 	return commandNotice + formatOutput(stdoutStr, stderrStr, exitCode), exitCode
+}
+
+// curlReaderClosedLine is the error curl prints when the command reading its
+// output stops early, as in "curl -s URL | head -20": the request worked and
+// head simply had enough. Older curl versions word it differently.
+var curlReaderClosedLine = regexp.MustCompile(`(?m)^curl: \(23\) (?:Failure writing output to destination|Failed writing body|Failed writing received data to disk/application)[^\n]*\n?`)
+
+// dropCurlReaderClosedLines removes those lines. With --show-error added to
+// every curl call, a successful "curl -s ... | head" would otherwise end with
+// an error line that reads as a failed request to the model and to the recon
+// checks.
+func dropCurlReaderClosedLines(output string) string {
+	if !strings.Contains(output, "curl: (23)") {
+		return output
+	}
+	return curlReaderClosedLine.ReplaceAllString(output, "")
 }
 
 func isCommandNotFound(output string) bool {

@@ -138,12 +138,47 @@ var reconToolFailureMarkers = []string{
 // reconHTTPLikeFailureMarkers applies to outputs of HTTP-client commands
 // (curl/httpx against web servers): response bodies are arbitrary web data
 // and must never be misread as tool errors, so only client-side errors
-// (the "curl: (" error format, missing helpers) mark failure.
+// (curl's "curl: (N)" error format, missing helpers) mark failure.
 var reconHTTPLikeFailureMarkers = []string{
 	"command not found",
 	"no such file or directory",
-	"curl: (", "httpx: error", "jq: error",
+	"httpx: error", "jq: error",
 	"python: ", "traceback (most recent call last)",
+	// curl -v reports a failed connection on "* " lines. With -s the
+	// "curl: (N)" line is missing, and a pipe such as "| head" hides the
+	// exit code, so a probe that never reached the target counted as a
+	// completed HTTP probe (issue #1065).
+	"* connection timed out", "* failed to connect", "* could not resolve host",
+	"* resolving timed out", "* operation timed out",
+}
+
+// curlErrorCode matches curl's error line, "curl: (N) ...".
+var curlErrorCode = regexp.MustCompile(`curl: \((\d+)\)`)
+
+// httpAnswerEvidence matches signs that some request in the output was
+// answered: a status line, a line holding only a status code and at most one
+// word (as -w "%{http_code} $host" prints it; not an IP address such as
+// 192.0.2.5), or an HTML page.
+var httpAnswerEvidence = regexp.MustCompile(`(?m)http/[0-9.]+\s+[1-5][0-9][0-9]|^\s*[1-5][0-9]{2}(?:\s+\S+)?\s*$|<html|<!doctype`)
+
+// curlFailedWithoutAnswer reports a curl error line whose code means the
+// request got no usable answer, in an output without any answer. These codes
+// do not count: 18 (partial body), 22 (an HTTP error status under --fail: the
+// target answered), 23 (the reader of its output stopped early, as in
+// "| head") and 63 (body over --max-filesize). One dead host in a loop over
+// several, whose other requests were answered, does not fail the probe.
+func curlFailedWithoutAnswer(out string) bool {
+	if httpAnswerEvidence.MatchString(out) {
+		return false
+	}
+	for _, m := range curlErrorCode.FindAllStringSubmatch(out, -1) {
+		switch m[1] {
+		case "18", "22", "23", "63":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // reconRunFailed classifies a tool result as a failed attempt. curlLike
@@ -153,6 +188,9 @@ func reconRunFailed(out string, curlLike bool) bool {
 	markers := reconToolFailureMarkers
 	if curlLike {
 		markers = reconHTTPLikeFailureMarkers
+		if curlFailedWithoutAnswer(l) {
+			return true
+		}
 	}
 	for _, m := range markers {
 		if strings.Contains(l, m) {
