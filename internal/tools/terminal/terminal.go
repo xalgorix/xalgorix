@@ -546,7 +546,10 @@ func flagCaseMode(flag string) string {
 // appendCommandArg adds arg to the end of a simple command's arguments. It is
 // inserted before a trailing "# comment" (where the shell would ignore it) and
 // before closing parens that belong to an enclosing subshell, e.g. the ")" of
-// "(cd dir && ffuf ...)".
+// "(cd dir && ffuf ...)". When the whole simple command is one subshell, as in
+// "(curl -s URL) 2>&1", arg goes inside it: after the ")" it is a shell syntax
+// error. When a "--" ends the command's options, arg goes before it: after it
+// the command reads arg as an operand, and curl requests it as a URL.
 func appendCommandArg(command string, arg string) string {
 	if strings.TrimSpace(command) == "" {
 		return command
@@ -563,7 +566,118 @@ func appendCommandArg(command string, arg string) string {
 	if strings.TrimSpace(body) == "" {
 		return command
 	}
+	if open, closing, ok := wrappingSubshell(body); ok {
+		return command[:open+1] + appendCommandArg(command[open+1:closing], arg) + command[closing:]
+	}
+	if idx := endOfOptionsIndex(body); idx >= 0 {
+		return command[:idx] + arg + " " + command[idx:]
+	}
 	return command[:insertAt] + " " + arg + command[insertAt:]
+}
+
+var (
+	// subshellLeadRE matches what may come before the "(" of a simple command
+	// that is one subshell: blanks, "!", "{", "time", "time -p" and the
+	// keywords that start a loop body or a branch ("do (curl ...) &").
+	subshellLeadRE = regexp.MustCompile(`^[ \t]*(?:(?:!|\{|time|time[ \t]+-p|do|then|else|elif|if|while|until)[ \t]+)*$`)
+	// redirectionsOnlyRE matches what may come after its ")": redirections
+	// such as 2>&1, >/dev/null or > "out file", and nothing else.
+	redirectionsOnlyRE = regexp.MustCompile(`^(?:[ \t]*[0-9]*(?:&>>?|>>?|>&|<&|<<<|<<-?|<|>\|)[ \t]*(?:"[^"]*"|'[^']*'|[^ \t;&|()<>"'])+)*[ \t]*$`)
+)
+
+// wrappingSubshell returns the offsets of the "(" and ")" of a subshell that
+// a whole simple command is wrapped in, as in "(curl -s URL) 2>&1" or
+// "time (ffuf ...)".
+func wrappingSubshell(simple string) (open, closing int, ok bool) {
+	open = strings.IndexByte(simple, '(')
+	if open < 0 || !subshellLeadRE.MatchString(simple[:open]) {
+		return 0, 0, false
+	}
+	closing = matchingParen(simple, open)
+	if closing < 0 || !redirectionsOnlyRE.MatchString(simple[closing+1:]) {
+		return 0, 0, false
+	}
+	return open, closing, true
+}
+
+// matchingParen returns the offset of the unquoted ")" that closes the "(" at
+// s[open], or -1.
+func matchingParen(s string, open int) int {
+	var quote byte
+	escaped := false
+	depth := 0
+	for i := open; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// endOfOptionsIndex returns the offset of an unquoted "--" word that comes
+// after the invoked command's name in simple, or -1. Words after it are
+// operands. A "--" before the name belongs to a wrapper ("sudo -- curl ...")
+// and is skipped.
+func endOfOptionsIndex(simple string) int {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(simple); i++ {
+		c := simple[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c != '-' || !strings.HasPrefix(simple[i:], "--") {
+			continue
+		}
+		if i > 0 && simple[i-1] != ' ' && simple[i-1] != '\t' {
+			continue
+		}
+		if j := i + 2; j < len(simple) && simple[j] != ' ' && simple[j] != '\t' {
+			continue
+		}
+		if _, word, _ := parseInvokedCommand(simple[:i]); word != "" {
+			return i
+		}
+	}
+	return -1
 }
 
 // unmatchedClosingParens counts unquoted ")" with no matching "(" in s.
