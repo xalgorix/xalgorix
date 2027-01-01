@@ -641,7 +641,7 @@ func forEachUnquoted(s string, start int, visit func(i int, c byte) bool) {
 			i = quotedEnd(s, i)
 		case c == '$' && i+1 < len(s) && s[i+1] == '{':
 			report = 0
-			i = braceEnd(s, i+1, false)
+			i = braceEnd(s, i+1)
 		}
 		if !visit(i, report) {
 			return
@@ -651,23 +651,23 @@ func forEachUnquoted(s string, start int, visit func(i int, c byte) bool) {
 
 // braceEnd returns the offset of the "}" that closes the "${" whose "{" is
 // at s[i], or the last offset of s. Quoted text, substitutions and nested
-// expansions inside it are skipped. Single quotes quote only when the
-// expansion is not itself inside "..." (inDouble), where they are literal.
-func braceEnd(s string, i int, inDouble bool) int {
+// expansions inside it are skipped. Single quotes pair inside it even when
+// the expansion is itself inside "...", as bash parses "${U:-'a b'}".
+func braceEnd(s string, i int) int {
 	depth := 0
 	for j := i; j < len(s); j++ {
 		c := s[j]
 		switch {
 		case c == '\\':
 			j++
-		case c == '"' || (!inDouble && (c == '\'' || (c == '$' && j+1 < len(s) && s[j+1] == '\''))):
+		case c == '"' || c == '\'' || (c == '$' && j+1 < len(s) && s[j+1] == '\''):
 			j = quotedEnd(s, j)
 		case c == '`':
 			j = backtickEnd(s, j)
 		case c == '$' && j+1 < len(s) && s[j+1] == '(':
 			j = substitutionEnd(s, j+1)
 		case c == '$' && j+1 < len(s) && s[j+1] == '{':
-			j = braceEnd(s, j+1, inDouble)
+			j = braceEnd(s, j+1)
 		case c == '{':
 			depth++
 		case c == '}':
@@ -710,7 +710,7 @@ func quotedEnd(s string, i int) int {
 			case s[j] == '$' && j+1 < len(s) && s[j+1] == '(':
 				j = substitutionEnd(s, j+1)
 			case s[j] == '$' && j+1 < len(s) && s[j+1] == '{':
-				j = braceEnd(s, j+1, true)
+				j = braceEnd(s, j+1)
 			}
 		}
 	}
@@ -731,7 +731,7 @@ func substitutionEnd(s string, i int) int {
 		case c == '`':
 			j = backtickEnd(s, j)
 		case c == '$' && j+1 < len(s) && s[j+1] == '{':
-			j = braceEnd(s, j+1, false)
+			j = braceEnd(s, j+1)
 		case c == '(':
 			depth++
 		case c == ')':

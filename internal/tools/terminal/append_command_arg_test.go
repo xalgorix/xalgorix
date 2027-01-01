@@ -81,7 +81,8 @@ func TestAppendCommandArgPlacement(t *testing.T) {
 		{"paren in a prefix pattern", "curl -s http://t/${p#)} -o out", "curl -s http://t/${p#)} -o out --flag 1"},
 		{"paren in a replacement pattern", "curl -s http://t/${p//)/%29} -o out", "curl -s http://t/${p//)/%29} -o out --flag 1"},
 		{"nested quotes in a quoted default", `curl -s "${U:-"a -- b"}" http://t/`, `curl -s "${U:-"a -- b"}" http://t/ --flag 1`},
-		{"single quote in a quoted default is literal", `curl -s "${U:-it's}" -- http://t/`, `curl -s "${U:-it's}" --flag 1 -- http://t/`},
+		{"single quotes pair in a quoted default", `curl -s "${U:-'a b'}" -- http://t/`, `curl -s "${U:-'a b'}" --flag 1 -- http://t/`},
+		{"double quote inside single quotes in a quoted default", `curl -s "${U:-'x"y'}" -- http://t/`, `curl -s "${U:-'x"y'}" --flag 1 -- http://t/`},
 		{"subshell in a brace group", "{ (curl -s http://t/) }", "{ (curl -s http://t/ --flag 1) }"},
 		{"quoted case pattern with a blank", `  "curl x") curl -s http://t/`, `  "curl x") curl -s http://t/ --flag 1`},
 		// A ")" closing a substitution opened earlier, with the outer command going on.
@@ -197,6 +198,8 @@ func TestCapHTTPRequestTimeoutKeepsShellSyntax(t *testing.T) {
 		"{ (curl -s http://t/) }",
 		"case x in\n  \"curl x\") curl -s http://t/ ;;\nesac",
 		"(cd /tmp && curl -s http://t/${p//)/%29}) 2>&1",
+		`curl -s "${U:-'a b'}" -- http://t/`,
+		`curl -s "${U:-'x"y'}" -- http://t/`,
 	} {
 		if err := exec.Command("bash", "-n", "-c", command).Run(); err != nil {
 			t.Fatalf("precondition: %q does not parse: %v", command, err)
