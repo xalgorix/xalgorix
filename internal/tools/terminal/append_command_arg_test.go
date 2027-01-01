@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
@@ -75,6 +76,14 @@ func TestAppendCommandArgPlacement(t *testing.T) {
 		{"escaped quote in double quotes", `curl -s -d "a\" -- b" http://t/`, `curl -s -d "a\" -- b" http://t/ --flag 1`},
 		{"paren in nested quotes inside a subshell", `(curl -s -d "$(printf '%s' ")")" http://t/) 2>&1`, `(curl -s -d "$(printf '%s' ")")" http://t/ --flag 1) 2>&1`},
 		{"double dash in a parameter default", "curl -s ${U:- -- } http://t/", "curl -s ${U:- -- } http://t/ --flag 1"},
+		// A ")" inside ${...} closes nothing.
+		{"paren in a suffix pattern", "curl -s http://t/${p%)}", "curl -s http://t/${p%)} --flag 1"},
+		{"paren in a prefix pattern", "curl -s http://t/${p#)} -o out", "curl -s http://t/${p#)} -o out --flag 1"},
+		{"paren in a replacement pattern", "curl -s http://t/${p//)/%29} -o out", "curl -s http://t/${p//)/%29} -o out --flag 1"},
+		{"nested quotes in a quoted default", `curl -s "${U:-"a -- b"}" http://t/`, `curl -s "${U:-"a -- b"}" http://t/ --flag 1`},
+		{"single quote in a quoted default is literal", `curl -s "${U:-it's}" -- http://t/`, `curl -s "${U:-it's}" --flag 1 -- http://t/`},
+		{"subshell in a brace group", "{ (curl -s http://t/) }", "{ (curl -s http://t/ --flag 1) }"},
+		{"quoted case pattern with a blank", `  "curl x") curl -s http://t/`, `  "curl x") curl -s http://t/ --flag 1`},
 		// A ")" closing a substitution opened earlier, with the outer command going on.
 		{"process substitution closed before another", " curl -s http://t/a) <(curl -s http://t/b)", " curl -s http://t/a --flag 1) <(curl -s http://t/b)"},
 		{"command substitution closed before more words", " curl -s http://t/a) more", " curl -s http://t/a --flag 1) more"},
@@ -130,11 +139,31 @@ func TestCapRewritesPlaceFlagsInsideSubshells(t *testing.T) {
 			`curl -s -d "$(printf '{"q":"%s"}' "1 OR 1=1 -- ")" http://t/ --connect-timeout 10 --max-time 180 --show-error`},
 		{"quoted assigned substitution", CapHTTPRequestTimeout(`x="$( curl -s http://t/ )"; echo "$x"`),
 			`x="$( curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error )"; echo "$x"`},
+		{"URL trimmed of a paren in a loop", CapHTTPRequestTimeout("for u in $(cat urls.txt); do curl -s ${u%)}; done"),
+			"for u in $(cat urls.txt); do curl -s ${u%)} --connect-timeout 10 --max-time 180 --show-error; done"},
+		{"paren pattern inside a multi-command subshell", CapHTTPRequestTimeout("(cd . && curl -s http://t/${p//)/%29}) 2>&1"),
+			"(cd . && curl -s http://t/${p//)/%29} --connect-timeout 10 --max-time 180 --show-error) 2>&1"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
 			t.Errorf("%s\n got: %q\nwant: %q", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+// Deeply nested or unclosed subshells, which only a pathological command has,
+// must not make the rewrite slow: every level looked into rescans the command.
+func TestAppendCommandArgPathologicalNestingIsFast(t *testing.T) {
+	unclosed := strings.Repeat("( ", 16*1024) + "curl -s http://t/"
+	balanced := strings.Repeat("( ", 8*1024) + "curl -s http://t/" + strings.Repeat(" )", 8*1024)
+	start := time.Now()
+	for _, command := range []string{unclosed, balanced} {
+		if got := appendCommandArg(command, "--flag 1"); !strings.Contains(got, "--flag 1") {
+			t.Fatalf("flag dropped from a %d-byte command", len(command))
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("rewriting took %s", elapsed)
 	}
 }
 
@@ -165,6 +194,9 @@ func TestCapHTTPRequestTimeoutKeepsShellSyntax(t *testing.T) {
 		"if (curl -s http://t/) then echo up; fi",
 		"while (curl -s http://t/) do break; done",
 		"for u in a; do (curl -s http://t/$u) done",
+		"{ (curl -s http://t/) }",
+		"case x in\n  \"curl x\") curl -s http://t/ ;;\nesac",
+		"(cd /tmp && curl -s http://t/${p//)/%29}) 2>&1",
 	} {
 		if err := exec.Command("bash", "-n", "-c", command).Run(); err != nil {
 			t.Fatalf("precondition: %q does not parse: %v", command, err)
