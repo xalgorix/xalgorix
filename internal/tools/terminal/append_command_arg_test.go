@@ -45,6 +45,27 @@ func TestAppendCommandArgPlacement(t *testing.T) {
 		{"double dash in a URL is data", "curl -s http://t/?q=--", "curl -s http://t/?q=-- --flag 1"},
 		{"long option is not end of options", "curl -s --compressed http://t/", "curl -s --compressed http://t/ --flag 1"},
 		{"double dash in a comment", "curl -s http://t/ # -- note", "curl -s http://t/ --flag 1 # -- note"},
+		// A "--" of a command the tool's arguments run is not the tool's.
+		{"double dash in a command substitution", "nuclei -u http://t/ -H Cookie:$(cat -- c.txt)", "nuclei -u http://t/ -H Cookie:$(cat -- c.txt) --flag 1"},
+		{"double dash in a process substitution", "ffuf -w <(grep -v -- '^#' w.txt) -u http://t/FUZZ", "ffuf -w <(grep -v -- '^#' w.txt) -u http://t/FUZZ --flag 1"},
+		{"double dash in backticks", "curl -s -H X-Tok:`cat -- tok` http://t/", "curl -s -H X-Tok:`cat -- tok` http://t/ --flag 1"},
+		{"double dash in a substitution that is the URL", "curl -s $(printf -- 'http://t/')", "curl -s $(printf -- 'http://t/') --flag 1"},
+		{"double dash after a substitution", "curl -s -b $(cat -- c.txt) -- http://t/", "curl -s -b $(cat -- c.txt) --flag 1 -- http://t/"},
+		{"escaped blank before double dash", `curl -s -G -d q=a\ -- http://t/`, `curl -s -G -d q=a\ -- http://t/ --flag 1`},
+		{"here-string double dash", "curl -s http://t/ <<< --", "curl -s http://t/ <<< -- --flag 1"},
+		{"ANSI-C quoted text", `curl -s -H $'X: \'' -d ' -- ' http://t/`, `curl -s -H $'X: \'' -d ' -- ' http://t/ --flag 1`},
+		{"double dash after a line continuation", "curl -s \\\n-- http://t/", "curl -s \\\n--flag 1 -- http://t/"},
+		// The end of a subshell that opened in an earlier simple command.
+		{"enclosing paren with redirections", " curl -s http://t/) 2>&1", " curl -s http://t/ --flag 1) 2>&1"},
+		{"enclosing parens with redirections between", " curl -s http://t/) 2>&1 )", " curl -s http://t/ --flag 1) 2>&1 )"},
+		{"case pattern is not an enclosing paren", "  curl) curl -s http://t/", "  curl) curl -s http://t/ --flag 1"},
+		{"parenthesised case pattern is not a subshell", "  (curl) curl -s http://t/", "  (curl) curl -s http://t/ --flag 1"},
+		{"subshell inside one that closes later", "( (curl -s http://t/) ", "( (curl -s http://t/ --flag 1) "},
+		{"ANSI-C quote inside a subshell", `(curl -s $'it\'s' http://t/) 2>&1`, `(curl -s $'it\'s' http://t/ --flag 1) 2>&1`},
+		// The command runs inside an assigned substitution.
+		{"assigned command substitution", "x=$( curl -s http://t/ )", "x=$( curl -s http://t/ --flag 1 )"},
+		{"assigned backticks", "x=` curl -s http://t/ `", "x=` curl -s http://t/ --flag 1 `"},
+		{"assignments before it", "a=1 x=$( curl -s http://t/ ) 2>/dev/null", "a=1 x=$( curl -s http://t/ --flag 1 ) 2>/dev/null"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,6 +90,22 @@ func TestCapRewritesPlaceFlagsInsideSubshells(t *testing.T) {
 			"(ffuf -u http://t/FUZZ -w w.txt -maxtime 180 -noninteractive) 2>&1 | tail -5"},
 		{"multi-command subshell keeps working", CapHTTPRequestTimeout("(cd d && curl -s http://t/)"),
 			"(cd d && curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error)"},
+		{"multi-command subshell with redirections", CapHTTPRequestTimeout("(cd d && curl -s http://t/) 2>&1 | head"),
+			"(cd d && curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error) 2>&1 | head"},
+		{"two requests in a subshell with redirections", CapHTTPRequestTimeout("(curl -s http://t/a; curl -s http://t/b) 2>&1"),
+			"(curl -s http://t/a --connect-timeout 10 --max-time 180 --show-error; curl -s http://t/b --connect-timeout 10 --max-time 180 --show-error) 2>&1"},
+		{"subshell inside a multi-command subshell", CapHTTPRequestTimeout("( (curl -s http://t/) && echo ok )"),
+			"( (curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error) && echo ok )"},
+		{"ffuf wordlist from a process substitution", CapDirbusterRuntime("ffuf -w <(grep -v -- '^#' w.txt) -u http://t/FUZZ"),
+			"ffuf -w <(grep -v -- '^#' w.txt) -u http://t/FUZZ -maxtime 180 -noninteractive"},
+		{"curl cookie from a command substitution", CapHTTPRequestTimeout("curl -s -b $(cat -- c.txt) http://t/"),
+			"curl -s -b $(cat -- c.txt) http://t/ --connect-timeout 10 --max-time 180 --show-error"},
+		{"curl in an assigned substitution", CapHTTPRequestTimeout("x=$( curl -s http://t/ ); echo \"$x\""),
+			"x=$( curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error ); echo \"$x\""},
+		{"parenthesised case pattern", CapHTTPRequestTimeout("case x in\n  (curl) curl -s http://t/ ;;\nesac"),
+			"case x in\n  (curl) curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error ;;\nesac"},
+		{"case pattern", CapHTTPRequestTimeout("case x in\n  curl) curl -s http://t/ ;;\nesac"),
+			"case x in\n  curl) curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error ;;\nesac"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -94,6 +131,11 @@ func TestCapHTTPRequestTimeoutKeepsShellSyntax(t *testing.T) {
 		"(curl -s -- http://t/) 2>&1",
 		"(cd /tmp && curl -s http://t/; curl -s http://t/b) | sort",
 		"for u in a b; do (curl -s http://t/$u) & done; wait",
+		"(cd /tmp && curl -s http://t/) 2>&1 | head",
+		"(curl -s http://t/a; curl -s http://t/b) 2>&1",
+		"( (curl -s http://t/) && echo ok )",
+		"case x in\n  (curl) curl -s http://t/ ;;\nesac",
+		`(curl -s $'it\'s' http://t/) 2>&1`,
 	} {
 		if err := exec.Command("bash", "-n", "-c", command).Run(); err != nil {
 			t.Fatalf("precondition: %q does not parse: %v", command, err)
@@ -135,13 +177,23 @@ func TestRunShellCurlInSubshellAndAfterEndOfOptions(t *testing.T) {
 		"(curl -s " + srv.URL + "/) 2>&1",
 		"curl -s -- " + srv.URL + "/",
 		"(curl -s -- " + srv.URL + "/) 2>&1 | head -5",
+		"(cd . && curl -s " + srv.URL + "/) 2>&1 | head -5",
+		"x=$( curl -s " + srv.URL + "/ ); echo \"got:$x\"",
 	} {
+		// Check the rewrite before running it: with the flags after "--",
+		// curl tries "10" and "180" as hosts without a connect timeout and
+		// the command hangs for minutes instead of failing.
+		rewritten := CapHTTPRequestTimeout(command)
+		if i := strings.LastIndex(rewritten, " -- "); i >= 0 && strings.Contains(rewritten[i:], "--connect-timeout") {
+			t.Errorf("%s: flags placed after --: %s", command, rewritten)
+			continue
+		}
 		hits.Store(0)
 		out, _ := runShellInternal(sc.ID, command)
 		if !strings.Contains(out, "PONG-BODY") {
 			t.Errorf("%s: body missing from output:\n%s", command, out)
 		}
-		if strings.Contains(out, "syntax error") || strings.Contains(out, "curl: (") {
+		if strings.Contains(out, "syntax error") || strings.Contains(out, "curl: (") || strings.Contains(out, "command not found") {
 			t.Errorf("%s: the rewritten command failed:\n%s", command, out)
 		}
 		if n := hits.Load(); n != 1 {
