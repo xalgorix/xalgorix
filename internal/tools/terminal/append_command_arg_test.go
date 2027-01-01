@@ -66,6 +66,24 @@ func TestAppendCommandArgPlacement(t *testing.T) {
 		{"assigned command substitution", "x=$( curl -s http://t/ )", "x=$( curl -s http://t/ --flag 1 )"},
 		{"assigned backticks", "x=` curl -s http://t/ `", "x=` curl -s http://t/ --flag 1 `"},
 		{"assignments before it", "a=1 x=$( curl -s http://t/ ) 2>/dev/null", "a=1 x=$( curl -s http://t/ --flag 1 ) 2>/dev/null"},
+		{"quoted assigned substitution", `x="$( curl -s http://t/ )"`, `x="$( curl -s http://t/ --flag 1 )"`},
+		{"variable in an earlier assignment", "a=$HOME b=${HOME}x x=$( curl -s http://t/ )", "a=$HOME b=${HOME}x x=$( curl -s http://t/ --flag 1 )"},
+		{"command after the assignment", "x=$( curl -s http://t/a ) curl -s http://t/b", "x=$( curl -s http://t/a ) curl -s http://t/b --flag 1"},
+		// Quoted text nests: quotes inside "$(...)" do not end the string.
+		{"double dash in nested quotes", `curl -s -d "$(printf '{"q":"%s"}' "1 -- x")" http://t/`, `curl -s -d "$(printf '{"q":"%s"}' "1 -- x")" http://t/ --flag 1`},
+		{"double dash in a quoted substitution", `curl -s -H "X: $(echo " -- ")" http://t/`, `curl -s -H "X: $(echo " -- ")" http://t/ --flag 1`},
+		{"escaped quote in double quotes", `curl -s -d "a\" -- b" http://t/`, `curl -s -d "a\" -- b" http://t/ --flag 1`},
+		{"paren in nested quotes inside a subshell", `(curl -s -d "$(printf '%s' ")")" http://t/) 2>&1`, `(curl -s -d "$(printf '%s' ")")" http://t/ --flag 1) 2>&1`},
+		{"double dash in a parameter default", "curl -s ${U:- -- } http://t/", "curl -s ${U:- -- } http://t/ --flag 1"},
+		// A ")" closing a substitution opened earlier, with the outer command going on.
+		{"process substitution closed before another", " curl -s http://t/a) <(curl -s http://t/b)", " curl -s http://t/a --flag 1) <(curl -s http://t/b)"},
+		{"command substitution closed before more words", " curl -s http://t/a) more", " curl -s http://t/a --flag 1) more"},
+		{"enclosing paren before a brace", " curl -s http://t/) }", " curl -s http://t/ --flag 1) }"},
+		{"enclosing paren before a brace, no arguments", " curl) }", " curl --flag 1) }"},
+		{"double dash in backticks in double quotes", "curl -s -H \"X: `echo \" -- \"`\" http://t/", "curl -s -H \"X: `echo \" -- \"`\" http://t/ --flag 1"},
+		// A keyword may follow a subshell condition or body.
+		{"subshell condition before then", "if (curl -s http://t/) then echo up", "if (curl -s http://t/ --flag 1) then echo up"},
+		{"subshell condition before do", "while (curl -s http://t/) do break", "while (curl -s http://t/ --flag 1) do break"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +124,12 @@ func TestCapRewritesPlaceFlagsInsideSubshells(t *testing.T) {
 			"case x in\n  (curl) curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error ;;\nesac"},
 		{"case pattern", CapHTTPRequestTimeout("case x in\n  curl) curl -s http://t/ ;;\nesac"),
 			"case x in\n  curl) curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error ;;\nesac"},
+		{"two process substitutions", CapHTTPRequestTimeout("diff <(cd . && curl -s http://t/a) <(curl -s http://t/b)"),
+			"diff <(cd . && curl -s http://t/a --connect-timeout 10 --max-time 180 --show-error) <(curl -s http://t/b)"},
+		{"JSON body with a SQL comment", CapHTTPRequestTimeout(`curl -s -d "$(printf '{"q":"%s"}' "1 OR 1=1 -- ")" http://t/`),
+			`curl -s -d "$(printf '{"q":"%s"}' "1 OR 1=1 -- ")" http://t/ --connect-timeout 10 --max-time 180 --show-error`},
+		{"quoted assigned substitution", CapHTTPRequestTimeout(`x="$( curl -s http://t/ )"; echo "$x"`),
+			`x="$( curl -s http://t/ --connect-timeout 10 --max-time 180 --show-error )"; echo "$x"`},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -136,6 +160,11 @@ func TestCapHTTPRequestTimeoutKeepsShellSyntax(t *testing.T) {
 		"( (curl -s http://t/) && echo ok )",
 		"case x in\n  (curl) curl -s http://t/ ;;\nesac",
 		`(curl -s $'it\'s' http://t/) 2>&1`,
+		"diff <(cd /tmp && curl -s http://t/a) <(curl -s http://t/b)",
+		"{ (cd /tmp && curl -s http://t/) }",
+		"if (curl -s http://t/) then echo up; fi",
+		"while (curl -s http://t/) do break; done",
+		"for u in a; do (curl -s http://t/$u) done",
 	} {
 		if err := exec.Command("bash", "-n", "-c", command).Run(); err != nil {
 			t.Fatalf("precondition: %q does not parse: %v", command, err)
@@ -179,6 +208,7 @@ func TestRunShellCurlInSubshellAndAfterEndOfOptions(t *testing.T) {
 		"(curl -s -- " + srv.URL + "/) 2>&1 | head -5",
 		"(cd . && curl -s " + srv.URL + "/) 2>&1 | head -5",
 		"x=$( curl -s " + srv.URL + "/ ); echo \"got:$x\"",
+		"x=\"$( curl -s " + srv.URL + "/ )\"; echo \"got:$x\"",
 	} {
 		// Check the rewrite before running it: with the flags after "--",
 		// curl tries "10" and "180" as hosts without a connect timeout and

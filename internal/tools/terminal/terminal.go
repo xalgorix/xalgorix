@@ -592,34 +592,30 @@ var (
 	// redirectionsOnlyRE matches what may come after its ")": redirections
 	// and nothing else.
 	redirectionsOnlyRE = regexp.MustCompile(`^(?:` + redirectionPattern + `)*[ \t]*$`)
+	// keywordAfterSubshellRE matches a ")" followed by a keyword that ends a
+	// condition or a body, as in "if (curl ...) then echo up" or
+	// "while (curl ...) do break".
+	keywordAfterSubshellRE = regexp.MustCompile(`^(?:` + redirectionPattern + `)*[ \t]*(?:then|do|else|fi|done)(?:[ \t]|$)`)
 	// closersOnlyRE matches the end of a simple command inside a subshell
-	// that opened in an earlier one: ")" and redirections, as in the
+	// that opened in an earlier one: ")", a "}" and redirections, as in the
 	// "curl URL) 2>&1" end of "(cd d && curl URL) 2>&1".
-	closersOnlyRE = regexp.MustCompile(`^(?:[ \t]*\)|` + redirectionPattern + `)*[ \t]*$`)
+	closersOnlyRE = regexp.MustCompile(`^(?:[ \t]*[)}]|` + redirectionPattern + `)*[ \t]*$`)
 	// assignedSubstitutionRE matches assignments whose last value opens a
-	// command substitution, as in `x=$( curl ...)` or "x=` curl ...`". The
-	// submatch is the "$(" or backtick.
-	assignedSubstitutionRE = regexp.MustCompile("^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*\\+?=(?:\"[^\"]*\"|'[^']*'|[^ \t\"'$`()\\\\])*[ \t]+)*[A-Za-z_][A-Za-z0-9_]*\\+?=(\\$\\(|`)")
+	// command substitution, as in `x=$( curl ...)`, `x="$( curl ...)"` or
+	// "x=` curl ...`". Submatch 1 is a double quote before it, submatch 2 the
+	// "$(" or backtick.
+	assignedSubstitutionRE = regexp.MustCompile("^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*\\+?=(?:\"[^\"]*\"|'[^']*'|\\$\\{[^}]*\\}|\\$[A-Za-z_][A-Za-z0-9_]*|[^ \t\"'$`()\\\\])*[ \t]+)*[A-Za-z_][A-Za-z0-9_]*\\+?=(\"?)(\\$\\(|`)")
 )
 
 // forEachUnquoted calls visit with the offset and byte of every byte of s from
 // start on that is neither quoted ('...', "...", $'...') nor backslash-escaped,
-// until visit returns false. A quote or an escape is reported once as byte 0,
-// a part of a word. An escaped newline, which joins two lines, is reported as
-// a blank.
+// until visit returns false. Quoted text, including any $(...) or backticks
+// inside "...", and an escaped byte are each reported once as byte 0, a part
+// of a word. An escaped newline, which joins two lines, is reported as a
+// blank.
 func forEachUnquoted(s string, start int, visit func(i int, c byte) bool) {
-	var quote byte // '\'', '"', or '$' for $'...'
 	for i := start; i < len(s); i++ {
 		c := s[i]
-		if quote != 0 {
-			switch {
-			case c == '\\' && quote != '\'':
-				i++
-			case quote == '$' && c == '\'', quote != '$' && c == quote:
-				quote = 0
-			}
-			continue
-		}
 		report := c
 		switch {
 		case c == '\\':
@@ -628,16 +624,87 @@ func forEachUnquoted(s string, start int, visit func(i int, c byte) bool) {
 				report = ' '
 			}
 			i++
-		case c == '\'' || c == '"':
-			quote, report = c, 0
-		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
-			quote, report = '$', 0
-			i++
+		case c == '\'' || c == '"' || (c == '$' && i+1 < len(s) && s[i+1] == '\''):
+			report = 0
+			i = quotedEnd(s, i)
 		}
 		if !visit(i, report) {
 			return
 		}
 	}
+}
+
+// quotedEnd returns the offset of the quote that closes the quoted text
+// opened at s[i] ('...', "..." or $'...'), or the last offset of s when it is
+// not closed. In "..." it skips $(...) and backticks, whose own quotes nest.
+func quotedEnd(s string, i int) int {
+	switch s[i] {
+	case '\'':
+		if j := strings.IndexByte(s[i+1:], '\''); j >= 0 {
+			return i + 1 + j
+		}
+	case '$':
+		for j := i + 2; j < len(s); j++ {
+			switch s[j] {
+			case '\\':
+				j++
+			case '\'':
+				return j
+			}
+		}
+	default:
+		for j := i + 1; j < len(s); j++ {
+			switch {
+			case s[j] == '\\':
+				j++
+			case s[j] == '"':
+				return j
+			case s[j] == '`':
+				j = backtickEnd(s, j)
+			case s[j] == '$' && j+1 < len(s) && s[j+1] == '(':
+				j = substitutionEnd(s, j+1)
+			}
+		}
+	}
+	return len(s) - 1
+}
+
+// substitutionEnd returns the offset of the ")" that closes the "(" at s[i],
+// skipping quoted text and backticks, or the last offset of s.
+func substitutionEnd(s string, i int) int {
+	depth := 0
+	for j := i; j < len(s); j++ {
+		c := s[j]
+		switch {
+		case c == '\\':
+			j++
+		case c == '\'' || c == '"' || (c == '$' && j+1 < len(s) && s[j+1] == '\''):
+			j = quotedEnd(s, j)
+		case c == '`':
+			j = backtickEnd(s, j)
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return j
+			}
+		}
+	}
+	return len(s) - 1
+}
+
+// backtickEnd returns the offset of the backtick that closes the one at s[i],
+// or the last offset of s.
+func backtickEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '`':
+			return j
+		}
+	}
+	return len(s) - 1
 }
 
 // matchingParen returns the offset of the unquoted ")" that closes the "(" at
@@ -661,9 +728,12 @@ func matchingParen(s string, open int) int {
 }
 
 // enclosingCloseIndex returns the offset of the first unquoted ")" of s that
-// has no "(" before it in s, when only more ")" and redirections follow it.
-// That ")" closes a subshell opened in an earlier simple command. It returns
-// -1 otherwise.
+// has no "(" before it in s. That ")" closes a subshell or substitution that
+// opened in an earlier simple command. It is returned when only more ")",
+// "}" and redirections follow it, or when the command has arguments before
+// it, as in the "curl -s URL) <(curl URL2)" end of
+// "diff <(cd d && curl -s URL) <(curl URL2)". A case pattern ("curl) ...")
+// has no arguments before its ")". It returns -1 otherwise.
 func enclosingCloseIndex(s string) int {
 	depth, found := 0, -1
 	forEachUnquoted(s, 0, func(i int, c byte) bool {
@@ -679,10 +749,16 @@ func enclosingCloseIndex(s string) int {
 		}
 		return true
 	})
-	if found < 0 || !closersOnlyRE.MatchString(s[found:]) {
+	if found < 0 {
 		return -1
 	}
-	return found
+	if closersOnlyRE.MatchString(s[found:]) {
+		return found
+	}
+	if _, word, args := parseInvokedCommand(s[:found]); word != "" && len(args) > 0 {
+		return found
+	}
+	return -1
 }
 
 // wrappingSubshell returns the offsets of the "(" and ")" of a subshell that
@@ -699,7 +775,7 @@ func wrappingSubshell(simple string) (open, closing int, ok bool) {
 			return 0, 0, false
 		}
 		if closing = matchingParen(simple, open); closing >= 0 {
-			if !redirectionsOnlyRE.MatchString(simple[closing+1:]) {
+			if tail := simple[closing+1:]; !redirectionsOnlyRE.MatchString(tail) && !keywordAfterSubshellRE.MatchString(tail) {
 				return 0, 0, false
 			}
 			return open, closing, true
@@ -711,19 +787,21 @@ func wrappingSubshell(simple string) (open, closing int, ok bool) {
 
 // assignedSubstitution returns the offsets of the opening "(" or backtick and
 // the closing ")" or backtick of a command substitution that a simple command
-// assigns, as in `x=$( curl -s URL )`. The command runs inside it, so an
-// argument appended after it would run as a command of its own.
+// assigns, as in `x=$( curl -s URL )` or `x="$( curl -s URL )"`. The command
+// runs inside it, so an argument appended after it would run as a command of
+// its own.
 func assignedSubstitution(simple string) (open, closing int, ok bool) {
 	m := assignedSubstitutionRE.FindStringSubmatchIndex(simple)
 	if m == nil {
 		return 0, 0, false
 	}
+	quoted := m[3] > m[2]
 	closing = -1
-	if simple[m[2]] == '$' {
-		open = m[2] + 1
+	if simple[m[4]] == '$' {
+		open = m[4] + 1
 		closing = matchingParen(simple, open)
 	} else {
-		open = m[2]
+		open = m[4]
 		forEachUnquoted(simple, open+1, func(i int, c byte) bool {
 			if c == '`' {
 				closing = i
@@ -732,7 +810,17 @@ func assignedSubstitution(simple string) (open, closing int, ok bool) {
 			return true
 		})
 	}
-	if closing < 0 || !redirectionsOnlyRE.MatchString(simple[closing+1:]) {
+	if closing < 0 {
+		return 0, 0, false
+	}
+	tail := closing + 1
+	if quoted {
+		if tail >= len(simple) || simple[tail] != '"' {
+			return 0, 0, false
+		}
+		tail++
+	}
+	if !redirectionsOnlyRE.MatchString(simple[tail:]) {
 		return 0, 0, false
 	}
 	return open, closing, true
@@ -741,11 +829,12 @@ func assignedSubstitution(simple string) (open, closing int, ok bool) {
 // endOfOptionsIndex returns the offset of a "--" word that comes after the
 // invoked command's name in simple, or -1. Words after it are operands. These
 // are not the command's "--": a quoted or escaped one, one inside $(...),
-// <(...) or backticks, one after a redirection operator (<<< --), and one
-// before the name, which belongs to a wrapper ("sudo -- curl ...").
+// <(...), backticks or ${...}, one after a redirection operator (<<< --), and
+// one before the name, which belongs to a wrapper ("sudo -- curl ...").
 func endOfOptionsIndex(simple string) int {
 	wordStart := true
-	depth := 0 // open $(, <( and >( substitutions
+	depth := 0  // open $(, <( and >( substitutions
+	braces := 0 // open ${ parameter expansions
 	backtick := false
 	found := -1
 	forEachUnquoted(simple, 0, func(i int, c byte) bool {
@@ -756,6 +845,14 @@ func endOfOptionsIndex(simple string) int {
 			wordStart = true
 		case '`':
 			backtick = !backtick
+		case '{':
+			if i > 0 && simple[i-1] == '$' {
+				braces++
+			}
+		case '}':
+			if braces > 0 {
+				braces--
+			}
 		case '(':
 			if depth > 0 || (i > 0 && strings.IndexByte("$<>", simple[i-1]) >= 0) {
 				depth++
@@ -767,7 +864,7 @@ func endOfOptionsIndex(simple string) int {
 				depth--
 			}
 		case '-':
-			if !atWordStart || depth > 0 || backtick || !strings.HasPrefix(simple[i:], "--") {
+			if !atWordStart || depth > 0 || braces > 0 || backtick || !strings.HasPrefix(simple[i:], "--") {
 				break
 			}
 			if j := i + 2; j < len(simple) && simple[j] != ' ' && simple[j] != '\t' && simple[j] != '\n' {
