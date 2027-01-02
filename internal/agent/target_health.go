@@ -84,7 +84,7 @@ func classNeedsRequestEvidence(class string) bool {
 		return false
 	}
 	switch def.ID {
-	case "auth", "auth-bypass", "business-logic", "mass-assignment", "nosqli", "privilege-escalation":
+	case "auth", "business-logic":
 		return false
 	}
 	return true
