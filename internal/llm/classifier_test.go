@@ -51,9 +51,9 @@ func TestClassifyError(t *testing.T) {
 			wantClass: ErrorClassAuth,
 		},
 		{
-			name:      "Generic Network Failure",
+			name:      "Network Failure",
 			rawErr:    `dial tcp 1.2.3.4:443: i/o timeout`,
-			wantClass: ErrorClassGeneric,
+			wantClass: ErrorClassUnavailable,
 		},
 	}
 

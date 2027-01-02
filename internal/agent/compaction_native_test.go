@@ -24,7 +24,7 @@ func TestCompactMessagesNativeToolCalls(t *testing.T) {
 		{Role: "tool", ToolCallID: "c2", Content: "error: connection reset by peer while probing /admin"},
 	}
 
-	digest := compactMessages(msgs)
+	digest := compactMessages(msgs, nil)
 
 	if !strings.Contains(digest, "http_request") || !strings.Contains(digest, "terminal_execute") {
 		t.Errorf("native tool tally missing from digest:\n%s", digest)
@@ -45,7 +45,7 @@ func TestCompactMessagesXMLDialectStillWorks(t *testing.T) {
 		{Role: "user", Content: "Reflected XSS found in the search parameter q on /results"},
 	}
 
-	digest := compactMessages(msgs)
+	digest := compactMessages(msgs, nil)
 
 	if !strings.Contains(digest, "sqlmap") {
 		t.Errorf("XML-dialect tool tally missing:\n%s", digest)

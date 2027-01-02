@@ -271,7 +271,7 @@ func (a *Agent) pruneMessages() {
 	cutoff := alignPruneCutoff(a.messages, len(a.messages)-keepRecent)
 
 	// Compact the pruned messages into a structured digest
-	digest := compactMessages(a.messages[1:cutoff]) // skip system prompt
+	digest := compactMessages(a.messages[1:cutoff], a.archivedOutput) // skip system prompt
 
 	pruned := make([]llm.Message, 0, len(a.messages)-cutoff+2)
 	pruned = append(pruned, a.messages[0]) // system prompt
@@ -279,7 +279,7 @@ func (a *Agent) pruneMessages() {
 	// Build continuation message with compacted history + notes
 	notesContext := notes.FormatForContextID(a.scanCtx.ID)
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("[CONTEXT PRUNED: %d older messages were compacted to save context space.]\n\n", cutoff-1))
+	sb.WriteString(fmt.Sprintf(prunedPrefix+" %d older messages were compacted to save context space.]\n\n", cutoff-1))
 	sb.WriteString("## Compacted History\n")
 	sb.WriteString(digest)
 	if notesContext != "" {
@@ -297,9 +297,7 @@ func (a *Agent) pruneMessages() {
 	// recent window itself can't re-flood the context (the digest above already
 	// preserves the structured takeaways of anything trimmed here).
 	for _, msg := range a.messages[cutoff:] {
-		if len(msg.Content) > maxRecentMsgBytes {
-			msg.Content = trimToValidUTF8(msg.Content, maxRecentMsgBytes) + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW — re-run with grep/head/jq to re-extract specific data if needed]"
-		}
+		msg.Content = trimRecentMessage(msg.Content)
 		pruned = append(pruned, msg)
 	}
 	a.messages = pruned
@@ -340,7 +338,7 @@ func (a *Agent) forcePruneMessages() {
 	cutoff := alignPruneCutoff(a.messages, len(a.messages)-keepRecent)
 
 	// ── Compact the pruned messages into a structured digest ──
-	digest := compactMessages(a.messages[1:cutoff]) // skip system prompt
+	digest := compactMessages(a.messages[1:cutoff], a.archivedOutput) // skip system prompt
 
 	pruned := make([]llm.Message, 0, keepRecent+2)
 	pruned = append(pruned, a.messages[0]) // system prompt
@@ -348,7 +346,7 @@ func (a *Agent) forcePruneMessages() {
 	// Build continuation with compacted history + saved notes
 	notesContext := notes.FormatForContextID(a.scanCtx.ID)
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("[CONTEXT COMPACTED: %d older messages were summarized to fit context window.]\n\n", cutoff-1))
+	sb.WriteString(fmt.Sprintf(compactedPrefix+" %d older messages were summarized to fit context window.]\n\n", cutoff-1))
 	sb.WriteString("## Compacted History\n")
 	sb.WriteString(digest)
 	if notesContext != "" {
@@ -361,9 +359,7 @@ func (a *Agent) forcePruneMessages() {
 
 	// Keep recent messages, but truncate any that are excessively long.
 	for _, msg := range a.messages[cutoff:] {
-		if len(msg.Content) > maxRecentMsgBytes {
-			msg.Content = trimToValidUTF8(msg.Content, maxRecentMsgBytes) + "\n\n[OUTPUT TRUNCATED TO FIT CONTEXT WINDOW]"
-		}
+		msg.Content = trimRecentMessage(msg.Content)
 		pruned = append(pruned, msg)
 	}
 
@@ -378,136 +374,6 @@ func (a *Agent) forcePruneMessages() {
 
 	log.Printf("[agent] Force-pruned message history: kept %d messages (was %d), compacted %d messages into digest, notes injected: %v",
 		len(a.messages), originalLen, cutoff-1, notesContext != "")
-}
-
-// compactMessages extracts a structured digest from a slice of messages.
-// Parses tool calls/results, findings, and endpoints to preserve the agent's
-// working memory without consuming excessive tokens.
-func compactMessages(msgs []llm.Message) string {
-	var sb strings.Builder
-	toolsRun := make(map[string]int)   // tool_name -> count
-	endpoints := make(map[string]bool) // unique endpoints/URLs seen
-	var findings []string              // key findings extracted
-	var errors []string                // errors encountered
-
-	for _, msg := range msgs {
-		content := msg.Content
-
-		// Extract tool calls and counts
-		if msg.Role == "assistant" {
-			// Native tool calls carry the invocation in structured fields, not
-			// the Content text (XALGORIX_NATIVE_TOOL_CALLS), so count them directly.
-			for _, tc := range msg.ToolCalls {
-				if name := strings.TrimSpace(tc.Function.Name); name != "" {
-					toolsRun[name]++
-				}
-			}
-			// XML-dialect tool calls appear inline as <function=tool_name>.
-			for _, line := range strings.Split(content, "\n") {
-				if after, ok := strings.CutPrefix(strings.TrimSpace(line), "<function="); ok {
-					if name := strings.TrimSuffix(after, ">"); name != "" {
-						toolsRun[name]++
-					}
-				}
-			}
-		}
-
-		// Extract tool results with findings. Native tool results arrive as
-		// role:"tool"; the XML dialect feeds them back as role:"user".
-		if msg.Role == "user" || msg.Role == "tool" {
-			// Look for vulnerability/finding indicators in tool results
-			lower := strings.ToLower(content)
-			if strings.Contains(lower, "vulnerability") || strings.Contains(lower, "injection") ||
-				strings.Contains(lower, "xss") || strings.Contains(lower, "sqli") ||
-				strings.Contains(lower, "rce") || strings.Contains(lower, "ssrf") ||
-				strings.Contains(lower, "idor") || strings.Contains(lower, "bypass") ||
-				strings.Contains(lower, "leak") || strings.Contains(lower, "exposed") {
-				// Extract first meaningful line as finding summary
-				for _, line := range strings.Split(content, "\n") {
-					line = strings.TrimSpace(line)
-					if len(line) > 20 && len(line) < 200 {
-						findings = append(findings, line)
-						break
-					}
-				}
-			}
-
-			// Extract error patterns
-			if strings.Contains(content, "error:") || strings.Contains(content, "Error:") {
-				for _, line := range strings.Split(content, "\n") {
-					if strings.Contains(line, "error") || strings.Contains(line, "Error") {
-						line = strings.TrimSpace(line)
-						if len(line) > 10 && len(line) < 150 {
-							errors = append(errors, line)
-							break
-						}
-					}
-				}
-			}
-		}
-
-		// Extract URLs/endpoints from any message
-		for _, word := range strings.Fields(content) {
-			if (strings.HasPrefix(word, "http://") || strings.HasPrefix(word, "https://")) && len(word) < 200 {
-				// Clean trailing punctuation
-				word = strings.TrimRight(word, ".,;:)\"'`")
-				endpoints[word] = true
-			}
-		}
-	}
-
-	// Format the digest
-	if len(toolsRun) > 0 {
-		sb.WriteString("### Tools Executed\n")
-		for tool, count := range toolsRun {
-			sb.WriteString(fmt.Sprintf("- %s (×%d)\n", tool, count))
-		}
-	}
-
-	if len(endpoints) > 0 {
-		// "Tested" overstated what this digest establishes: it is a lossy inventory
-		// of URL mentions in the conversation, not an execution ledger — a mention
-		// does not prove a request was made, succeeded, or was conclusively
-		// assessed. Consumers must read it as mentions only.
-		sb.WriteString("\n### URLs Mentioned (lossy summary — a mention is not evidence of testing)\n")
-		count := 0
-		for ep := range endpoints {
-			if count >= 30 { // cap to avoid bloat
-				sb.WriteString(fmt.Sprintf("- ... and %d more\n", len(endpoints)-30))
-				break
-			}
-			sb.WriteString(fmt.Sprintf("- %s\n", ep))
-			count++
-		}
-	}
-
-	if len(findings) > 0 {
-		sb.WriteString("\n### Key Findings\n")
-		seen := make(map[string]bool)
-		for _, f := range findings {
-			if !seen[f] && len(seen) < 15 {
-				sb.WriteString(fmt.Sprintf("- %s\n", f))
-				seen[f] = true
-			}
-		}
-	}
-
-	if len(errors) > 0 {
-		sb.WriteString("\n### Errors Encountered\n")
-		seen := make(map[string]bool)
-		for _, e := range errors {
-			if !seen[e] && len(seen) < 5 {
-				sb.WriteString(fmt.Sprintf("- %s\n", e))
-				seen[e] = true
-			}
-		}
-	}
-
-	if sb.Len() == 0 {
-		sb.WriteString("(No structured data could be extracted from pruned messages)\n")
-	}
-
-	return sb.String()
 }
 
 // hasActiveContent reports whether snippet (or its truncated version as produced by
@@ -659,6 +525,14 @@ func extractSecuritySignal(content string, budget int) string {
 func (a *Agent) boundedContextEnabled() bool {
 	return a != nil && a.cfg != nil && a.cfg.BoundedContext &&
 		a.scanCtx != nil && a.scanCtx.ToolOutputs != nil
+}
+
+// archivedOutput returns the full text of an archived tool result.
+func (a *Agent) archivedOutput(id string) (string, bool) {
+	if a.scanCtx == nil || a.scanCtx.ToolOutputs == nil {
+		return "", false
+	}
+	return a.scanCtx.ToolOutputs.Get(id)
 }
 
 // toolArchiveMinBytes resolves the archive-size threshold with a sane floor.

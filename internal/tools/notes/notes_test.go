@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 )
@@ -83,5 +84,23 @@ func TestNotesDiskPersistenceIsContextSpecific(t *testing.T) {
 	}
 	if got := GetAllNotesForContext(contextID)["endpoint"]; got != "/admin" {
 		t.Fatalf("loaded note = %q", got)
+	}
+}
+
+// A session token is often longer than 500 bytes, and half of one is useless.
+func TestNotesInContextKeepWholeTokens(t *testing.T) {
+	s := getNoteStoreForContext("notes-in-context")
+	t.Cleanup(func() { ResetNotesForContext("notes-in-context") })
+	token := strings.Repeat("t", 1500) + "END"
+	s.store = map[string]string{"b": token, "a": strings.Repeat("é", 3000)}
+	got := FormatForContextID("notes-in-context")
+	if !strings.Contains(got, token) {
+		t.Error("the token was cut")
+	}
+	if !strings.Contains(got, `read_notes(key="a")`) || !utf8.ValidString(got) {
+		t.Errorf("a long note must say where the rest is: %.120q", got)
+	}
+	if strings.Index(got, "• a:") > strings.Index(got, "• b:") {
+		t.Error("notes are not in a fixed order")
 	}
 }

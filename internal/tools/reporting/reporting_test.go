@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -2400,6 +2401,78 @@ func TestHasConcreteImpact(t *testing.T) {
 	} {
 		if HasConcreteImpact(s) {
 			t.Errorf("did NOT expect concrete impact for %q", s)
+		}
+	}
+}
+
+// A payload or a tool name says what was tried. Only what came back is proof.
+func TestPayloadIsNotConcreteImpact(t *testing.T) {
+	for _, s := range []string{
+		"GET /download?file=../../../../etc/passwd returned HTTP 200 and the normal home page",
+		"GET /download?file=/proc/self/environ returned 404",
+		"sqlmap could not exploit it, parameters do not appear to be injectable",
+		"sqlmap --dump ran for ten minutes. No data was extracted and no rows were dumped.",
+		"id=1 UNION SELECT 1,2,3 returned the same page as id=1",
+		"id=1 AND (SELECT COUNT(*) FROM information_schema.tables)>0 returned the same page",
+		"id=-1 UNION SELECT @@version returned HTTP 200 with an empty list",
+		"/fetch?url=http://169.254.169.254/latest/meta-data/ returned an empty JSON object",
+		"/fetch?url=http://metadata.google.internal/computeMetadata/v1/ returned 403",
+		"host=127.0.0.1;/bin/bash -c id returned the usual ping page",
+	} {
+		if HasConcreteImpact(s) {
+			t.Errorf("an attempt counted as proof: %q", s)
+		}
+	}
+	for _, s := range []string{
+		"GET /download?file=../../../../etc/passwd returned root:x:0:0:root:/root:/bin/bash",
+		"GET /download?file=../../../../etc/passwd returned www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin",
+		"GET /download?file=/proc/self/environ returned PATH=/usr/local/bin:/usr/bin HOSTNAME=web-1",
+		"file=/etc/shadow returned root:$6$abcdefgh$0123456789",
+		"sqlmap identified the following injection point(s) with a total of 46 HTTP(s) requests",
+		"sqlmap: Parameter: id (GET)\n    Type: time-based blind\n    Title: MySQL >= 5.0.12 AND time-based blind",
+		"sqlmap: GET parameter 'id' is vulnerable. Do you want to keep testing the others (if any)? [y/N]",
+		"sqlmap: available databases [2]:\n[*] information_schema\n[*] shop",
+		"id=-1 UNION SELECT @@version returned 8.0.33",
+		"id=-1 UNION SELECT @@version: the product name is now 10.6.12-MariaDB-0ubuntu0.22.04.1",
+		"id=-1 UNION SELECT username,password FROM users returned 3 users",
+		"id=-1 UNION SELECT table_name FROM information_schema.tables returned the table names users, orders",
+		"id=-1 UNION SELECT email,hash FROM users gave admin@shop.example.test:5f4dcc3b5aa765d61d8327deb882cf99",
+		"/fetch?url=http://169.254.169.254/latest/meta-data/ returned ami-id\nami-launch-index\nhostname\niam/",
+		`/fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web returned {"AccessKeyId":"ASIAABCDEFGHIJKLMNOP"}`,
+		`/fetch?url=http://metadata.google.internal/ returned {"access_token":"ya29.c.b0AXv0zTPexample","expires_in":3599}`,
+	} {
+		if !HasConcreteImpact(s) {
+			t.Errorf("output not recognized as proof: %q", s)
+		}
+	}
+}
+
+// Such a report is kept, for a person to check.
+func TestAttemptIsSavedForManualReview(t *testing.T) {
+	for i, tt := range []struct{ title, cwe, proof string }{
+		{"Path traversal in the file parameter", "CWE-22", "GET /download?file=../../../../etc/passwd returned HTTP 200 and the normal home page"},
+		{"SQL injection in the id parameter", "CWE-89", "sqlmap could not exploit it, parameters do not appear to be injectable"},
+		{"SSRF in the url parameter", "CWE-918", "/fetch?url=http://169.254.169.254/latest/meta-data/ returned an empty JSON object"},
+	} {
+		id := fmt.Sprintf("%s-%d", t.Name(), i)
+		CleanupContext(id)
+		t.Cleanup(func() { CleanupContext(id) })
+		res, err := reportVulnWithContextID(id, map[string]string{
+			"title": tt.title, "cwe_id": tt.cwe, "exploitation_proof": tt.proof, "description": "The input is not checked.",
+			"cvss": "8.0", "verification_method": "exploited",
+			"target": "https://shop.example.test", "endpoint": "/page", "method": "GET",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := GetVulnerabilitiesForContext(id)
+		if len(saved) != 1 {
+			t.Errorf("%s: not saved\n  %s", tt.title, res.Output)
+			continue
+		}
+		t.Logf("%s: severity=%s verified=%t tags=%v", tt.title, saved[0].Severity, saved[0].Verified, saved[0].Tags)
+		if saved[0].Verified || !slices.Equal(saved[0].Tags, []string{TagManualReview}) {
+			t.Errorf("%s: saved as proven", tt.title)
 		}
 	}
 }

@@ -4215,6 +4215,10 @@ func reconcilePlan(state *ScanState) {
 		default:
 			if taskCoverageComplete(state, t) {
 				t.Status = TaskCompleted
+			} else if noRouteOwesClass(state, t) {
+				t.Status = TaskSkipped
+				t.Disposition = DispositionNotApplicable
+				t.Notes = "engine: no discovered route takes the input or has the function this check needs"
 			}
 		}
 	}

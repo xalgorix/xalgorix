@@ -44,12 +44,13 @@ var (
 // demonstrates is met when the proof shows one of the impacts.
 func demonstrates(impacts ...[]*regexp.Regexp) condition {
 	all := slices.Concat(impacts...)
-	return func(c claim) bool {
-		return matchesImpact(c.proof, all, func(before, match, after string) bool {
-			return !notDoneRe.MatchString(noGuardRe.ReplaceAllString(before, "")) &&
-				!undoneRe.MatchString(match) && !deniedRe.MatchString(after)
-		})
-	}
+	return func(c claim) bool { return matchesImpact(c.proof, all, happened) }
+}
+
+// happened reports whether the text around an impact leaves it standing.
+func happened(before, match, after string) bool {
+	return !notDoneRe.MatchString(noGuardRe.ReplaceAllString(before, "")) &&
+		!undoneRe.MatchString(match) && !deniedRe.MatchString(after)
 }
 
 const (
@@ -89,10 +90,14 @@ var criticalActionRes = impactRes(
 )
 
 // secretDataRes match credentials or personal data in what was read.
-var secretDataRes = impactRes(
+var secretDataRes = slices.Concat(secretValueRes, impactRes(
 	`\b`+gotten+`~`+secret+`\b`,
 	`\b`+secret+`~(?:returned|retrieved|obtained|extracted|leaked|exposed|disclosed|dumped|recovered)\b`,
 	`\b`+gotten+`~(?:ssns?|social security|credit cards?|card numbers?|passports?|medical|health) ?(?:numbers?|records?|data)?\b`,
+))
+
+// secretValueRes match a secret itself, not only the word for it.
+var secretValueRes = impactRes(
 	`\b[a-z0-9]+_(?:password|passwd|secret|secret_key|api_key|access_key|private_key)\w*["']?\s*[:=]\s*["']?[^\s"'*<>]{6,}`,
 	`\b(?:akia|asia)[0-9a-z]{16}\b|-----begin [a-z ]*private key-----|\$2[aby]\$\d\d\$`,
 	`\b(?:postgres\w*|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s:/@]*:[^\s@*]{3,}@`,
@@ -122,8 +127,11 @@ var systemFileRes = impactRes(
 )
 
 // adminAccessRes match an administrator's page or account in the answer.
-var adminAccessRes = impactRes(
+var adminAccessRes = slices.Concat(adminPageRes, impactRes(
 	`\brole\b\W{1,8}(?:[a-z]+[-_ ])?(?:`+privileged+`|owner)\b`,
+))
+
+var adminPageRes = impactRes(
 	`\b(?:accessed|opened|reached|loaded|entered)~(?:`+privileged+`)~(?:panel|dashboard|console|interface|area|api|endpoint|functions?)\b`,
 	`\b(?:`+privileged+`) (?:panel|dashboard|console|interface|area)~(?:accessed|loaded|returned|rendered|opened)\b`,
 )

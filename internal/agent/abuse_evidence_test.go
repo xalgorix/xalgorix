@@ -114,7 +114,7 @@ func TestAccessMatrixCountsTheIdentitiesThatAnswered(t *testing.T) {
 	}
 }
 
-// Testing the five classes closes their tasks without a word from the model.
+// Testing the classes closes their tasks without a word from the model.
 func TestTestedAbuseTasksComplete(t *testing.T) {
 	s := abuseState()
 	s.Plan = AutoPlanFromState(s)
@@ -133,6 +133,11 @@ func TestTestedAbuseTasksComplete(t *testing.T) {
 		for _, route := range ApplicableEndpointsForClass(s, class) {
 			if !strings.HasPrefix(route, "app.test") {
 				route = "app.test" + route
+			}
+			if class == "parameter_mining" {
+				hookReconResultTracker(s, map[string]string{"tool_name": "terminal_execute",
+					"command": "arjun -u https://" + route, "output": "[*] Scanning 0/1: https://" + route + "\n[-] No parameters were discovered."})
+				continue
 			}
 			trackCall(s, map[string]string{"tool_name": "http_request", "method": "PATCH", "url": "https://" + route,
 				"headers": `{"X-Original-URL":"` + strings.TrimPrefix(route, "app.test") + `"}`,

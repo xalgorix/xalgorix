@@ -412,7 +412,26 @@ func TestSecondaryVerifierDecisionAndGuards(t *testing.T) {
 		t.Run(verdict, func(t *testing.T) {
 			a := scriptedVerifierAgent(t, oracleToolCall("submit_verdict", map[string]string{"verdict": verdict, "reason": "controlled decision"}))
 			result := a.verifyFinding(reporting.VerificationRequest{Title: "Controlled candidate"})
-			if result.Confirmed || result.Inconclusive != (verdict != "rejected") {
+			if result.Confirmed || !result.Inconclusive {
+				t.Fatalf("unexpected decision without a re-test: %+v", result)
+			}
+		})
+	}
+	// Only a target that answered can disprove a finding.
+	for name, answers := range map[string]bool{"rejected-after-retest": true, "rejected-after-failed-retest": false} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "the normal page")
+			}))
+			defer server.Close()
+			if !answers {
+				server.Close()
+			}
+			a := scriptedVerifierAgent(t,
+				oracleToolCall("http_request", map[string]string{"url": server.URL + "/candidate"}),
+				oracleToolCall("submit_verdict", map[string]string{"verdict": "rejected", "reason": "controlled decision"}))
+			result := a.verifyFinding(reporting.VerificationRequest{Title: "Controlled candidate", Target: server.URL, Endpoint: "/candidate"})
+			if result.Confirmed || result.Inconclusive == answers {
 				t.Fatalf("unexpected decision: %+v", result)
 			}
 		})

@@ -18,6 +18,7 @@ import (
 // evidenceHints tells the model which requests the engine counts for classes
 // where a test does not look like a payload.
 var evidenceHints = map[string]string{
+	"parameter_mining":     `Counts as tested when arjun, x8 or paramspider was run on the route. One run can cover many routes (arjun -i urls.txt) as long as their URLs show in the command or its output. A parameter found this way brings in the input checks for that route.`,
 	"nosqli":               `Counts as tested when an operator is sent as input: {"name":{"$ne":null}} in JSON, or name[$ne]=x.`,
 	"mass-assignment":      `Counts as tested when a write request carries a property the client may not set, such as "isAdmin":true or "role":"admin".`,
 	"privilege-escalation": `Counts as tested when a higher role is sent (role=admin in a body, query, cookie or header) or authz_matrix compares two accounts on the route.`,

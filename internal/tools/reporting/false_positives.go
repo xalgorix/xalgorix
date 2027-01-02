@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,10 +17,17 @@ type claim struct {
 	rawProof         string
 	cwe              string
 	severity         string
+
+	// bug is the serious class that the report proves, or "", and engineProven
+	// whether a check of the engine has proven it (see provenBug).
+	bug          string
+	engineProven bool
 }
 
-func newClaim(title, description, cwe, severity, proof string) claim {
-	return claim{
+// newClaim reads a report. engineProved holds the classes that checks of the
+// engine have recorded proof of for it.
+func newClaim(title, description, cwe, severity, proof string, engineProved ...string) claim {
+	c := claim{
 		title:            strings.ToLower(title),
 		text:             strings.ToLower(title + " " + description),
 		proof:            strings.ToLower(proof),
@@ -28,6 +36,8 @@ func newClaim(title, description, cwe, severity, proof string) claim {
 		cwe:              cwe,
 		severity:         severity,
 	}
+	c.bug, c.engineProven = provenBug(c, engineProved)
+	return c
 }
 
 // says reports whether the title or description contains any of words.
@@ -61,15 +71,24 @@ type falsePositiveRule struct {
 	mediumUp bool      // the rule is only for medium severity and higher
 	unless   condition // evidence that makes it a real finding; nil when none can
 	reason   string    // told to the agent; {severity} is the claimed severity
+
+	// judges names the classes that the rule still judges when the report itself
+	// shows a proof of one of them: this false positive is often reported as
+	// that class, with a proof that looks the same. For other proven bugs, and
+	// for one that a check of the engine has proven, the words are a side remark.
+	judges []string
 }
 
-// checkFalsePositiveCWE returns why a report matches a known false-positive
+// checkFalsePositiveClaim returns why a report matches a known false-positive
 // shape, or "" when it matches none. The CWE says what the report claims as
 // much as its title does.
-func checkFalsePositiveCWE(title, description, cwe, severity, proof string) string {
-	c := newClaim(title, description, cwe, severity, proof)
+func checkFalsePositiveClaim(c claim) string {
+	severity := c.severity
 	isMediumUp := severity == "critical" || severity == "high" || severity == "medium"
 	for _, rule := range falsePositiveRules {
+		if c.bug != "" && (c.engineProven || !slices.Contains(rule.judges, c.bug)) {
+			continue
+		}
 		if rule.mediumUp && !isMediumUp || !rule.claims(c) || rule.unless != nil && rule.unless(c) {
 			continue
 		}
@@ -107,6 +126,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   proves("cookie", "token", "session", "steal", "extract", "hijack", "javascript", "xmlhttprequest", "fetch("),
 		reason:   "❌ REJECTED: CORS misconfiguration alone is INFORMATIONAL. To report as medium+, you must demonstrate cookie/token theft via CORS (provide PoC JavaScript that exfiltrates data). Otherwise re-report as 'info'.",
+		judges:   append([]string{"csrf", "info_disclosure"}, accessClasses...),
 	},
 	// Open redirect without chaining
 	{
@@ -114,6 +134,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   provesOrDescribes("oauth", "token", "ssrf", "phishing", "chain", "exfiltrate", "steal"),
 		reason:   "❌ REJECTED: Open redirect alone is INFORMATIONAL. To report as medium+, chain it with OAuth token theft, SSRF, or demonstrate real impact. Otherwise re-report as 'info'.",
+		judges:   append([]string{"info_disclosure"}, accessClasses...),
 	},
 	// SSL/TLS *configuration* noise (weak ciphers, old protocol versions,
 	// expired/self-signed certs). Scoped to the specific noise patterns so
@@ -189,6 +210,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"next request returned", "follow-up request", "corrupted the next",
 			"405 on the follow", "400 on the follow", "queue poison", "prefix landed on"),
 		reason: "❌ REJECTED: HTTP request smuggling / desync needs a DIFFERENTIAL proof, not a single response. Two responses on one connection is HTTP/1.1 PIPELINING, and a canary reflected in the Location header is just the redirect engine echoing the path — neither proves a desync, and `x-cache: HIT` on a redirect is normal. Prove it with EITHER (a) a time-delay probe (incomplete chunk / bad length) that hangs ~5-10s versus an instant baseline — run the baseline too — OR (b) a paired follow-up/victim request on a SEPARATE connection that gets corrupted, redirected, delayed, or receives your smuggled prefix. First run the two mandatory controls: (1) pipelining control — send the same two requests with NO Content-Length/Transfer-Encoding smuggling headers; if you STILL get two responses it is pipelining, not smuggling; (2) redirect-echo control — send a single benign GET /<canary>; if the canary appears in Location, reflection proves nothing. If neither differential holds, this is a false positive — do not report it (downgrade to 'info' only if there is a real, distinct issue).",
+		judges: append([]string{"xss", "ssrf"}, accessClasses...),
 	},
 	// OAuth "state" CSRF claimed from the AUTHORIZATION endpoint alone. The
 	// OAuth `state` parameter is generated and validated by the CLIENT
@@ -210,6 +232,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"my listener", "my server received", "exchanged the code",
 			"relying party accepted", "app accepted", "unissued state"),
 		reason: "❌ REJECTED: OAuth `state` is validated by the CLIENT application, NOT the authorization server (RFC 6749 §10.12). The authorize endpoint accepting/echoing `state=test` (or any value) and returning 200 is BY DESIGN and proves nothing — every Microsoft/Google/Okta authorize endpoint does this. To report a real state-CSRF you must complete the full redirect callback and show the CLIENT app at the redirect_uri accepts a state it never issued, yielding a forced login / account-linking with a usable session. Without that end-to-end proof this is a false positive — do not report (downgrade to 'info' only if there is a distinct, real issue).",
+		judges: append([]string{"csrf"}, accessClasses...),
 	},
 	// Public OAuth/OIDC identifiers reported as "secret" / "disclosure". The
 	// Azure AD tenant ID/UUID, the OAuth `client_id`, the
@@ -230,6 +253,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"refresh_token", "refresh token", "access_token", "bearer ey",
 			"password", "api_key", "api key", "-----begin"),
 		reason: "❌ REJECTED: OAuth/OIDC public identifiers — the Azure AD tenant ID/UUID, the `client_id`, the `/.well-known/openid-configuration` document, tenant branding (display name/logo) — are PUBLIC BY DESIGN (RFC 6749 §2.2; the tenant ID is in every discovery document). They are sent in the clear in every authorization URL and are not secrets. This is not a vulnerability. Only a genuine credential leak — client_secret, private/signing key, a live refresh/access token, or a password — is reportable; include the actual secret value as proof. Otherwise do not report.",
+		judges: []string{"info_disclosure"},
 	},
 	// Host-header / deployment-protection "bypass" that only reaches PUBLIC
 	// content. Sending `Host: prod.example.com` to a staging alias
@@ -254,6 +278,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"prod returns 404", "production returns 401", "production returns 403", "production returns 404",
 			"different content", "differs staging", "staging-specific", "debug endpoint not on prod"),
 		reason: "❌ REJECTED: A Host-header / deployment-protection 'bypass' that returns 200 usually just reached PUBLIC production. Staging and production are commonly two aliases of the SAME deployment (Vercel/Netlify): sending `Host: prod-domain` routes you to the production alias, which is intentionally public — that is not a bypass. MANDATORY control: repeat the exact request DIRECTLY against production with NO Host trick. If the direct-to-production response is identical (same status/body/cookies), this is a false positive by construction — do not report. To be a real finding you must reach content that is NOT available on production directly: a staging-only endpoint/config/env, a debug route, or an internal backend the public site does not expose — show the production-direct control returning 401/403/404 alongside the bypass returning 200 with distinct content. Note: a constant anonymous guest token (e.g. a Salesforce Commerce guest EUID) and public OAuth client_id/redirect_uri are normal public-store behavior, not credentials.",
+		judges: accessClasses,
 	},
 	// Username / account / email enumeration. On its own this is NOT a
 	// vulnerability — it only matters if it discloses PII/sensitive personal
@@ -322,6 +347,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"internal host", "attacker-controlled host", "attacker controlled host",
 			"received the request", "oob", "interactsh", "collaborator", "out-of-band"),
 		reason: "❌ REJECTED: Host header injection with no demonstrated impact is INFORMATIONAL — reflecting/overriding the Host header is not a vulnerability by itself. To report as low+, prove concrete impact: web-cache poisoning, password-reset-link poisoning, routing to an attacker-controlled host (with an OOB callback), or SSRF — and include the evidence. Otherwise re-report as 'info'.",
+		judges: accessClasses,
 	},
 	// Analytics API writeKey "bypass" — these are public client-side tokens by design
 	{
@@ -331,6 +357,7 @@ var falsePositiveRules = []falsePositiveRule{
 				c.says("analytics", "validation", "writekey", "write_key", "write key")
 		},
 		reason: "❌ REJECTED: Analytics API writeKey bypass is NOT a vulnerability. writeKeys are PUBLIC client-side tokens shipped in JavaScript (Segment, Amplitude, Mixpanel, etc.). They are designed to be exposed. Bug bounty programs mark this as N/A or Informational. Do not report.",
+		judges: []string{"info_disclosure"},
 	},
 	// Rate limiting / brute force — informational EXCEPT on sensitive/auth
 	// endpoints, where it is a real vuln
@@ -367,11 +394,13 @@ var falsePositiveRules = []falsePositiveRule{
 		unless: proves("rce", "shell", "admin access", "account takeover", "database",
 			"password", "credential", "private key", "secret key", "aws_secret", "payment", "credit card"),
 		reason: "❌ REJECTED: Client-side JavaScript configuration (Sentry DSN, PUBLIC_ENV, API endpoints, app version) is NOT a vulnerability. These are PUBLIC client-side values shipped intentionally in JS bundles. Sentry DSNs are public by design. NEXT_PUBLIC_* vars are meant to be public. Bug bounty programs mark this as Informational or N/A. Do not report.",
+		judges: []string{"info_disclosure"},
 	},
 	// Sentry DSN specifically — always public, never a vuln
 	{
 		claims: func(c claim) bool { return c.says("sentry") && c.says("dsn", "ingest.sentry.io") },
 		reason: "❌ REJECTED: Sentry DSN is a PUBLIC client-side key designed to be embedded in JavaScript. It only allows sending error reports — no read access, no data extraction. This is NOT a vulnerability. Do not report.",
+		judges: []string{"info_disclosure"},
 	},
 	// Source maps are route/sink discovery material. Publicly serving one is not
 	// a medium-severity disclosure by itself, especially for an open-source
@@ -383,6 +412,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   func(c claim) bool { return sourceMapSecretValueRe.MatchString(c.rawProof) },
 		reason:   "❌ REJECTED: A publicly served JavaScript source map is discovery material, not a medium+ vulnerability by itself. Routes, source filenames, comments, and client code are not secret values. Only report the distinct secret-exposure issue if the map contains an actual credential/private key/token value and include that value in the proof; otherwise keep the map in notes.",
+		judges:   []string{"info_disclosure"},
 	},
 	// Generic "information found in JavaScript source" without real impact.
 	// Rejected only if the proof is "view source" style, not actual secret
@@ -395,6 +425,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   proves("password", "private key", "aws_secret", "database_url"),
 		reason:   "❌ REJECTED: Finding configuration in client-side JavaScript is expected behavior — frontend apps MUST include API endpoints, service URLs, and public keys to function. This is only a vulnerability if ACTUAL SECRETS (passwords, private keys, database credentials) are exposed. Sentry DSNs, API base URLs, and app versions are NOT secrets.",
+		judges:   []string{"info_disclosure"},
 	},
 	// XSS reported on reflection alone (no proof of execution). Reflection ≠
 	// XSS. The most common XSS false positive is a payload that is merely echoed
@@ -410,6 +441,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   provesExecution,
 		reason:   "❌ REJECTED: The payload appears HTML-ENCODED in your proof (e.g. &lt;script&gt;), which means output encoding is working and the script does NOT execute. Encoded reflection is NOT XSS. Re-test the output context and only report if the payload is reflected RAW and actually executes.",
+		judges:   []string{"xss"},
 	},
 	// Proof that is only the reflected payload is the classic false positive.
 	{
@@ -419,6 +451,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   provesExecution,
 		reason:   "❌ REJECTED: XSS proof shows REFLECTION only, not EXECUTION. A payload echoed in the response is not enough — it may land in a non-HTML content type, in a non-executing context, or behind a CSP, or be self-XSS only. Confirm the script actually runs (browser_action execute_js showing alert(document.domain), a screenshot of the dialog, or an out-of-band callback for blind/stored XSS), then re-report. If you cannot prove execution, report as 'info'.",
+		judges:   []string{"xss"},
 	},
 	// S3/CloudFront subdomain takeover claimed without a claimable origin. The
 	// classic false positive: a subdomain CNAMEs to a CloudFront distribution,
@@ -454,6 +487,7 @@ var falsePositiveRules = []falsePositiveRule{
 		mediumUp: true,
 		unless:   func(c claim) bool { return provesSQLiOutcome(c) || comparesTimings(c.proof) },
 		reason:   "❌ REJECTED: Time-based SQLi proven by a single delayed response is a false positive risk — network jitter and rate-limiting produce the same delay. Provide a DIFFERENTIAL, repeated timing comparison (baseline / SLEEP(0) vs SLEEP(5) vs SLEEP(10), each run 2–3 times, delay scaling with the sleep value), OR confirm via data extraction (sqlmap --dump) or a database error string. Otherwise mark as info.",
+		judges:   []string{"sqli"},
 	},
 	// "HTTP method enforcement bypass" / broken access control inferred purely
 	// from status codes. A 200 on POST/PUT/PATCH/DELETE/OPTIONS/HEAD —
@@ -493,6 +527,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"internal host", "internal service", "internal ip", "ssrf confirmed", "fetched http",
 			"webhook.site", "requestbin", "canarytoken", "burpcollaborator"),
 		reason: "❌ REJECTED: This is described as CLIENT-SIDE (browser JS reading URL params / fetch from a bundle), which is NOT SSRF. SSRF (CWE-918) requires the TARGET'S SERVER to make the attacker-controlled request — prove it with a server-side out-of-band callback (interact.sh/collaborator) or an internal-only resource retrieved BY THE TARGET (e.g. 169.254.169.254). Also note: a 'token' the attacker places in the crafted URL is attacker-supplied and cannot be 'stolen' — that PoC is circular. If a URL/redirect can be controlled client-side, classify it correctly (open redirect / client-side issue), not SSRF, and only if a real victim secret is exposed.",
+		judges: []string{"ssrf"},
 	},
 	// OpenAPI/Swagger spec or API documentation exposure reported as information
 	// disclosure. A publicly served API spec is by-design — major APIs publish
@@ -507,6 +542,7 @@ var falsePositiveRules = []falsePositiveRule{
 			"-----begin", "secret value:", "token value:", "actual key", "ghp_", "xoxb-",
 			"password:", "leaked credential", "hardcoded secret"),
 		reason: "❌ REJECTED: A publicly served OpenAPI/Swagger spec or API documentation is by-design, not information disclosure (CWE-200). Major APIs publish their spec to generate SDKs and Postman collections, the same file is typically served on production, and it is often linked from public docs. Exposed FIELD/PARAMETER names (e.g. api_key, webhook_secret) are schema labels, NOT secret values — knowing a field is named 'api_key' does not leak anyone's key. Only report if actual secret VALUES are embedded in the spec, or it exposes genuinely internal/undocumented endpoints that themselves leak data without auth.",
+		judges: []string{"info_disclosure"},
 	},
 }
 
@@ -539,7 +575,7 @@ func claimsHostBypass(c claim) bool {
 		c.says("deployment protection") ||
 		c.says("vercel") && c.says("bypass", "protection") ||
 		c.says("staging", "password protection", "password-protected") && c.says("bypass") ||
-		c.says("401") && c.says("200") && c.says("host")
+		c.says("401") && c.says("200") && c.says("host") && c.bug == ""
 }
 
 func claimsXSS(c claim) bool {

@@ -1,16 +1,21 @@
 package agent
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 const (
 	// maxCommandCredit is how much running-command time may be left out of the
 	// idle time between two pieces of evidence. One long scan of a large target
 	// is work; hours of repeated commands without a result are not.
 	maxCommandCredit = watchdogProcessMaxDuration
-	// idleStopGrace is how long after a command ends the watchdog leaves the
-	// agent alone, so its own loop can move on to another task first.
+	// idleStopGrace is how long after a command or a model request ends the
+	// watchdog leaves the agent alone, so its own loop can move on to another
+	// task first.
 	idleStopGrace = 2 * time.Minute
-	// idleRecheck is how often the watchdog looks again while a command runs.
+	// idleRecheck is how often the watchdog looks again while a command runs or
+	// a model request is open.
 	idleRecheck = 15 * time.Second
 	// maxIdleOverrun is how long past the idle limit the watchdog still waits
 	// for running commands. A command is killed after
@@ -23,17 +28,21 @@ const (
 
 // idleClock measures how long a scan has gone without new assessment evidence.
 // All agents of a scan share it. Waiting for the model provider does not count,
-// and neither does running a command, up to maxCommandCredit. Agents that wait
-// or run commands at the same time are counted once. Guarded by
-// scanBudget.persistMu.
+// a failed request included, and neither does running a command, up to
+// maxCommandCredit. Agents that wait or run commands at the same time are
+// counted once. Guarded by scanBudget.persistMu.
 type idleClock struct {
 	progressAt  time.Time
 	pausedUntil time.Time
 
 	commands       int
 	commandsSince  time.Time
-	commandsEnded  time.Time
 	commandsCredit time.Duration
+
+	// requests holds when each open model request was sent.
+	requests []time.Time
+	// workEnded is when a command or a model request ended last.
+	workEnded time.Time
 
 	// overdueAt is when the watchdog first found the idle limit reached in
 	// this idle period.
@@ -42,7 +51,9 @@ type idleClock struct {
 
 // restart begins a new idle period now.
 func (c *idleClock) restart(now time.Time) {
-	c.progressAt, c.pausedUntil, c.commandsCredit, c.overdueAt = now, time.Time{}, 0, time.Time{}
+	// Waiting before now is no part of the new period, also when it is reported
+	// later (see requestEnded).
+	c.progressAt, c.pausedUntil, c.commandsCredit, c.overdueAt = now, now, 0, time.Time{}
 	if c.commands > 0 {
 		c.commandsSince = now
 	}
@@ -80,8 +91,25 @@ func (c *idleClock) commandEnded(now time.Time) {
 	c.commands--
 	if c.commands == 0 {
 		c.commandsCredit += now.Sub(c.commandsSince)
-		c.commandsEnded = now
+		c.workEnded = now
 	}
+}
+
+func (c *idleClock) requestStarted(now time.Time) {
+	c.startIfUnset(now)
+	c.requests = append(c.requests, now)
+}
+
+// requestEnded closes the request sent at the given time. A failed one was a
+// wait for the provider, so its time is left out of the idle time.
+func (c *idleClock) requestEnded(now, sent time.Time, failed bool) {
+	if i := slices.IndexFunc(c.requests, sent.Equal); i >= 0 {
+		c.requests = slices.Delete(c.requests, i, i+1)
+	}
+	if failed {
+		c.pause(sent, now.Sub(sent))
+	}
+	c.workEnded = now
 }
 
 // credit is the running-command time left out of this idle period so far.
@@ -116,6 +144,10 @@ func (c *idleClock) idle(now time.Time) time.Duration {
 // task it belongs to. Stopping the scan in the middle would lose every task
 // that is still open. The wait for commands ends maxIdleOverrun after the limit
 // was reached, whatever still runs.
+//
+// A model request that was open when the limit was reached is waited for as
+// well. It ends by its own timeout, and only then is it known whether its time
+// counts: a provider that does not answer is an outage, not an idle scan.
 func (c *idleClock) untilStop(now time.Time, limit time.Duration) time.Duration {
 	if remaining := limit - c.idle(now); remaining > 0 {
 		c.overdueAt = time.Time{}
@@ -124,6 +156,11 @@ func (c *idleClock) untilStop(now time.Time, limit time.Duration) time.Duration 
 	if c.overdueAt.IsZero() {
 		c.overdueAt = now
 	}
+	for _, sent := range c.requests {
+		if !sent.After(c.overdueAt) {
+			return idleRecheck
+		}
+	}
 	left := maxIdleOverrun - now.Sub(c.overdueAt)
 	if left <= 0 {
 		return 0
@@ -131,7 +168,7 @@ func (c *idleClock) untilStop(now time.Time, limit time.Duration) time.Duration 
 	if c.commands > 0 {
 		return shorterOf(idleRecheck, left)
 	}
-	if since := now.Sub(c.commandsEnded); !c.commandsEnded.IsZero() && since < idleStopGrace {
+	if since := now.Sub(c.workEnded); !c.workEnded.IsZero() && since < idleStopGrace {
 		return shorterOf(idleStopGrace-since, left)
 	}
 	return 0
@@ -172,5 +209,27 @@ func (a *Agent) trackCommand(toolName string) func() {
 		a.scanBudget.persistMu.Lock()
 		a.scanBudget.idle.commandEnded(time.Now())
 		a.scanBudget.persistMu.Unlock()
+	}
+}
+
+// trackModelRequest marks a model request as open until the returned function
+// is called with the request's error. That function returns how long the request
+// took, without the time it was queued for its turn.
+func (a *Agent) trackModelRequest() func(error) time.Duration {
+	sent := time.Now()
+	a.queueWait.Store(0)
+	if a.scanBudget != nil {
+		a.scanBudget.persistMu.Lock()
+		a.scanBudget.idle.requestStarted(sent)
+		a.scanBudget.persistMu.Unlock()
+	}
+	return func(err error) time.Duration {
+		now := time.Now()
+		if a.scanBudget != nil {
+			a.scanBudget.persistMu.Lock()
+			a.scanBudget.idle.requestEnded(now, sent, err != nil)
+			a.scanBudget.persistMu.Unlock()
+		}
+		return now.Sub(sent) - time.Duration(a.queueWait.Load())
 	}
 }
