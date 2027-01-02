@@ -23,6 +23,7 @@
 - **Code and files that nothing used.** Functions, settings fields, dashboard components, translations, packages and pictures that no part of the scanner referred to any more. Scans, addresses, settings and saved scans work as before.
 
 ### Fixed
+- **Tests for five kinds of bugs now count.** Sign-in bypass, business logic, mass assignment, privilege escalation and NoSQL injection had no request the scanner recognized as a test, so a tested check could not be completed and was usually filed as not applicable. The requests that test them are now recognized, and the plan says which ones count. A script that passes an address straight to a call, as in `requests.post('https://...')`, now counts for the address it was sent to.
 - **A check is no longer written off as "target unreachable" while the target answers.** The scan now asks the target itself before it accepts that reason, and sends the check back to be tested when it gets an answer. A refusal such as 403 or 429 counts as an answer. A target that is really down is treated as before.
 - **The report phase no longer says the scan is still running after a scan ended early.** It now says that the scan ended before every check was settled. A scan that can still be resumed shows the phase as pending.
 - **The command line shows its real version.** The banner of a command-line scan always said v0.1.0.

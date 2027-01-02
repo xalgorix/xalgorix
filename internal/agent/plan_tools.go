@@ -285,6 +285,13 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 		if reason := planCompletionRejection(a.state, t, notes); reason != "" {
 			return tools.Result{Error: reason}, nil
 		}
+		// Completed on a note: record the routes it covers, so that routes found
+		// later reopen the task and these do not.
+		if t.Origin == "auto" && businessLogicJudgedByNote(a.state, t, notes) {
+			for _, route := range ApplicableEndpointsForClass(a.state, "business-logic") {
+				markEndpointClassCoverage(a.state, route, "business-logic")
+			}
+		}
 	}
 	if st == TaskSkipped {
 		if reason := planSkipRejection(a.state, t, disposition, notes); reason != "" {
@@ -357,10 +364,14 @@ func planCompletionRejection(state *ScanState, t *Task, notes string) string {
 	exploratorySettled := t.WholeTarget && VulnClassExploratory(t.VulnClass) &&
 		!isVagueDispositionReason(notes) && len(notes) >= 40
 	if t.Origin == "auto" && t.VulnClass != "" && !authLaneSettled && !exploratorySettled &&
-		!taskCoverageComplete(state, t) {
+		!businessLogicJudgedByNote(state, t, notes) && !taskCoverageComplete(state, t) {
+		requirement := taskCoverageRequirement(state, t)
+		if hint := evidenceHints[CanonicalVulnClassID(t.VulnClass)]; hint != "" {
+			requirement += " " + hint
+		}
 		return fmt.Sprintf(
 			"task %q (%s) needs coverage evidence before completion. %s Continue testing those inputs, or use status 'not_applicable' with a concrete absent-surface reason if the class does not apply. Notes alone cannot mark untested work completed.",
-			t.ID, t.VulnClass, taskCoverageRequirement(state, t))
+			t.ID, t.VulnClass, requirement)
 	}
 	return ""
 }
