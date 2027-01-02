@@ -49,6 +49,7 @@ func TestOutcomeOfTest(t *testing.T) {
 		"own limit, delay payload":   {shellCall("curl -m 5 'https://app.test/i?id=1+AND+SLEEP(10)'", "curl: (28) Operation timed out after 5001 milliseconds"), testAnswered},
 		"own limit, no delay":        {shellCall("curl -m 5 'https://app.test/i?q=<script>'", "curl: (28) Operation timed out after 5001 milliseconds"), testUnanswered},
 		"tool is missing":            {shellCall("dalfox url https://app.test/s", "zsh:1: command not found: dalfox"), testNotRun},
+		"kept from the network":      {shellCall(xss, "[BLOCKED] Command not started: a proxy is required, and this machine cannot keep commands behind it, so the command could connect to the target directly. Nothing was sent."), testNotRun},
 		"bad url":                    {shellCall(xss, "curl: (3) URL rejected: Malformed input to a URL function"), testNotRun},
 		"scanner without connection": {shellCall("sqlmap -u 'https://app.test/i?id=1' --batch", "[CRITICAL] unable to connect to the target URL"), testUnanswered},
 		"scanner after a retry":      {shellCall("sqlmap -u 'https://app.test/i?id=1' --batch", "[CRITICAL] connection timed out to the target URL\nall tested parameters do not appear to be injectable"), testAnswered},
@@ -201,6 +202,16 @@ func TestObjectAccessNeedsASecondObject(t *testing.T) {
 		}
 		if got := s.VulnClassesTested["idor"]; got != tc.want {
 			t.Errorf("%s: idor tested = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A command that was not started is no finished reconnaissance step either.
+func TestCommandThatWasNotStartedIsAFailedReconStep(t *testing.T) {
+	const output = "[BLOCKED] Command not started: a proxy is required, and this machine cannot keep commands behind it"
+	for _, curl := range []bool{true, false} {
+		if !reconRunFailed(output, curl) {
+			t.Errorf("curl %v: counted as done", curl)
 		}
 	}
 }

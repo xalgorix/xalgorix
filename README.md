@@ -730,6 +730,7 @@ Some settings need a restart, and the page marks them.
 | `XALGORIX_PROXY_URL` | none | One proxy URL, or several separated by commas with failover. Overrides the proxy file. |
 | `XALGORIX_PROXY_FILE` | none | File containing one proxy per line. |
 | `XALGORIX_PROXY_ROTATION` | `roundrobin` | Proxy rotation strategy: `roundrobin` or `random`. |
+| `XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS` | `false` | With a required proxy, run commands even where they cannot be kept behind it. By default they are refused there, because a tool that ignores the proxy would show the machine's address to the target. Only for a machine whose own firewall blocks direct connections. |
 | `XALGORIX_TLS_SKIP_VERIFY` | `false` | Skip TLS verification for testing traffic. |
 | `XALGORIX_DISABLE_BROWSER` | `false` | Disable browser automation. |
 | `XALGORIX_BROWSER_PATH` | auto | Custom Chrome/Chromium executable path. |

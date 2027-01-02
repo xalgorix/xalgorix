@@ -41,15 +41,15 @@ func LocalURL() (string, error) {
 		// isolation is available, so scan commands inside that namespace can
 		// reach the proxy — their only route out. Without isolation, stay on
 		// loopback for host-process clients (e.g. the browser); scan commands
-		// then get no network at all rather than a direct, leaking route (see
-		// scan_namespace_linux.go).
+		// then get no network at all, or are refused, rather than a direct,
+		// leaking route (see terminal.IsolateCommand).
 		listenAddr := "127.0.0.1:0"
 		egressActive := false
 		if gw, egErr := ensureEgress(); egErr == nil {
 			listenAddr = net.JoinHostPort(gw, "0")
 			egressActive = true
 		} else {
-			log.Printf("[egress] network isolation unavailable; scan shell commands will have no egress (fail-closed): %v", egErr)
+			log.Printf("[egress] Scan commands cannot be kept behind the required proxy on this machine, so they get no network or are refused (see XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS): %v", egErr)
 		}
 		// When egress isolation is active the proxy MUST live on the gateway
 		// address: scan commands' HTTP_PROXY points at this URL, and inside their

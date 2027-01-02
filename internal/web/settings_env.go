@@ -207,10 +207,11 @@ func allEnvSettingDefinitions() []envSettingDefinition {
 		{Key: "XALGORIX_RATE_BURST", Label: "Outbound burst", Category: "Rate limits", Description: "Per-domain outbound burst size.", DefaultValue: "20", InputType: "number"},
 
 		{Key: "XALGORIX_USE_PROXY", Label: "Use proxy", Category: "Proxy", Description: "Enable proxy routing for outbound traffic. Takes effect after restart.", DefaultValue: "false", InputType: "boolean", RequiresRestart: true},
-		{Key: "XALGORIX_PROXY_REQUIRED", Label: "Require proxy for scan HTTP", Category: "Proxy", Description: "Reject missing proxy configuration; route built-in scan HTTP/browser via the proxy and fail requests if it is down. Shell tools still require network isolation. Takes effect after restart.", DefaultValue: "false", InputType: "boolean", RequiresRestart: true},
+		{Key: "XALGORIX_PROXY_REQUIRED", Label: "Require proxy for scan HTTP", Category: "Proxy", Description: "Reject missing proxy configuration; route built-in scan HTTP/browser via the proxy and fail requests if it is down. Scan commands run only where they can be kept behind the proxy: on Linux, as root. Takes effect after restart.", DefaultValue: "false", InputType: "boolean", RequiresRestart: true},
 		{Key: "XALGORIX_PROXY_URL", Label: "Proxy URL", Category: "Proxy", Description: "One or more proxy URLs, separated by commas or spaces. With several, the engine keeps one active and fails over to another if it stops responding. Overrides proxy file when set. Takes effect after restart.", Placeholder: "socks5://user:pass@127.0.0.1:1080", InputType: "secret", Sensitive: true, RequiresRestart: true},
 		{Key: "XALGORIX_PROXY_FILE", Label: "Proxy file", Category: "Proxy", Description: "Path to a file with one proxy per line. Takes effect after restart.", Placeholder: "/path/to/proxies.txt", InputType: "path", RequiresRestart: true},
 		{Key: "XALGORIX_PROXY_ROTATION", Label: "Proxy rotation", Category: "Proxy", Description: "Proxy rotation strategy. Takes effect after restart.", DefaultValue: "roundrobin", InputType: "select", Options: []string{"roundrobin", "random"}, RequiresRestart: true},
+		{Key: "XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS", Label: "Allow commands outside the proxy", Category: "Proxy", Description: "With a required proxy, run scan commands even where they cannot be kept behind it. A tool that ignores the proxy then shows this machine's address to the target. Only for a machine whose own firewall blocks direct connections.", DefaultValue: "false", InputType: "boolean"},
 		{Key: "XALGORIX_TLS_SKIP_VERIFY", Label: "Skip TLS verification", Category: "Proxy", Description: "Allow insecure TLS verification for proxied/testing traffic.", DefaultValue: "false", InputType: "boolean"},
 
 		{Key: "XALGORIX_WORKSPACE", Label: "Workspace", Category: "Runtime", Description: "Workspace root for scan execution.", InputType: "path", RequiresRestart: true},
@@ -930,6 +931,8 @@ func (s *Server) applyEnvironmentToRuntimeConfig(values map[string]string) {
 			s.cfg.UseProxy = parseBoolSetting(value, false)
 		case "XALGORIX_PROXY_REQUIRED":
 			s.cfg.ProxyRequired = parseBoolSetting(value, false)
+		case "XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS":
+			s.cfg.ProxyAllowDirectCommands = parseBoolSetting(value, false)
 		case "XALGORIX_PROXY_FILE":
 			s.cfg.ProxyFile = value
 		case "XALGORIX_PROXY_ROTATION":
@@ -1109,6 +1112,8 @@ func (s *Server) envSettingValue(key string) string {
 		return strconv.FormatBool(s.cfg.UseProxy)
 	case "XALGORIX_PROXY_REQUIRED":
 		return strconv.FormatBool(s.cfg.ProxyRequired)
+	case "XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS":
+		return strconv.FormatBool(s.cfg.ProxyAllowDirectCommands)
 	case "XALGORIX_PROXY_FILE":
 		return s.cfg.ProxyFile
 	case "XALGORIX_PROXY_ROTATION":

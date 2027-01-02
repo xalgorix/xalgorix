@@ -525,6 +525,12 @@ type Config struct {
 	ProxyRotation string // XALGORIX_PROXY_ROTATION — "roundrobin" (default) or "random"
 	ProxyURL      string // XALGORIX_PROXY_URL — one or more proxy URLs, comma/space separated (overrides file)
 
+	// ProxyAllowDirectCommands runs scan commands although a proxy is required
+	// and this machine cannot keep them behind it. It is for a machine whose
+	// own firewall blocks direct connections. XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS
+	// (default false: such commands are refused).
+	ProxyAllowDirectCommands bool
+
 	// Paths
 	HomeDir     string // ~/.xalgorix
 	SkillsDir   string // embedded or local skills directory
@@ -748,6 +754,8 @@ func load() *Config {
 		ProxyFile:     envOr("XALGORIX_PROXY_FILE", ""),
 		ProxyRotation: envOr("XALGORIX_PROXY_ROTATION", "roundrobin"),
 		ProxyURL:      envOr("XALGORIX_PROXY_URL", ""),
+
+		ProxyAllowDirectCommands: envOrBool("XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS", false),
 
 		// Paths
 		HomeDir:     xalgorixHome,
