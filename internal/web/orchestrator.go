@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -19,8 +18,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/resources"
 	"github.com/xalgord/xalgorix/v4/internal/safe"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
-	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
-	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
 // ────────────────────────────────────────────────────────
@@ -676,15 +673,12 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 		instance.cancel = cancel
 		instance.mu.Unlock()
 
-		switch req.ScanMode {
-		case "wildcard":
-			// Each target gets full wildcard treatment: Phase 1 subdomain discovery + Phase 2 per-subdomain scan.
-			// This applies whether the user provides 1 or 300+ root domains.
+		if req.ScanMode == "wildcard" {
+			// Every target gets the full wildcard treatment, whether the user
+			// provides 1 or 300+ root domains.
 			s.runWildcardTarget(ctx, scanCfg, req, target, i, totalTargets)
-		case "dast":
-			s.runDASTTarget(ctx, scanCfg, req, target, i, totalTargets)
-		default:
-			s.runSingleTarget(ctx, scanCfg, req, target, i, totalTargets)
+		} else {
+			s.runOneTarget(ctx, scanCfg, req, target, i, totalTargets)
 		}
 
 		instance.mu.RLock()
@@ -959,101 +953,82 @@ func subdomainTargetsFromRecord(rec *ScanRecord) []string {
 	return targets
 }
 
-// runSingleTarget handles a single-site mode scan for one target.
-func (s *Server) runSingleTarget(ctx context.Context, scanCfg *config.Config, req ScanRequest, target string, idx, total int) {
-	scanDir, resumed := s.scanDirForResume(req, target)
-	s.saveQueueState(idx, req, queueProgress{
-		ActiveTarget:  target,
-		ActiveScanDir: scanDir,
-		ActiveScanID:  filepath.Base(scanDir),
-	})
+// newScanSession builds the agent session for one target from the scan request.
+// The caller adds what differs per scan mode, above all the instruction.
+func (s *Server) newScanSession(ctx context.Context, scanCfg *config.Config, req ScanRequest, target, scanDir, scanMode string) *scanSession {
+	return &scanSession{
+		id:                 filepath.Base(scanDir),
+		target:             target,
+		scanDir:            scanDir,
+		cfg:                scanCfg,
+		server:             s,
+		codeScanMode:       req.codeScanMode,
+		allowLoopbackPorts: req.allowLoopbackPorts,
+		name:               req.Name,
+		userInstruction:    req.Instruction,
+		severityFilter:     req.SeverityFilter,
+		discordWebhook:     req.DiscordWebhook,
+		instanceID:         req.InstanceID,
+		parentCtx:          ctx,
+		scanMode:           scanMode,
+		companyName:        req.CompanyName,
+		logoPath:           req.LogoPath,
+		phases:             req.Phases,
+		reconMode:          req.ReconMode,
+		scanIntensity:      req.ScanIntensity,
+		targetAuth:         req.TargetAuth,
+		targetAuthB:        req.TargetAuthSecondary,
+		sourceRepo:         req.SourceRepo,
+		scanContext:        req.ScanContext,
+		machineOrigin:      req.MachineOrigin,
+		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
+	}
+}
 
+// singleTargetInstruction tells the agent how to scan one site.
+func singleTargetInstruction(scanCfg *config.Config, req ScanRequest, target string, resumed bool) string {
 	instruction := "This is a SINGLE TARGET scan. Do NOT enumerate subdomains or perform wildcard discovery. Only test the exact target URL provided. Focus on the main domain/IP only. " + req.Instruction
 	if resumed {
 		instruction += " This is an AUTO-RESUMED scan. Before doing new work, read existing notes and files in the current workspace, then continue from the last saved evidence instead of starting discovery from scratch."
 	}
-
-	// Inject phase filter if the user selected specific phases
 	instruction += buildPhaseFilterInstruction(req.Phases)
 	instruction += buildActivityPolicyInstruction(req.ReconMode, req.ScanIntensity)
-
-	s.broadcastToInstance(req.InstanceID, WSEvent{
-		Type:         "target_started",
-		Content:      fmt.Sprintf("Scanning target %d/%d: %s", idx+1, total, target),
-		Target:       target,
-		AgentID:      filepath.Base(scanDir),
-		TargetIndex:  idx + 1,
-		TotalTargets: total,
-		CurrentPhase: firstSelectedPhase(req.Phases),
-	})
-
-	sess := &scanSession{
-		id:                 filepath.Base(scanDir),
-		target:             target,
-		scanDir:            scanDir,
-		cfg:                scanCfg,
-		server:             s,
-		instruction:        buildAutonomousInstruction(target, instruction, scanCfg.AllowLocalTargets),
-		codeScanMode:       req.codeScanMode,
-		allowLoopbackPorts: req.allowLoopbackPorts,
-		name:               req.Name,
-		userInstruction:    req.Instruction,
-		severityFilter:     req.SeverityFilter,
-		discordWebhook:     req.DiscordWebhook,
-		discoveryMode:      false,
-		genReport:          true,
-		resetState:         !resumed,
-		instanceID:         req.InstanceID,
-		parentCtx:          ctx,
-		scanMode:           "single",
-		companyName:        req.CompanyName,
-		logoPath:           req.LogoPath,
-		phases:             req.Phases,
-		reconMode:          req.ReconMode,
-		scanIntensity:      req.ScanIntensity,
-		targetAuth:         req.TargetAuth,
-		targetAuthB:        req.TargetAuthSecondary,
-		sourceRepo:         req.SourceRepo,
-		scanContext:        req.ScanContext,
-		machineOrigin:      req.MachineOrigin,
-		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
-	}
-	s.executeScanSession(sess)
-	if s.instanceInterrupted(req.InstanceID) || s.stopReq.Load() || (ctx != nil && ctx.Err() != nil) {
-		return
-	}
-
-	s.broadcastToInstance(req.InstanceID, WSEvent{
-		Type:         "target_completed",
-		Content:      fmt.Sprintf("Target %d/%d completed: %s", idx+1, total, target),
-		Target:       target,
-		TargetIndex:  idx + 1,
-		TotalTargets: total,
-	})
+	return buildAutonomousInstruction(target, instruction, scanCfg.AllowLocalTargets)
 }
 
-// runDASTTarget handles a DAST mode scan for one target URL.
-func (s *Server) runDASTTarget(ctx context.Context, scanCfg *config.Config, req ScanRequest, target string, idx, total int) {
+// dastTargetInstruction tells the agent how to scan one URL in DAST mode.
+func dastTargetInstruction(scanCfg *config.Config, req ScanRequest, target string, resumed bool) string {
+	instruction := buildDASTInstruction(target, scanCfg.AllowLocalTargets)
+	if req.Instruction != "" {
+		instruction += "\n\n" + req.Instruction
+	}
+	if resumed {
+		instruction += "\n\n## AUTO-RESUME\nRead existing notes and files in the current workspace first, then continue from the last saved evidence instead of starting from scratch."
+	}
+	instruction += buildPhaseFilterInstruction(req.Phases)
+	return instruction + buildActivityPolicyInstruction(req.ReconMode, req.ScanIntensity)
+}
+
+// runOneTarget scans one target in a single session (single-site or DAST mode).
+func (s *Server) runOneTarget(ctx context.Context, scanCfg *config.Config, req ScanRequest, target string, idx, total int) {
+	scanMode, instructionFor := "single", singleTargetInstruction
+	started := fmt.Sprintf("Scanning target %d/%d: %s", idx+1, total, target)
+	completed := fmt.Sprintf("Target %d/%d completed: %s", idx+1, total, target)
+	if req.ScanMode == "dast" {
+		scanMode, instructionFor = "dast", dastTargetInstruction
+		started = fmt.Sprintf("[DAST] Scanning URL: %s", target)
+		completed = fmt.Sprintf("[DAST] Completed: %s", target)
+	}
+
 	scanDir, resumed := s.scanDirForResume(req, target)
 	s.saveQueueState(idx, req, queueProgress{
 		ActiveTarget:  target,
 		ActiveScanDir: scanDir,
 		ActiveScanID:  filepath.Base(scanDir),
 	})
-
-	dastInstruction := buildDASTInstruction(target, scanCfg.AllowLocalTargets)
-	if req.Instruction != "" {
-		dastInstruction += "\n\n" + req.Instruction
-	}
-	if resumed {
-		dastInstruction += "\n\n## AUTO-RESUME\nRead existing notes and files in the current workspace first, then continue from the last saved evidence instead of starting from scratch."
-	}
-	dastInstruction += buildPhaseFilterInstruction(req.Phases)
-	dastInstruction += buildActivityPolicyInstruction(req.ReconMode, req.ScanIntensity)
-
 	s.broadcastToInstance(req.InstanceID, WSEvent{
 		Type:         "target_started",
-		Content:      fmt.Sprintf("[DAST] Scanning URL: %s", target),
+		Content:      started,
 		Target:       target,
 		AgentID:      filepath.Base(scanDir),
 		TargetIndex:  idx + 1,
@@ -1061,37 +1036,10 @@ func (s *Server) runDASTTarget(ctx context.Context, scanCfg *config.Config, req 
 		CurrentPhase: firstSelectedPhase(req.Phases),
 	})
 
-	sess := &scanSession{
-		id:                 filepath.Base(scanDir),
-		target:             target,
-		scanDir:            scanDir,
-		cfg:                scanCfg,
-		server:             s,
-		instruction:        dastInstruction,
-		codeScanMode:       req.codeScanMode,
-		allowLoopbackPorts: req.allowLoopbackPorts,
-		name:               req.Name,
-		userInstruction:    req.Instruction,
-		severityFilter:     req.SeverityFilter,
-		discordWebhook:     req.DiscordWebhook,
-		discoveryMode:      false,
-		genReport:          true,
-		resetState:         !resumed,
-		instanceID:         req.InstanceID,
-		parentCtx:          ctx,
-		scanMode:           "dast",
-		companyName:        req.CompanyName,
-		logoPath:           req.LogoPath,
-		phases:             req.Phases,
-		reconMode:          req.ReconMode,
-		scanIntensity:      req.ScanIntensity,
-		targetAuth:         req.TargetAuth,
-		targetAuthB:        req.TargetAuthSecondary,
-		sourceRepo:         req.SourceRepo,
-		scanContext:        req.ScanContext,
-		machineOrigin:      req.MachineOrigin,
-		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
-	}
+	sess := s.newScanSession(ctx, scanCfg, req, target, scanDir, scanMode)
+	sess.instruction = instructionFor(scanCfg, req, target, resumed)
+	sess.genReport = true
+	sess.resetState = !resumed
 	s.executeScanSession(sess)
 	if s.instanceInterrupted(req.InstanceID) || s.stopReq.Load() || (ctx != nil && ctx.Err() != nil) {
 		return
@@ -1099,7 +1047,7 @@ func (s *Server) runDASTTarget(ctx context.Context, scanCfg *config.Config, req 
 
 	s.broadcastToInstance(req.InstanceID, WSEvent{
 		Type:         "target_completed",
-		Content:      fmt.Sprintf("[DAST] Completed: %s", target),
+		Content:      completed,
 		Target:       target,
 		TargetIndex:  idx + 1,
 		TotalTargets: total,
@@ -1134,676 +1082,6 @@ func (s *Server) beginWildcardSubScan(instanceID string, index int, target, chil
 	remaining := max(inst.SubScanTotal-inst.SubScanCompleted-1, 0)
 	inst.SubScanRemaining = remaining
 	return true
-}
-
-// runWildcardTarget handles wildcard mode: Phase 1 subdomain discovery, then Phase 2 per-subdomain scanning.
-func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, req ScanRequest, target string, idx, total int) {
-	// ── Stable parent reporting context for vuln accumulation ──
-	// All subdomain sessions merge their vulns into this context.
-	// It persists across the entire wildcard scan and is cleaned up at the end.
-	// The wildcard input is normalized independently from discovery: the
-	// registrable root drives enumeration while the exact operator-supplied
-	// host remains a mandatory assessment subject (see wildcard_target.go).
-	wt := parseWildcardTarget(target)
-	parentReportingCtxID := fmt.Sprintf("wc-%s-%s", req.InstanceID, sanitizeTarget(target))
-	if !req.IsResume {
-		reporting.ResetVulnerabilitiesForContext(parentReportingCtxID) // start clean
-	}
-	defer func() {
-		// Final cleanup of the parent reporting context
-		reporting.CleanupContext(parentReportingCtxID)
-		log.Printf("[wildcard] Cleaned up parent reporting context: %s", parentReportingCtxID)
-	}()
-
-	// ── PHASE 1: Subdomain Discovery ──
-	scanDir, resumed := s.scanDirForResume(req, target)
-	subdomains := append([]string(nil), req.ResumeSubdomains...)
-	resumeFromSubIndex := 0
-	var parentRecord *ScanRecord
-	// savedInventory is true when the inventory was restored from the list
-	// saved after filtering and capping (queue state or the parent record),
-	// which is what resumeFromSubIndex points into. A raw discovery re-read
-	// is not that list.
-	savedInventory := false
-	if resumed && req.ResumeDiscoveryDone {
-		resumeFromSubIndex = req.ResumeSubIndex
-		savedInventory = len(subdomains) > 0
-		if len(subdomains) == 0 {
-			if rec, ok := loadScanRecordFromDir(scanDir); ok {
-				parentRecord = rec
-				subdomains = subdomainTargetsFromRecord(rec)
-				savedInventory = len(subdomains) > 0
-			}
-		}
-		if len(subdomains) == 0 {
-			subdomains = s.collectSubdomains(scanDir, wt.Root, "")
-		}
-		log.Printf("[AUTO-RESUME] Resuming wildcard scan for %s at subdomain index %d/%d (scanDir=%s)", target, resumeFromSubIndex, len(subdomains), scanDir)
-		s.broadcastToInstance(req.InstanceID, WSEvent{
-			Type:           "target_started",
-			Content:        fmt.Sprintf("[AUTO-RESUME] Resuming wildcard scan for %s at subdomain %d/%d", target, min(resumeFromSubIndex+1, len(subdomains)), len(subdomains)),
-			Target:         target,
-			AgentID:        filepath.Base(scanDir),
-			TargetIndex:    idx + 1,
-			TotalTargets:   total,
-			SubTargetTotal: len(subdomains),
-			ParentTarget:   target,
-			CurrentPhase:   firstSelectedPhase(req.Phases),
-		})
-	} else {
-		s.saveQueueState(idx, req, queueProgress{
-			ActiveTarget:  target,
-			ActiveScanDir: scanDir,
-			ActiveScanID:  filepath.Base(scanDir),
-		})
-
-		discoveryRatePolicy := agent.EffectiveRequestRatePolicy(scanCfg, req.Instruction)
-		// Organization-wide enumeration runs against the registrable root
-		// (www.example.com -> example.com), never the raw input string.
-		discoveryInstruction := buildDiscoveryInstruction(wt.Root, req.ReconMode, discoveryRatePolicy)
-		if req.Instruction != "" {
-			discoveryInstruction += "\n\n" + req.Instruction
-		}
-		discoveryInstruction += buildActivityPolicyInstruction(req.ReconMode, req.ScanIntensity)
-
-		s.broadcastToInstance(req.InstanceID, WSEvent{
-			Type:         "target_started",
-			Content:      fmt.Sprintf("[PHASE 1] Discovering subdomains for: %s", target),
-			Target:       target,
-			AgentID:      filepath.Base(scanDir),
-			TargetIndex:  idx + 1,
-			TotalTargets: total,
-			CurrentPhase: 1,
-		})
-
-		// Save the discovery session's context ID so we can read notes after cleanup.
-		// skipNotesCleanup=true prevents cleanup() from deleting the notes store,
-		// keeping them available for collectSubdomains' Layer 3 (notes fallback).
-		discoverySess := &scanSession{
-			id:                 filepath.Base(scanDir),
-			target:             target,
-			scanDir:            scanDir,
-			cfg:                scanCfg,
-			server:             s,
-			instruction:        discoveryInstruction,
-			codeScanMode:       req.codeScanMode,
-			allowLoopbackPorts: req.allowLoopbackPorts,
-			name:               req.Name,
-			userInstruction:    req.Instruction,
-			severityFilter:     req.SeverityFilter,
-			discordWebhook:     req.DiscordWebhook,
-			discoveryMode:      true,
-			genReport:          false,
-			resetState:         !resumed,
-			instanceID:         req.InstanceID,
-			parentCtx:          ctx,
-			scanMode:           "wildcard",
-			skipNotesCleanup:   true, // preserve notes for subdomain collection
-			companyName:        req.CompanyName,
-			logoPath:           req.LogoPath,
-			phases:             req.Phases,
-			reconMode:          req.ReconMode,
-			scanIntensity:      req.ScanIntensity,
-			targetAuth:         req.TargetAuth,
-			targetAuthB:        req.TargetAuthSecondary,
-			sourceRepo:         req.SourceRepo,
-			scanContext:        req.ScanContext,
-			machineOrigin:      req.MachineOrigin,
-			llmClient:          s.scanLLMClientForRequest(req, scanCfg),
-		}
-		s.executeScanSession(discoverySess)
-		if s.instanceInterrupted(req.InstanceID) {
-			return
-		}
-		parentRecord = discoverySess.record
-		if parentRecord != nil {
-			discovery := subScanSummaryFromRecord(parentRecord)
-			parentRecord.Discovery = &discovery
-		}
-
-		// Capture the discovery session's context ID for notes lookup.
-		// The sctx was set during executeScanSession and its notes were preserved.
-		discoveryCtxID := ""
-		if discoverySess.sctx != nil {
-			discoveryCtxID = discoverySess.sctx.ID
-		}
-
-		// Read discovered subdomains — use discovery context ID for notes fallback
-		subdomains = s.collectSubdomains(scanDir, wt.Root, discoveryCtxID)
-
-		// Now clean up the discovery notes (deferred from skipNotesCleanup)
-		if discoveryCtxID != "" {
-			notes.CleanupContext(discoveryCtxID)
-			log.Printf("[wildcard] Cleaned up discovery notes context: %s", discoveryCtxID)
-		}
-	}
-
-	// Mandatory inventory merge: the exact operator-supplied target (with its
-	// original scheme/port/path context when provided) and the authorized
-	// registrable root are ALWAYS assessment subjects. An empty or filtered
-	// discovery result can never remove them - this merge is the last word
-	// on inventory membership. It is order-stable, so resume indexes that
-	// were persisted against the earlier inventory remain valid.
-	subdomains = mergeWildcardInventory(subdomains, wt)
-
-	if req.IsResume {
-		// Rebuild the parent accumulation context from the durable child
-		// records: previously verified findings must not disappear (nor be
-		// re-attributed to the first resumed child) after a restart.
-		if parentRecord == nil {
-			parentRecord, _ = loadScanRecordFromDir(scanDir)
-		}
-		if n := s.reseedWildcardParentVulnerabilities(parentReportingCtxID, req.InstanceID, parentRecord); n > 0 {
-			log.Printf("[AUTO-RESUME] Restored %d previously verified findings into parent reporting context for %s", n, target)
-			s.broadcastToInstance(req.InstanceID, WSEvent{
-				Type:    "message",
-				Target:  target,
-				Content: fmt.Sprintf("[AUTO-RESUME] Restored %d previously verified findings from completed host assessments.", n),
-			})
-		}
-	}
-
-	log.Printf("[INFO] Assessment inventory for %s: %d host(s) (supplied target %q, discovery root %q)", target, len(subdomains), wt.Assessment, wt.Root)
-	s.broadcastToInstance(req.InstanceID, WSEvent{
-		Type:         "target_completed",
-		Content:      fmt.Sprintf("[PHASE 1] Discovery complete: %d host(s) in the assessment inventory for %s (supplied target and authorized root domain always included). Now scanning each individually.", len(subdomains), target),
-		Target:       target,
-		TargetIndex:  idx + 1,
-		TotalTargets: total,
-	})
-
-	// Drop discovered subdomains the operator never wants scanned (dev/staging/
-	// internal/etc.) BEFORE the resource cap, so exclusions free up budget the
-	// cap would otherwise spend on unwanted hosts. The supplied target and the
-	// authorized root are mandatory and always survive. Mirrors the cap below:
-	// reduce `subdomains`, log, and surface a message to the operator. On a
-	// resume of a saved inventory the server-wide patterns come from the live
-	// config and may have changed, so positions the scan has already moved past
-	// and hosts with a started child are kept: the resume index must keep
-	// pointing at the same host.
-	if excludePatterns := effectiveWildcardExcludes(scanCfg, req); len(excludePatterns) > 0 {
-		consumed := 0
-		var existing []SubScanSummary
-		if savedInventory {
-			consumed = resumeFromSubIndex
-			if parentRecord != nil {
-				existing = parentRecord.SubScans
-			}
-		}
-		kept, excluded := filterExcludedSubdomains(subdomains, excludePatterns, consumed, existing, wt.Assessment, wt.Root)
-		if excluded > 0 {
-			if parentRecord != nil {
-				parentRecord.SubScanSkipped += excluded
-			}
-			subdomains = kept
-			log.Printf("[wildcard] Subdomain exclusions removed %d discovered host(s); %d remain (patterns=%v, XALGORIX_WILDCARD_EXCLUDE / exclude_subdomains); supplied target and root retained", excluded, len(kept), excludePatterns)
-			s.broadcastToInstance(req.InstanceID, WSEvent{
-				Type:         "message",
-				Target:       target,
-				Content:      fmt.Sprintf("🔽 Subdomain exclusion: skipped %d discovered host(s) matching operator patterns; %d host(s) will be scanned (supplied target and authorized root always included).", excluded, len(kept)),
-				TargetIndex:  idx + 1,
-				TotalTargets: total,
-			})
-		}
-	}
-
-	// A wildcard target is one user-visible scan, but every discovered live
-	// subdomain is intentionally expanded into a full agent session: coverage
-	// takes priority over an arbitrary fan-out limit. A positive limit remains
-	// available as an explicit emergency control, but the default is unlimited.
-	wildcardLimit := 0
-	if scanCfg != nil {
-		wildcardLimit = scanCfg.MaxWildcardSubdomains
-	}
-	if wildcardLimit > 0 && len(subdomains) > wildcardLimit {
-		// The cap applies to DISCOVERED candidates. Mandatory subjects (the
-		// exact operator-supplied target and the authorized root) always
-		// survive it - an explicit resource limit must never drop the host
-		// the operator actually asked for. Order-stable and idempotent
-		// across a resume rebuild.
-		var existing []SubScanSummary
-		if parentRecord != nil {
-			existing = parentRecord.SubScans
-		}
-		kept, skipped := capWildcardInventory(subdomains, wildcardLimit, resumeFromSubIndex, wt, existing)
-		if parentRecord != nil {
-			parentRecord.SubScanSkipped += skipped
-		}
-		subdomains = kept
-		log.Printf("[wildcard] Explicitly capped full subdomain scans at %d; skipping %d discovered candidates (XALGORIX_MAX_WILDCARD_SUBDOMAINS); mandatory targets retained", len(kept), skipped)
-		s.broadcastToInstance(req.InstanceID, WSEvent{
-			Type:    "message",
-			Target:  target,
-			Content: fmt.Sprintf("⚠️ Explicit wildcard scan resource cap: scanning %d host(s) (mandatory targets retained); %d additional discovered candidates were not expanded into full LLM sessions.", len(subdomains), skipped),
-		})
-	}
-	// Preserve per-child metadata (scan id, lifecycle timestamps, vuln/token
-	// counters, and any pre-restart "failed" outcome) when rebuilding the
-	// pending list: a resume rebuild that reset these would orphan the child
-	// scan records on disk, break a later vuln reseed, and re-brand a failed
-	// host assessment as finished.
-	existingChildren := make(map[string]SubScanSummary)
-	if parentRecord != nil {
-		for _, child := range parentRecord.SubScans {
-			if prev, ok := existingChildren[child.Target]; !ok || (child.ID != "" && prev.ID == "") {
-				existingChildren[child.Target] = child
-			}
-		}
-	}
-	pendingSubScans := make([]SubScanSummary, 0, len(subdomains))
-	resumeFromSubIndex = clampInt(resumeFromSubIndex, 0, len(subdomains))
-	for i, subdomain := range subdomains {
-		child := existingChildren[subdomain]
-		child.Target = subdomain
-		child.Status = "pending"
-		if i < resumeFromSubIndex {
-			child.Status = existingChildren[subdomain].Status
-			if !isTerminalScanStatus(child.Status) {
-				child.Status = "finished"
-			}
-		}
-		pendingSubScans = append(pendingSubScans, child)
-	}
-	if parentRecord == nil {
-		parentRecord, _ = loadScanRecordFromDir(scanDir)
-	}
-	if parentRecord != nil {
-		parentRecord.SubScans = pendingSubScans
-		parentRecord.SubScanTotal = len(subdomains)
-		parentRecord.SubScanCompleted = resumeFromSubIndex
-		parentRecord.SubScanRunning = 0
-		parentRecord.SubScanRemaining = len(subdomains) - resumeFromSubIndex
-		parentRecord.Status = "running"
-		parentRecord.FinishedAt = ""
-		parentRecord.StopReason = ""
-		s.refreshWildcardAssessmentChildren(parentRecord)
-		aggregateWildcardAssessment(parentRecord)
-		s.saveScanRecordTo(parentRecord, scanDir)
-		s.mirrorWildcardProgress(req.InstanceID, parentRecord)
-	}
-	s.saveQueueState(idx, req, queueProgress{
-		ActiveTarget:          target,
-		ActiveScanDir:         scanDir,
-		ActiveScanID:          filepath.Base(scanDir),
-		WildcardDiscoveryDone: true,
-		WildcardSubdomains:    subdomains,
-		WildcardSubIndex:      resumeFromSubIndex,
-	})
-	s.broadcastToInstance(req.InstanceID, WSEvent{
-		Type:           "subdomains_discovered",
-		Content:        fmt.Sprintf("Discovered %d subdomains for %s", len(subdomains), target),
-		Target:         target,
-		Output:         strings.Join(subdomains, "\n"),
-		TargetIndex:    idx + 1,
-		TotalTargets:   total,
-		SubTargetTotal: len(subdomains),
-		ParentTarget:   target,
-		CurrentPhase:   firstSelectedPhase(req.Phases),
-	})
-
-	// lastOutcome is the outcome of the child dispatch just moved past ("" when
-	// not applicable). A failed or crashed host assessment must never be
-	// recorded as "finished": unfinished work stays identifiable in the
-	// parent inventory while the loop continues to the remaining hosts.
-	saveWildcardProgress := func(nextIndex, runningIndex int, activeSubTarget, activeSubScanDir, lastOutcome string) {
-		nextIndex = clampInt(nextIndex, 0, len(subdomains))
-		if parentRecord == nil {
-			parentRecord, _ = loadScanRecordFromDir(scanDir)
-		}
-		if parentRecord != nil {
-			existing := make(map[string]SubScanSummary)
-			for _, child := range parentRecord.SubScans {
-				existing[child.Target] = child
-			}
-			children := make([]SubScanSummary, 0, len(subdomains))
-			completed := 0
-			running := 0
-			for i, childTarget := range subdomains {
-				child := existing[childTarget]
-				child.Target = childTarget
-				switch {
-				case i == runningIndex:
-					child.Status = "running"
-					if activeSubScanDir != "" && childTarget == activeSubTarget {
-						child.ID = filepath.Base(activeSubScanDir)
-						if child.StartedAt == "" {
-							child.StartedAt = time.Now().Format(time.RFC3339)
-						}
-					}
-					running++
-				case i < nextIndex:
-					if child.Status == "" || child.Status == "pending" || child.Status == "running" {
-						child.Status = "finished"
-						if i == nextIndex-1 && lastOutcome != "" {
-							child.Status = lastOutcome
-						}
-					}
-					if child.FinishedAt == "" {
-						child.FinishedAt = time.Now().Format(time.RFC3339)
-					}
-					completed++
-				default:
-					if child.Status == "" || child.Status == "running" {
-						child.Status = "pending"
-					}
-				}
-				children = append(children, child)
-			}
-			parentRecord.SubScans = children
-			parentRecord.SubScanTotal = len(subdomains)
-			parentRecord.SubScanCompleted = completed
-			parentRecord.SubScanRunning = running
-			parentRecord.SubScanRemaining = len(subdomains) - completed - running
-			parentRecord.Status = "running"
-			aggregateWildcardAssessment(parentRecord)
-			s.instancesMu.RLock()
-			inst := s.instances[req.InstanceID]
-			s.instancesMu.RUnlock()
-			if inst != nil {
-				inst.mu.RLock()
-				if inst.TotalTokens > parentRecord.TotalTokens {
-					parentRecord.TotalTokens = inst.TotalTokens
-				}
-				if inst.Iterations > parentRecord.Iterations {
-					parentRecord.Iterations = inst.Iterations
-				}
-				if inst.ToolCalls > parentRecord.ToolCalls {
-					parentRecord.ToolCalls = inst.ToolCalls
-				}
-				parentRecord.AssessmentProgress = max(parentRecord.AssessmentProgress, inst.AssessmentProgress)
-				parentRecord.UsageBySession = cloneSessionUsage(inst.UsageBySession)
-				inst.mu.RUnlock()
-			}
-			s.saveScanRecordTo(parentRecord, scanDir)
-			s.mirrorWildcardProgress(req.InstanceID, parentRecord)
-		}
-		activeSubScanID := ""
-		if activeSubScanDir != "" {
-			activeSubScanID = filepath.Base(activeSubScanDir)
-		}
-		s.saveQueueState(idx, req, queueProgress{
-			ActiveTarget:          target,
-			ActiveScanDir:         scanDir,
-			ActiveScanID:          filepath.Base(scanDir),
-			WildcardActiveTarget:  activeSubTarget,
-			WildcardActiveScanDir: activeSubScanDir,
-			WildcardActiveScanID:  activeSubScanID,
-			WildcardDiscoveryDone: true,
-			WildcardSubdomains:    subdomains,
-			WildcardSubIndex:      nextIndex,
-		})
-	}
-
-	// ── PHASE 2: Scan each subdomain individually ──
-	wildcardStopped := false
-	// interruptReason is the recoverable stop reason when the loop ends because
-	// of a server shutdown observed before the instance status was flipped.
-	interruptReason := ""
-	for j := resumeFromSubIndex; j < len(subdomains); j++ {
-		subdomain := subdomains[j]
-		// Stop All / single-stop / pause / delete flip the instance status,
-		// which instanceInterrupted observes. A server shutdown is checked
-		// separately: its signal handler flips instance statuses only after
-		// it has already stopped the agents.
-		if s.serverShuttingDown() {
-			log.Printf("[INFO] Subdomain loop interrupted by server shutdown at %d/%d for %s", j+1, len(subdomains), target)
-			interruptReason = "server_shutdown"
-			wildcardStopped = true
-			break
-		}
-		if s.instanceInterrupted(req.InstanceID) {
-			log.Printf("[INFO] Subdomain loop stopped by user at %d/%d for %s", j+1, len(subdomains), target)
-			if !serverInstanceHasExactStopEvent(s, req.InstanceID) {
-				s.broadcastToInstance(req.InstanceID, WSEvent{Type: "stopped", Content: "Scan queue stopped by user"})
-			}
-			wildcardStopped = true
-			break
-		}
-
-		// Each child retains its configured duration and active recovery clocks.
-
-		// ── Memory & goroutine health check between subdomain scans ──
-		logMemStats(fmt.Sprintf("Before subdomain %d/%d: %s", j+1, len(subdomains), subdomain))
-
-		// Force GC between subdomain scans to free accumulated memory
-		runtime.GC()
-		debug.FreeOSMemory()
-
-		subScanDir, subResumed := s.scanDirForWildcardSubdomainResume(req, subdomain, j)
-		if subResumed {
-			log.Printf("[AUTO-RESUME] Reusing interrupted subdomain scan dir for %s: %s", subdomain, subScanDir)
-		}
-		if !s.beginWildcardSubScan(req.InstanceID, j, subdomain, filepath.Base(subScanDir)) {
-			log.Printf("[INFO] Subdomain dispatch stopped before %d/%d for %s", j+1, len(subdomains), target)
-			wildcardStopped = true
-			break
-		}
-		log.Printf("[INFO] Starting subdomain %d/%d: %s (parent: %s)", j+1, len(subdomains), subdomain, target)
-		saveWildcardProgress(j, j, subdomain, subScanDir, "")
-
-		// childOutcome starts pessimistic: a session that panics or bails is
-		// recorded "failed" (identifiable, never "finished") and never
-		// terminates its siblings; a normal completion upgrades it.
-		childOutcome := "failed"
-		// Each subdomain gets its own isolated session wrapped in a panic guard
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("[PANIC] Subdomain %d/%d crashed (%s): %v — skipping to next\n%s", j+1, len(subdomains), subdomain, r, debug.Stack())
-					s.broadcastToInstance(req.InstanceID, WSEvent{Type: "error", Content: fmt.Sprintf("⚠️ Subdomain %s crashed: %v — skipping", subdomain, r)})
-				}
-			}()
-
-			scanInstruction := composeWildcardChildInstruction(subdomain, target, req.Instruction, scanCfg != nil && scanCfg.AllowLocalTargets, subResumed, req.Phases, req.ReconMode, req.ScanIntensity)
-
-			s.broadcastToInstance(req.InstanceID, WSEvent{
-				Type:           "target_started",
-				Content:        fmt.Sprintf("[PHASE 2] Scanning subdomain %d/%d: %s", j+1, len(subdomains), subdomain),
-				Target:         subdomain,
-				AgentID:        filepath.Base(subScanDir),
-				TargetIndex:    idx + 1,
-				TotalTargets:   total,
-				SubTargetIndex: j + 1,
-				SubTargetTotal: len(subdomains),
-				ParentTarget:   target,
-				CurrentPhase:   firstSelectedPhase(req.Phases),
-			})
-
-			// Track vulns BEFORE this subdomain scan using the stable parent context
-			vulnCountBefore := len(reporting.GetVulnerabilitiesForContext(parentReportingCtxID))
-
-			subSess := &scanSession{
-				id:                   filepath.Base(subScanDir),
-				target:               subdomain,
-				parentTarget:         target,
-				scanDir:              subScanDir,
-				cfg:                  scanCfg,
-				server:               s,
-				instruction:          scanInstruction,
-				codeScanMode:         req.codeScanMode,
-				allowLoopbackPorts:   req.allowLoopbackPorts,
-				name:                 req.Name,
-				userInstruction:      req.Instruction,
-				severityFilter:       req.SeverityFilter,
-				discordWebhook:       req.DiscordWebhook,
-				discoveryMode:        false,
-				genReport:            false,
-				resetState:           false, // accumulate vulns across subdomains
-				instanceID:           req.InstanceID,
-				parentCtx:            ctx,
-				scanMode:             "wildcard",
-				parentReportingCtxID: parentReportingCtxID, // merge vulns into parent on cleanup
-				companyName:          req.CompanyName,
-				logoPath:             req.LogoPath,
-				phases:               req.Phases,
-				reconMode:            req.ReconMode,
-				scanIntensity:        req.ScanIntensity,
-				targetAuth:           req.TargetAuth,
-				targetAuthB:          req.TargetAuthSecondary,
-				sourceRepo:           req.SourceRepo,
-				scanContext:          req.ScanContext,
-				machineOrigin:        req.MachineOrigin,
-				llmClient:            s.scanLLMClientForRequest(req, scanCfg),
-			}
-			s.executeScanSession(subSess)
-			// A child cut short by a stop or a server shutdown is not an
-			// assessed host. Leave the resume index on it (no progress save
-			// below) so the next run continues its saved session; advancing
-			// here dropped the host from the inventory for good.
-			if s.instanceInterrupted(req.InstanceID) {
-				wildcardStopped = true
-				return
-			}
-			if s.serverShuttingDown() || wildcardChildInterrupted(subSess.record) {
-				interruptReason = "server_shutdown"
-				if wildcardChildInterrupted(subSess.record) {
-					interruptReason = subSess.record.StopReason
-				}
-				wildcardStopped = true
-				return
-			}
-			// Propagate the child real outcome and per-host counters into the
-			// parent inventory so the record reflects what each host assessment
-			// actually produced. A session recorded "failed" by the engine
-			// stays "failed"; anything else counts as a completed assessment.
-			childOutcome = wildcardChildOutcome(subSess.record)
-			if subSess.record != nil && parentRecord != nil && j < len(parentRecord.SubScans) {
-				parentRecord.SubScans[j] = subScanSummaryFromRecord(subSess.record)
-			}
-
-			// Generate PDF for this subdomain if NEW vulnerabilities found
-			// Read from the stable parent context — guaranteed to have all accumulated vulns
-			allVulns := reporting.GetVulnerabilitiesForContext(parentReportingCtxID)
-			if vulnCountBefore <= len(allVulns) {
-				newVulns := allVulns[vulnCountBefore:]
-				if len(newVulns) > 0 {
-					subScanRecord := ScanRecord{
-						ID:                       filepath.Base(subScanDir),
-						InstanceID:               req.InstanceID,
-						Name:                     req.Name,
-						Target:                   subdomain,
-						ParentTarget:             target,
-						ScanMode:                 "wildcard",
-						Instruction:              req.Instruction,
-						SeverityFilter:           append([]string(nil), req.SeverityFilter...),
-						DiscordWebhook:           req.DiscordWebhook,
-						DiscordWebhookConfigured: req.DiscordWebhook != "" || s.discordWebhook != "",
-						MachineOrigin:            req.MachineOrigin,
-						TelegramConfigured:       s.telegramConfigured(),
-						ReconMode:                req.ReconMode,
-						ScanIntensity:            req.ScanIntensity,
-						StartedAt:                time.Now().Format(time.RFC3339),
-						Status:                   "finished",
-						FinishedAt:               time.Now().Format(time.RFC3339),
-						Vulns:                    []VulnSummary{},
-						CompanyName:              req.CompanyName,
-						LogoPath:                 req.LogoPath,
-						Phases:                   append([]int(nil), req.Phases...),
-						CurrentPhase:             22,
-					}
-					for _, v := range newVulns {
-						summary := vulnToSummary(v)
-						summary.SourceScanID = subScanRecord.ID
-						subScanRecord.Vulns = append(subScanRecord.Vulns, summary)
-					}
-					reportPath, err := s.generateReportAt(&subScanRecord, subScanDir)
-					if err == nil {
-						desc := fmt.Sprintf("**Target:** %s\n**Vulnerabilities:** %d found", subdomain, len(newVulns))
-						s.sendDiscordWithFile(0x3b82f6, "🔴 Vulnerability Found - Report Ready", desc, reportPath)
-						if s.telegramConfigured() {
-							s.sendTelegramWithFile(0x3b82f6, "🔴 Vulnerability Found - Report Ready", desc, reportPath)
-						}
-					}
-				}
-			}
-
-			s.broadcastToInstance(req.InstanceID, WSEvent{
-				Type:           "target_completed",
-				Content:        fmt.Sprintf("[PHASE 2] Subdomain %d/%d completed: %s", j+1, len(subdomains), subdomain),
-				Target:         subdomain,
-				TargetIndex:    idx + 1,
-				TotalTargets:   total,
-				SubTargetIndex: j + 1,
-				SubTargetTotal: len(subdomains),
-				ParentTarget:   target,
-			})
-		}()
-		if wildcardStopped {
-			break
-		}
-		saveWildcardProgress(j+1, -1, "", "", childOutcome)
-
-		// ── Cooldown between subdomain scans ──
-		// Prevents LLM API rate-limiting and gives GC time to reclaim memory.
-		// instanceInterrupted covers per-instance stop/pause/delete.
-		if j < len(subdomains)-1 && !s.instanceInterrupted(req.InstanceID) {
-			log.Printf("[INFO] Cooldown: 10s pause before next subdomain (memory recovery + rate limit prevention)")
-			time.Sleep(10 * time.Second)
-		}
-	}
-	if parentRecord == nil {
-		parentRecord, _ = loadScanRecordFromDir(scanDir)
-	}
-	if parentRecord != nil {
-		// wildcardStopped already incorporates instanceInterrupted (set when
-		// the per-instance stop is observed in the subdomain loop above).
-		if wildcardStopped {
-			if status, stopReason := s.instanceRunStatus(req.InstanceID); isInterruptedInstanceStatus(status) {
-				parentRecord.Status = status
-				parentRecord.StopReason = stopReason
-			} else if interruptReason != "" {
-				// Keep the parent recoverable: a shutdown is not a user stop.
-				parentRecord.Status = "stopped"
-				parentRecord.StopReason = interruptReason
-			} else {
-				parentRecord.Status = "stopped"
-				parentRecord.StopReason = "user_stopped"
-			}
-		} else {
-			saveWildcardProgress(len(subdomains), -1, "", "", "")
-			parentRecord.Status = "finished"
-		}
-		parentRecord.FinishedAt = time.Now().Format(time.RFC3339)
-		// Interrupted children finalize before this point; recover their saved
-		// assessments without replaying work or consulting the shared instance.
-		s.refreshWildcardAssessmentChildren(parentRecord)
-		normalizeTerminalWildcardProgress(parentRecord)
-		s.instancesMu.RLock()
-		inst := s.instances[req.InstanceID]
-		s.instancesMu.RUnlock()
-		if inst != nil {
-			inst.mu.RLock()
-			if inst.TotalTokens > parentRecord.TotalTokens {
-				parentRecord.TotalTokens = inst.TotalTokens
-			}
-			if inst.Iterations > parentRecord.Iterations {
-				parentRecord.Iterations = inst.Iterations
-			}
-			if inst.ToolCalls > parentRecord.ToolCalls {
-				parentRecord.ToolCalls = inst.ToolCalls
-			}
-			parentRecord.AssessmentProgress = max(parentRecord.AssessmentProgress, inst.AssessmentProgress)
-			parentRecord.UsageBySession = cloneSessionUsage(inst.UsageBySession)
-			inst.mu.RUnlock()
-		}
-		s.saveScanRecordTo(parentRecord, scanDir)
-		s.mirrorWildcardProgress(req.InstanceID, parentRecord)
-	}
-
-	log.Printf("[INFO] Wildcard scan complete for %s: scanned %d subdomains", target, len(subdomains))
-	logMemStats(fmt.Sprintf("Wildcard scan complete for %s", target))
-	debug.FreeOSMemory()
-	// Clean up this instance's processes before the next target. Only its
-	// own: terminal.KillAllProcesses would stop every other scan's processes.
-	s.instancesMu.RLock()
-	if inst, ok := s.instances[req.InstanceID]; ok {
-		inst.mu.RLock()
-		if inst.sctx != nil && inst.sctx.Terminal != nil {
-			inst.sctx.Terminal.KillAll()
-		}
-		inst.mu.RUnlock()
-	}
-	s.instancesMu.RUnlock()
 }
 
 func commandRateForPolicy(policy scanctx.RequestRatePolicy) int {
