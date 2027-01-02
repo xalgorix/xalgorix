@@ -3,7 +3,7 @@ package reporting
 
 import (
 	"fmt"
-	"log"
+	"maps"
 	"math"
 	"net/url"
 	"regexp"
@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	oobsrv "github.com/xalgord/xalgorix/v4/internal/oob"
@@ -338,722 +337,6 @@ func reportVulnForRegistryWithVerifier(reg *tools.Registry, verifier FindingVeri
 
 func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifier, args map[string]string) (tools.Result, error) {
 	return reportVulnerability(contextID, verifier, false, args)
-}
-
-// reportVulnerability saves a finding. engineProofOnly is for callers outside
-// the engine (see RegisterEngineProof).
-func reportVulnerability(contextID string, verifier FindingVerifier, engineProofOnly bool, args map[string]string) (tools.Result, error) {
-	severity := strings.ToLower(strings.TrimSpace(args["severity"]))
-	if severity == "" {
-		// Salvage a missing severity (a common model omission) instead of
-		// bouncing a proven finding: derive it from the CVSS score when given,
-		// else default to medium. This never INFLATES severity, and the
-		// severity/proof gates below still apply, so an unproven finding is
-		// still rejected on its own merits.
-		if cv, err := strconv.ParseFloat(strings.TrimSpace(args["cvss"]), 64); err == nil && cv > 0 {
-			severity = severityFromCVSS(cv)
-		} else {
-			severity = "medium"
-		}
-		args["severity"] = severity
-	}
-	proof := strings.TrimSpace(args["exploitation_proof"])
-	method := strings.ToLower(strings.TrimSpace(args["verification_method"]))
-	title := strings.TrimSpace(args["title"])
-	target := strings.TrimSpace(args["target"])
-	endpoint := strings.TrimSpace(args["endpoint"])
-	if target == "" {
-		if sc := scanctx.Get(contextID); sc != nil {
-			if targets := sc.Targets(); len(targets) == 1 {
-				target = targets[0]
-				args["target"] = target
-			}
-		}
-	}
-	// Some models put the exact successful request into exploitation_proof but
-	// omit the structured endpoint/method. Recover those fields only from an
-	// explicitly labeled exploit/probe request on the declared target. This
-	// preserves provenance for triage and prevents a proven finding from
-	// disappearing in endpoint-based benchmarks.
-	if endpoint == "" && proof != "" {
-		if inferredEndpoint, inferredMethod := endpointFromProvedRequest(proof, target); inferredEndpoint != "" {
-			endpoint = inferredEndpoint
-			args["endpoint"] = endpoint
-			if strings.TrimSpace(args["method"]) == "" {
-				args["method"] = inferredMethod
-			}
-		}
-	}
-
-	// ── Salvage a missing description ──
-	// `description` is no longer a hard-required registry field: models (esp.
-	// smaller ones) routinely emit a complete report_vulnerability call with
-	// title/severity/proof but drop the prose `description`, which previously
-	// bounced the whole finding as "missing required parameter" and LOST a real,
-	// proven vulnerability. Synthesize one from the strongest available field so
-	// the finding survives; a model-supplied description is always preferred.
-	if strings.TrimSpace(args["description"]) == "" {
-		var synth []string
-		if title != "" {
-			synth = append(synth, title)
-		}
-		for _, k := range []string{"technical_analysis", "impact", "poc_description", "exploitation_proof"} {
-			if v := strings.TrimSpace(args[k]); v != "" {
-				synth = append(synth, v)
-				break
-			}
-		}
-		desc := strings.TrimSpace(strings.Join(synth, "\n\n"))
-		if desc == "" {
-			desc = title
-		}
-		args["description"] = desc
-	}
-
-	// ── Gate 0: Fast duplicate check before spending effort on report validation ──
-	// This is repeated under the write lock just before append to close races.
-	store := getStoreByID(contextID)
-	store.mu.RLock()
-	attempt := Vulnerability{
-		Title: title, Description: args["description"], CVE: args["cve"], CWE: args["cwe_id"],
-		Target: target, Endpoint: endpoint, Method: args["method"],
-	}
-	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
-		store.mu.RUnlock()
-		recordDuplicateInput(contextID, existing.ID, attempt)
-		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
-	}
-	store.mu.RUnlock()
-
-	// ── Bridge: recover exact browser-confirmed XSS evidence before rejection ──
-	// verify_xss records a fresh browser-execution nonce, the payload URL, and
-	// the owning hypothesis in the scan ledger. Models sometimes make a sparse
-	// report_vulnerability call and omit that evidence (or its endpoint/id). Fold
-	// the engine-owned evidence in before Gate 0.5 so a genuine finding is not
-	// rejected merely because the model failed to repeat data Xalgorix already
-	// has. With no endpoint/id, recovery is deliberately limited to a single
-	// unambiguous browser-XSS match in this scan.
-	browserXSSProven := false
-	authoritativeDeterministicProof := false
-	if reportLooksLikeXSS(title, args["description"], args["cwe_id"]) {
-		if match := findLedgerBrowserXSSProof(contextID, args["hypothesis_id"], target, endpoint); match.Proof != "" {
-			browserXSSProven = true
-			authoritativeDeterministicProof = true
-			if !strings.Contains(proof, match.Proof) {
-				proof = strings.TrimSpace(proof + "\n" + match.Proof)
-				args["exploitation_proof"] = proof
-			}
-			if strings.TrimSpace(args["hypothesis_id"]) == "" {
-				args["hypothesis_id"] = match.HypothesisID
-			}
-			if target == "" {
-				if u, err := url.Parse(match.Request); err == nil &&
-					(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-					target = u.Scheme + "://" + u.Host
-					args["target"] = target
-				}
-			}
-			if endpoint == "" {
-				if inferredEndpoint, inferredMethod := endpointFromProvedRequest(proof, target); inferredEndpoint != "" {
-					endpoint = inferredEndpoint
-					args["endpoint"] = endpoint
-					if strings.TrimSpace(args["method"]) == "" {
-						args["method"] = inferredMethod
-					}
-				}
-			}
-		}
-	}
-
-	// ── Gate 0.5: Reject fabricated / target-unreachable non-findings ──
-	// The shape-based gates below only check that a proof is present and
-	// well-formed, so two classes of NON-vulnerability slip through as
-	// medium+/critical and even reach Telegram/Discord: (1) simulated /
-	// placeholder / "workaround to satisfy the engine" findings the agent
-	// invents to complete a task, and (2) a target reported as unreachable
-	// (host down / unresolvable) dressed up as a vuln. Reject both here,
-	// before auto-inference or the expensive verifier run, so the evidence
-	// operators receive always reflects a real, reproducible finding.
-	if rejection := checkFabricatedFinding(title, endpoint, args["description"], proof, severity); rejection != "" {
-		log.Printf("[reporting] fabricated/unreachable gate rejected finding: severity=%s title=%q", severity, title)
-		return tools.Result{Output: rejection, Metadata: map[string]any{"report_outcome": "validation_rejected"}}, nil
-	}
-
-	// ── Bridge: fold a deterministic verify_* confirmation from the ledger ──
-	// The verify_sqli / verify_ssti / verify_xxe / verify_csrf / verify_xss /
-	// verify_timing tools
-	// record exploit-proven evidence on a baseline-vs-probe differential (only on
-	// a positive confirmation). When such a confirmation exists for this
-	// finding's class, fold it into the proof and treat the finding as
-	// exploit-proven below. Without this, a deterministically confirmed bug is
-	// wrongly flagged "needs manual verification" whenever the slower LLM
-	// re-verifier cannot independently reproduce it (routinely the case for CSRF
-	// and SSTI) — undercutting the very confirmers that produced the proof. A
-	// positive DISPROOF from the independent verifier still drops the finding
-	// earlier, so this only rescues the inconclusive/absent-verifier case.
-	verifierProven := browserXSSProven
-	engineProof := "" // what an engine check recorded, without the caller's text
-	statedProof := proof
-	cls := reportVulnClass(title, args["description"], args["cwe_id"])
-	if cls != "" {
-		vp := ""
-		if cls == "lfi" {
-			// A path-traversal confirmation must belong to this exact candidate
-			// route. A class-only match could attach one file leak to a different
-			// plugin or endpoint and turn an unproven report into a false positive.
-			match := findLedgerPathTraversalProof(contextID, args["hypothesis_id"], target, endpoint)
-			vp = match.Proof
-			if vp != "" {
-				if strings.TrimSpace(args["hypothesis_id"]) == "" {
-					args["hypothesis_id"] = match.HypothesisID
-				}
-				if target == "" {
-					if u, err := url.Parse(match.Request); err == nil &&
-						(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-						target = u.Scheme + "://" + u.Host
-						args["target"] = target
-					}
-				}
-				if endpoint == "" {
-					if inferredEndpoint, inferredMethod := endpointFromProvedRequest(vp, target); inferredEndpoint != "" {
-						endpoint = inferredEndpoint
-						args["endpoint"] = endpoint
-						if strings.TrimSpace(args["method"]) == "" {
-							args["method"] = inferredMethod
-						}
-					}
-				}
-			}
-		} else if cls != "xss" && (!engineProofOnly || strings.TrimSpace(args["hypothesis_id"]) != "" || endpoint != "") {
-			// Browser XSS evidence was already matched to this exact route above.
-			// Bind other verifier evidence to an explicit hypothesis or route when
-			// available so proof from one injection point cannot validate another.
-			vp = ledgerVerifierProof(contextID, cls, args["hypothesis_id"], target, endpoint)
-		} else if cls == "xss" && !browserXSSProven && (strings.TrimSpace(args["hypothesis_id"]) != "" || endpoint != "") {
-			// Blind XSS runs in someone else's browser, so verify_oob proves it.
-			vp = ledgerBlindXSSProof(contextID, args["hypothesis_id"], target, endpoint)
-		}
-		if vp != "" {
-			verifierProven = true
-			engineProof = vp
-			// Every ledger bridge above now binds to the explicit hypothesis and/or
-			// exact reported route. Each deterministic verifier writes exploit
-			// evidence only after its control-vs-probe acceptance rule succeeds, so
-			// re-asking a weaker free-form verifier can only lose real findings.
-			authoritativeDeterministicProof = true
-			if !strings.Contains(strings.ToLower(proof), strings.ToLower(vp)) {
-				proof = strings.TrimSpace(proof + "\n" + vp)
-				args["exploitation_proof"] = proof
-			}
-		}
-	}
-
-	if proof == "" {
-		for _, cand := range []string{args["description"], args["technical_analysis"], args["poc_description"]} {
-			if c := strings.TrimSpace(cand); len(c) >= 20 && HasConcreteImpact(c) {
-				proof, statedProof = c, c
-				args["exploitation_proof"] = proof
-				break
-			}
-		}
-	}
-	statedMethod := method
-	if severity != "info" && method == "" {
-		// Infer verification method from proof or title if evidence is present
-		lp := strings.ToLower(proof + " " + title + " " + args["description"])
-		switch {
-		case cls == "lfi" && (verifierProven || strings.Contains(strings.ToLower(proof), "root:x:0:0")):
-			method = "data_extracted"
-			args["verification_method"] = method
-		case cls == "xss" && strings.Contains(strings.ToLower(proof), "browser-confirmed xss"):
-			// A nonce observed executing in a real browser is stronger than
-			// reflection. Do not mislabel it as merely reflected because the
-			// model also described the reflected payload in prose.
-			method = "manual_verified"
-			args["verification_method"] = method
-		case verifierProven:
-			// A positive engine-owned verify_* differential is already an
-			// exploitation method. Do not reject a real confirmed finding merely
-			// because the reporting model omitted this redundant enum field.
-			method = "exploited"
-			args["verification_method"] = method
-		case strings.Contains(lp, "error") || strings.Contains(lp, "sqlstate") || strings.Contains(lp, "syntax"):
-			method = "error_based"
-			args["verification_method"] = method
-		case strings.Contains(lp, "sleep") || strings.Contains(lp, "delay") || strings.Contains(lp, "time"):
-			method = "time_based"
-			args["verification_method"] = method
-		case strings.Contains(lp, "callback") || strings.Contains(lp, "oob") || strings.Contains(lp, "dns"):
-			method = "callback_received"
-			args["verification_method"] = method
-		case strings.Contains(lp, "uid=") || strings.Contains(lp, "secret"):
-			method = "data_extracted"
-			args["verification_method"] = method
-		case strings.Contains(lp, "reflect") || strings.Contains(lp, "script"):
-			method = "reflected"
-			args["verification_method"] = method
-		}
-	}
-
-	// ── Gate 1: Validate verification method ──
-	// verification_method is no longer a registry-required param (so the registry
-	// doesn't batch-reject before this richer, severity-aware gate runs). A real
-	// (non-info) finding must still declare HOW it was verified; info findings are
-	// advisory and may omit it. Any method that IS provided must be valid.
-	if severity != "info" && method == "" {
-		return tools.Result{
-			Output: fmt.Sprintf("❌ REJECTED: '%s' reported as %s but has NO verification_method — ⚠️ CRITICAL: You MUST re-call report_vulnerability IMMEDIATELY with 'verification_method' specified (one of: %s) and ALL other required parameters so this finding is saved to the dashboard. If it is not exploitable, downgrade severity to 'info'.",
-				title, strings.ToUpper(severity), formatValidMethods()),
-			Metadata: map[string]any{"report_outcome": "validation_rejected"},
-		}, nil
-	}
-	if method != "" && !validVerificationMethods[method] {
-		return tools.Result{
-			Output: fmt.Sprintf("❌ REJECTED: Invalid verification_method '%s'. Must be one of: %s\n\nYou must EXPLOIT the vulnerability first, then report with the correct verification method.",
-				method, formatValidMethods()),
-			Metadata: map[string]any{"report_outcome": "validation_rejected"},
-		}, nil
-	}
-
-	// ── Gate 2: Require exploitation proof for every real vulnerability ──
-	// MAPTA principle: mandatory proof-of-concept for ALL findings. Only 'info'
-	// (advisory, non-exploitable) is exempt from the proof + verifier pipeline.
-	isHighSeverity := severity == "critical" || severity == "high" || severity == "medium"
-	requiresValidation := severity != "" && severity != "info"
-	if requiresValidation && (proof == "" || len(proof) < 20) {
-		return tools.Result{
-			Output: fmt.Sprintf(`❌ REJECTED: '%s' reported as %s but has NO exploitation proof.
-
-XALGORIX RULE: You MUST exploit the vulnerability BEFORE reporting it.
-
-Required steps:
-1. You found a potential %s → Good, but not enough to report.
-2. Now EXPLOIT it safely — extract data, trigger the payload, confirm the behavior.
-3. Paste the ACTUAL OUTPUT of exploitation into 'exploitation_proof'.
-4. Then call report_vulnerability again with the proof.
-
-If you cannot exploit it, downgrade severity to 'info' and report as informational.`,
-				title, strings.ToUpper(severity), title),
-			Metadata: map[string]any{"report_outcome": "validation_rejected"},
-		}, nil
-	}
-
-	// ── Gate 2.5: SSRF callback provenance ──
-	// Apply this regardless of the declared method whenever the claim uses OOB
-	// evidence. In-band internal data extraction remains valid without OOB.
-	// It is about what the caller states: what verify_oob recorded has passed
-	// the same origin check. In a tool session that record settles it, because
-	// none of a session's requests can follow a redirect to the callback.
-	settled := engineProofOnly && verifierProven
-	if !settled && isSSRFClaim(title, args["description"], args["cwe_id"]) &&
-		usesSSRFOOBEvidence(args["oob_token"], method, statedProof, args["description"]) {
-		if rejection := validateSSRFOOBProof(args["oob_token"], statedProof); rejection != "" {
-			return tools.Result{Output: rejection, Metadata: map[string]any{"report_outcome": "validation_rejected"}}, nil
-		}
-	}
-
-	// ── Gate 3: Check for common false positive patterns ──
-	if rejection := checkFalsePositiveCWE(title, args["description"], args["cwe_id"], severity, proof); rejection != "" {
-		// Audit trail: record what the false-positive gate dropped (and at what
-		// severity) so the keyword/PII lists can be reviewed and tuned if a
-		// legitimate finding is ever bounced.
-		log.Printf("[reporting] false-positive gate rejected finding: severity=%s title=%q", severity, title)
-		return tools.Result{Output: rejection, Metadata: map[string]any{"report_outcome": "validation_rejected"}}, nil
-	}
-
-	// ── Gate 3.25: Deterministic CVSS reconciliation ──
-	// A proven finding must not be lost merely because the reporting agent
-	// over-claimed I:H/A:H or forgot to update the numeric score after correcting
-	// its vector. Normalize only unsupported impact metrics, then compute the
-	// authoritative base score and severity directly from a valid CVSS v3 vector.
-	// The original severity is retained for the audit/output trail below.
-	claimSeverity := severity
-	cvssFix := reconcileCVSS(args["cvss_vector"], args["cvss"], severity, title, proof)
-	cvssOriginalSeverity := ""
-	if cvssFix.Valid {
-		args["cvss_vector"] = cvssFix.Vector
-		args["cvss"] = fmt.Sprintf("%.1f", cvssFix.Score)
-		if cvssFix.Severity != severity {
-			cvssOriginalSeverity = severity
-			severity = cvssFix.Severity
-			args["severity"] = severity
-		}
-		isHighSeverity = severity == "critical" || severity == "high" || severity == "medium"
-	}
-
-	// ── Gate 3.5: Claim consistency — does the evidence actually support the
-	// claimed CWE / verification_method / CVSS impact? This is a SEMANTIC check
-	// (relational) rather than a keyword blocklist, so it generalizes across the
-	// many shapes of "mislabeled / inflated" findings. Use the pre-reconciliation
-	// severity so an inflated vector cannot evade the remaining semantic checks
-	// merely because normalization reduced its final score to informational.
-	if rejection := checkClaimConsistency(title, args["cwe_id"], method, args["cvss_vector"], claimSeverity, args["description"], proof); rejection != "" {
-		return tools.Result{Output: rejection, Metadata: map[string]any{"report_outcome": "validation_rejected"}}, nil
-	}
-
-	// ── Gate 4: Smart Deduplication — same vuln type on same endpoint = duplicate ──
-	store = getStoreByID(contextID)
-	store.mu.RLock()
-	attempt = Vulnerability{
-		Title: title, Description: args["description"], CVE: args["cve"], CWE: args["cwe_id"],
-		Target: target, Endpoint: endpoint, Method: args["method"],
-	}
-	if existing, msg, ok := findDuplicateFinding(store.vulns, attempt, true); ok {
-		store.mu.RUnlock()
-		recordDuplicateInput(contextID, existing.ID, attempt)
-		return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
-	}
-	store.mu.RUnlock()
-
-	// ── Gate 4.5: Independent verification for unconfirmed actionable findings ──
-	// Hand candidates without authoritative deterministic evidence to the
-	// dedicated Verifier agent, which re-tests them from scratch. A fresh browser
-	// execution nonce or exact-route file read was already independently proven
-	// by an engine-owned verifier; asking a weaker LLM verifier to reinterpret
-	// that evidence can only introduce false negatives (for example, treating DOM
-	// execution as a server-reflection test). No lock is held here: verification
-	// is slow (LLM + re-testing).
-	verifierConfirmed := false
-	verifierInconclusiveKept := false // inconclusive verdict but proof preserved → flagged for manual review
-	verifierConfirmationInsufficient := false
-	verifierRan := false
-	// An XSS whose callback address was only looked up. The class comes from the
-	// title as well, because a description may go on about what XSS leads to.
-	isXSS := cls == "xss" || reportVulnClass(title, "", args["cwe_id"]) == "xss"
-	xssOnlyLookedUp := false
-	// The independent Verifier runs for EVERY actionable finding — critical,
-	// high, medium AND low. A low-severity claim is still a claim, and "real
-	// validation, not just detection" has to hold across the board, so low
-	// findings are re-tested too rather than reported on the agent's say-so.
-	// Only 'info' (advisory, non-exploitable) is exempt — requiresValidation is
-	// false for it — matching the Gate 2 proof requirement.
-	if requiresValidation && !authoritativeDeterministicProof {
-		vf := verifier
-		if vf == nil {
-			vf = getFindingVerifier(contextID)
-		}
-		if vf != nil {
-			verifierRan = true
-			verdict := vf(VerificationRequest{
-				Title:              title,
-				Severity:           severity,
-				CWE:                strings.TrimSpace(args["cwe_id"]),
-				VerificationMethod: method,
-				CVSSVector:         strings.TrimSpace(args["cvss_vector"]),
-				Target:             target,
-				Endpoint:           endpoint,
-				HTTPMethod:         args["method"],
-				Description:        args["description"],
-				Proof:              proof,
-			})
-			switch {
-			case verdict.Confirmed:
-				// Persist the verifier's concrete re-test evidence, not merely its
-				// boolean verdict. Besides making the report auditable, this lets
-				// class-specific proof gates inspect what the independent run really
-				// demonstrated instead of trusting a free-form "confirmed" label.
-				if evidence := strings.TrimSpace(verdict.Evidence); evidence != "" {
-					if !strings.Contains(proof, evidence) {
-						proof = strings.TrimSpace(proof + "\nIndependent verifier evidence:\n" + evidence)
-						args["exploitation_proof"] = proof
-					}
-				}
-				// RCE/CMDi/code-injection is an especially costly false positive.
-				// A verifier may confirm SQL evaluation, an outbound staging fetch,
-				// or a plausible exploit chain without ever executing code. Treat
-				// that as an important candidate, but not as verified RCE, until the
-				// evidence includes command output, an authoritative target-side OOB
-				// execution callback, or a repeated controlled timing differential.
-				if cls == "rce" && !hasConcreteRCEExecutionProof(proof) {
-					verifierInconclusiveKept = true
-					verifierConfirmationInsufficient = true
-				} else if isXSS && callbackOnlyLookedUp("", "", verdict.Evidence) {
-					verifierInconclusiveKept = true
-					xssOnlyLookedUp = true
-				} else {
-					verifierConfirmed = true
-				}
-			case verdict.Inconclusive:
-				// The verifier did NOT disprove the finding — it simply could not
-				// independently reproduce it (it ran out of turn/time budget, hit an
-				// LLM error, or the class needs state/timing/OOB it lacks). Dropping
-				// here loses REAL bugs (e.g. an RCE whose own proof shows
-				// `uid=0(root)`) and buries findings the operator should review. So
-				// the finding is ALWAYS preserved and explicitly flagged for manual
-				// verification (TagManualReview) rather than discarded as a false
-				// positive. Only an explicit "rejected" verdict (positive disproof)
-				// drops a finding.
-				verifierInconclusiveKept = true
-				// fall through to persistence (Verified=false, tagged manual-review)
-			default:
-				return tools.Result{
-					Output: fmt.Sprintf("❌ REJECTED by independent verifier: %s\n\n%s\n\nThe finding could NOT be independently reproduced. Re-test with a control/baseline and only report again if it genuinely holds. If it is by-design or unexploitable, drop it.",
-						strings.TrimSpace(verdict.Reason), strings.TrimSpace(verdict.Evidence)),
-					Metadata: map[string]any{"verifier_rejected": true},
-				}, nil
-			}
-		}
-	}
-
-	// ── Gate 5: Severity classification — enforce max severity per vuln type ──
-	originalSeverity := cvssOriginalSeverity
-	if cappedSev, reason := classifySeverity(title, args["description"], severity, proof); cappedSev != severity {
-		if originalSeverity == "" {
-			originalSeverity = severity
-		}
-		severity = cappedSev
-		_ = reason // will be included in output message below
-	}
-
-	// ── Auto-downgrade: weak proof for high severity ──
-	// Drop by one severity level (not nuclear to "info") so CVSS enforcement
-	// can still correct it. E.g. high → medium, critical → high.
-	if originalSeverity == "" && isHighSeverity && !hasStrongEvidence(severity, proof, args["description"]) {
-		originalSeverity = severity
-		switch severity {
-		case "critical":
-			severity = "high"
-		case "high":
-			severity = "medium"
-		case "medium":
-			severity = "low"
-		default:
-			severity = "info"
-		}
-	}
-
-	var cvss float64
-	if c := args["cvss"]; c != "" {
-		_, _ = fmt.Sscanf(c, "%f", &cvss)
-	}
-	cvssVector := strings.TrimSpace(args["cvss_vector"])
-
-	// ── Gate 6: CVSS-to-Severity enforcement (HackerOne standard) ──
-	// If CVSS was provided, ensure severity matches the HackerOne CVSS ranges.
-	// CVSS is authoritative: Critical=9.0-10.0, High=7.0-8.9, Medium=4.0-6.9, Low=0.1-3.9, None=0.0
-	// This gate overrides all prior adjustments — the CVSS score is the source of truth.
-	if cvss > 0 {
-		cvssSeverity := severityFromCVSS(cvss)
-		if severityRank[severity] > severityRank[cvssSeverity] {
-			// Severity label is higher than what CVSS justifies → downgrade
-			if originalSeverity == "" {
-				originalSeverity = severity
-			}
-			severity = cvssSeverity
-		} else if severityRank[severity] < severityRank[cvssSeverity] {
-			// Severity label is lower than CVSS justifies → upgrade to match
-			if originalSeverity == "" {
-				originalSeverity = severity
-			}
-			severity = cvssSeverity
-		}
-	}
-
-	// ── Gate 6.5: per-type severity caps are a ceiling ──
-	// Gate 6 lets a model-supplied CVSS raise the severity, which used to undo
-	// the Gate 5 caps (a missing header or rate limit capped at low came back
-	// as medium or high). Re-apply the caps last. A vector that claims more
-	// than this class of finding can be is dropped, so the stored score and
-	// severity agree; the default score for the capped severity is used.
-	if cappedSev, _ := classifySeverity(title, args["description"], severity, proof); cappedSev != severity {
-		if originalSeverity == "" {
-			originalSeverity = severity
-		}
-		severity = cappedSev
-		cvss = 0
-		cvssVector = ""
-	}
-
-	// If no CVSS provided, auto-assign a default CVSS based on severity
-	if cvss == 0 {
-		switch severity {
-		case "critical":
-			cvss = 9.5
-		case "high":
-			cvss = 8.0
-		case "medium":
-			cvss = 5.5
-		case "low":
-			cvss = 2.5
-		default:
-			cvss = 0.0
-		}
-	}
-
-	// Does the agent's OWN proof contain a concrete, unambiguous exploitation
-	// outcome (command output like `uid=0(root)`, extracted DB rows, an OOB
-	// callback hit)? This is the STRICT bar (HasConcreteImpact), not the looser
-	// hasStrongEvidence — a stray Set-Cookie can't qualify. A deterministic
-	// verify_* confirmation recorded in the ledger (verifierProven) is equally
-	// concrete, independent proof, so it also qualifies.
-	exploitProven := HasConcreteImpact(proof) || verifierProven
-	if cls == "rce" {
-		// Generic impact markers are intentionally broad for other classes, but
-		// strings such as "RCE", localhost, or an outbound HTTP fetch do not prove
-		// that attacker-controlled code actually ran. Keep RCE fail-closed.
-		exploitProven = hasConcreteRCEExecutionProof(proof)
-	}
-	if isXSS && !verifierProven && callbackOnlyLookedUp(statedMethod, args["oob_token"], proof) {
-		// The impact words above match the callback address itself, so a payload
-		// that carries one would prove itself.
-		exploitProven, xssOnlyLookedUp = false, true
-	}
-	if engineProofOnly {
-		exploitProven = verifierProven && (cls != "rce" || hasConcreteRCEExecutionProof(engineProof))
-	}
-
-	// Verification tag: every finding carries exactly one, so the UI/report can
-	// show its confidence at a glance.
-	//   • Independent Verifier reproduced it            → TagVerified.
-	//   • Verifier didn't re-confirm, but the finding's OWN proof shows a
-	//     concrete exploitation outcome                 → TagExploitProven.
-	//     (An RCE whose proof is `uid=0(root)` is proven — not a guess — so it
-	//      must NOT be buried under "manual verification needed".)
-	//   • Otherwise (no concrete proof yet)             → TagManualReview.
-	tags := make([]string, 0, 1)
-	switch {
-	case verifierConfirmed:
-		tags = append(tags, TagVerified)
-	case exploitProven:
-		tags = append(tags, TagExploitProven)
-	default:
-		tags = append(tags, TagManualReview)
-	}
-
-	// A finding is "validated" (Verified=true, so reports don't stamp it
-	// "UNVERIFIED — manual review required") when the independent verifier
-	// confirmed it OR its own proof demonstrates concrete exploitation.
-	verifiedFlag := verifierConfirmed || exploitProven
-
-	// Guarantee a replayable curl command in the PoC for any HTTP(S) finding
-	// that doesn't already have one, built from the reported method + endpoint.
-	ensureCurlPoC(args, target, endpoint)
-
-	vuln := Vulnerability{
-		Title:              title,
-		Severity:           severity,
-		OriginalSeverity:   originalSeverity,
-		Description:        args["description"],
-		Impact:             args["impact"],
-		Target:             target,
-		Endpoint:           endpoint,
-		Method:             args["method"],
-		CVE:                args["cve"],
-		CWE:                strings.TrimSpace(args["cwe_id"]),
-		OWASP:              strings.TrimSpace(args["owasp"]),
-		CVSS:               cvss,
-		CVSSVector:         cvssVector,
-		TechnicalAnalysis:  args["technical_analysis"],
-		PoCDescription:     args["poc_description"],
-		PoCScript:          args["poc_script_code"],
-		ExploitationProof:  proof,
-		VerificationMethod: method,
-		Verified:           verifiedFlag,
-		Tags:               tags,
-		Remediation:        args["remediation_steps"],
-		Fix:                strings.TrimSpace(args["fix"]),
-		Timestamp:          time.Now().Format(time.RFC3339),
-	}
-
-	store = getStoreByID(contextID) // re-resolve in case of race
-	store.mu.Lock()
-	upgraded := false
-	previous := append([]Vulnerability(nil), store.vulns...)
-	upgradeFrom := ""
-	if idx := findUpgradeableVulnerabilityIndex(store.vulns, vuln); idx >= 0 {
-		upgradeFrom = store.vulns[idx].Title
-		vuln.ID = store.vulns[idx].ID
-		vuln.Replaces = IdentityForFinding(store.vulns[idx])
-		vuln.InputEntry = identifyBug(store.vulns[idx]).entry
-		store.vulns[idx] = vuln
-		upgraded = true
-	} else {
-		if existing, msg, ok := findDuplicateFinding(store.vulns, vuln, false); ok {
-			store.mu.Unlock()
-			recordDuplicateInput(contextID, existing.ID, vuln)
-			return duplicateResult(contextID, existing, msg, args["hypothesis_id"]), nil
-		}
-		vuln.ID = nextFindingIDLocked(store)
-		store.vulns = append(store.vulns, vuln)
-	}
-	if err := store.persistLocked(); err != nil {
-		store.vulns = previous
-		store.mu.Unlock()
-		return tools.Result{Error: "Finding could not be saved durably; preserve its evidence and retry after storage recovers."}, nil
-	}
-	store.mu.Unlock()
-
-	// Panic-safe persistence: if this context is a child of a wildcard parent,
-	// promote the vuln into the parent immediately so an agent panic before
-	// MergeVulnsToContext at session finalization does not lose it.
-	promoteIfChildOfWildcard(contextID, vuln.ID)
-
-	// Close the evidence loop: if the agent named the ledger hypothesis this
-	// finding proves, link the finding to it and mark it proven, so the
-	// precision finish-gate sees the proven work as reported without requiring
-	// a separate add_hypothesis_evidence call. Best-effort; never blocks report.
-	ledgerNote := linkFindingToLedger(contextID, vuln.ID, strings.TrimSpace(args["hypothesis_id"]))
-	// Close the evidence loop even when the model forgot the hypothesis_id:
-	// matching open hypotheses (class family + endpoint) become reported.
-	if autoNote := autoLinkFindingToLedgerHypotheses(contextID, vuln, cls); autoNote != "" {
-		if ledgerNote != "" {
-			ledgerNote += "\n" + autoNote
-		} else {
-			ledgerNote = autoNote
-		}
-	}
-
-	msg := fmt.Sprintf("✅ Vulnerability reported: [%s] %s (%s | CVSS %.1f) — Verified: %v", vuln.ID, vuln.Title, strings.ToUpper(vuln.Severity), vuln.CVSS, vuln.Verified)
-	if upgraded {
-		msg = fmt.Sprintf("✅ Vulnerability reported: upgraded with verified evidence: [%s] %s (%s | CVSS %.1f) — replaced unverified candidate %q", vuln.ID, vuln.Title, strings.ToUpper(vuln.Severity), vuln.CVSS, upgradeFrom)
-	}
-	if ledgerNote != "" {
-		msg += "\n" + ledgerNote
-	}
-	if verifierConfirmed {
-		msg += "\n✅ Independently CONFIRMED by the verifier."
-	} else if exploitProven && !verifierRan && !verifierProven {
-		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: your proof shows a concrete exploitation outcome. Do NOT re-report this — it is already saved."
-	} else if exploitProven && !verifierRan {
-		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: a check of the engine recorded concrete proof. Do NOT re-report this — it is already saved."
-	} else if exploitProven {
-		msg += "\n✅ RECORDED as EXPLOIT-PROVEN: the independent verifier could not re-confirm it within its budget, but your first-party proof shows a concrete exploitation outcome, so it stands as proven (NOT flagged for manual review). Do NOT re-report this — it is already saved."
-	} else if xssOnlyLookedUp && !engineProofOnly {
-		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): no HTTP request to the callback address is on record. A DNS lookup shows that something read the address, not that the script ran. Do NOT re-report this as it is — it is already saved. If the address is fetched later, confirm that with verify_oob, or confirm the XSS with verify_xss, and report it again with the hypothesis_id."
-	} else if verifierConfirmationInsufficient {
-		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the verifier labeled the RCE candidate confirmed, but supplied no concrete code-execution evidence. SQL evaluation, an outbound staging fetch, reachability, or a hypothetical exploit chain is not RCE proof. Re-test the exact sink with command output, verify_oob, or verify_timing before treating it as RCE. Do NOT duplicate this saved candidate."
-	} else if verifierInconclusiveKept {
-		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): the independent verifier could not re-confirm it within its budget, and your proof does not yet show a concrete exploitation outcome, so the finding is preserved rather than dropped. Do NOT re-report this — it is already saved. If you can strengthen the proof (e.g. an OOB callback hit or extracted data), add it via add_note."
-	}
-	if engineProofOnly && !exploitProven && requiresValidation {
-		msg += "\n⚠️ RECORDED as UNVERIFIED (flagged for manual review): none of the checks here has proven it at this endpoint. It is saved, so do not report it again as it is. To verify it, run the matching verify_ tool or authz_matrix on that endpoint, then report it once more with the hypothesis_id that check returns. If you have done that, the result left room for doubt: leave the finding to the person's review."
-	}
-	if originalSeverity != "" {
-		if cvss > 0 {
-			msg += fmt.Sprintf("\n⚠️ SEVERITY ADJUSTED from %s → %s (CVSS %.1f = %s per HackerOne standards)", strings.ToUpper(originalSeverity), strings.ToUpper(severity), cvss, strings.ToUpper(severityFromCVSS(cvss)))
-		} else {
-			msg += fmt.Sprintf("\n⚠️ SEVERITY ADJUSTED from %s → %s", strings.ToUpper(originalSeverity), strings.ToUpper(severity))
-		}
-	}
-	if cvssFix.Valid && cvssFix.Changed {
-		msg += "\n" + cvssFix.Message()
-	}
-
-	metadata := map[string]any{"vuln_id": vuln.ID, "verified": vuln.Verified}
-	if upgraded {
-		metadata["upgraded"] = true
-	}
-	if cvssFix.Valid && cvssFix.Changed {
-		metadata["cvss_adjusted"] = true
-		metadata["original_cvss"] = cvssFix.OriginalScore
-		metadata["original_cvss_vector"] = cvssFix.OriginalVector
-		metadata["cvss_vector"] = cvssFix.Vector
-	}
-
-	return tools.Result{
-		Output:   msg,
-		Metadata: metadata,
-	}, nil
 }
 
 func endpointFromProvedRequest(proof, target string) (string, string) {
@@ -2068,7 +1351,7 @@ func reportLooksLikeXSS(title, description, cwe string) bool {
 	return strings.Contains(strings.ToLower(cwe), "79")
 }
 
-type ledgerBrowserXSSMatch struct {
+type ledgerMatch struct {
 	Proof        string
 	Request      string
 	HypothesisID string
@@ -2080,10 +1363,10 @@ type ledgerBrowserXSSMatch struct {
 // hypothesis, making sparse-report recovery deterministic rather than fuzzy.
 // A scan can contain several XSS candidates; execution on one route must never
 // prove another.
-func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string) ledgerBrowserXSSMatch {
+func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string) ledgerMatch {
 	sc := scanctx.Get(contextID)
 	if sc == nil || sc.Ledger == nil {
-		return ledgerBrowserXSSMatch{}
+		return ledgerMatch{}
 	}
 	hypothesisID = strings.TrimSpace(hypothesisID)
 	var endpointPath, targetHost string
@@ -2093,7 +1376,7 @@ func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string)
 	if u, err := url.Parse(target); err == nil {
 		targetHost = u.Host
 	}
-	matches := make([]ledgerBrowserXSSMatch, 0, 1)
+	matches := make([]ledgerMatch, 0, 1)
 	for _, h := range sc.Ledger.All() {
 		routeMatches := endpointPath != "" && xssProofRouteMatches(endpointPath, h.Endpoint)
 		if !strings.EqualFold(h.VulnClass, "xss") || !strings.EqualFold(h.Origin, "verify_xss") ||
@@ -2118,7 +1401,7 @@ func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string)
 					// allowing a sparse report to recover endpoint + HTTP method.
 					proof += "\nExploit request: GET " + request
 				}
-				matches = append(matches, ledgerBrowserXSSMatch{
+				matches = append(matches, ledgerMatch{
 					Proof:        proof,
 					Request:      request,
 					HypothesisID: h.ID,
@@ -2128,10 +1411,10 @@ func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string)
 		}
 	}
 	if len(matches) == 0 {
-		return ledgerBrowserXSSMatch{}
+		return ledgerMatch{}
 	}
 	if hypothesisID == "" && endpointPath == "" && len(matches) != 1 {
-		return ledgerBrowserXSSMatch{} // ambiguous sparse report: never guess
+		return ledgerMatch{} // ambiguous sparse report: never guess
 	}
 	return matches[0]
 }
@@ -2443,21 +1726,15 @@ func sameURLHost(a, b string) bool {
 	return ah != "" && ah == bh
 }
 
-type ledgerPathTraversalMatch struct {
-	Proof        string
-	Request      string
-	HypothesisID string
-}
-
 // findLedgerPathTraversalProof returns a deterministic file-read confirmation
 // only when it belongs to the reported route (or the explicitly linked
 // hypothesis). If both are absent, it recovers only a single unambiguous
 // confirmation from this scan. Unlike the older class-wide bridge, this cannot
 // lend one plugin's proof to a different path-traversal claim.
-func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) ledgerPathTraversalMatch {
+func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) ledgerMatch {
 	sc := scanctx.Get(contextID)
 	if sc == nil || sc.Ledger == nil {
-		return ledgerPathTraversalMatch{}
+		return ledgerMatch{}
 	}
 	hypothesisID = strings.TrimSpace(hypothesisID)
 	var endpointPath, targetHost string
@@ -2467,7 +1744,7 @@ func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint stri
 	if u, err := url.Parse(target); err == nil {
 		targetHost = u.Host
 	}
-	matches := make([]ledgerPathTraversalMatch, 0, 1)
+	matches := make([]ledgerMatch, 0, 1)
 	for _, h := range sc.Ledger.All() {
 		if !strings.EqualFold(h.VulnClass, "lfi") ||
 			// A concrete endpoint is more reliable than a model-supplied ledger ID:
@@ -2494,7 +1771,7 @@ func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint stri
 					request = fields[1]
 				}
 				proof := strings.TrimSpace(ev.Summary) + "\nExploit request: GET " + request + "\n" + ev.Response
-				matches = append(matches, ledgerPathTraversalMatch{
+				matches = append(matches, ledgerMatch{
 					Proof:        proof,
 					Request:      request,
 					HypothesisID: h.ID,
@@ -2504,10 +1781,10 @@ func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint stri
 		}
 	}
 	if len(matches) == 0 {
-		return ledgerPathTraversalMatch{}
+		return ledgerMatch{}
 	}
 	if hypothesisID == "" && endpointPath == "" && len(matches) != 1 {
-		return ledgerPathTraversalMatch{} // ambiguous sparse report: never guess
+		return ledgerMatch{} // ambiguous sparse report: never guess
 	}
 	return matches[0]
 }
@@ -2721,11 +1998,7 @@ func hasStrongEvidence(severity, proof, description string) bool {
 }
 
 func formatValidMethods() string {
-	methods := make([]string, 0, len(validVerificationMethods))
-	for m := range validVerificationMethods {
-		methods = append(methods, m)
-	}
-	return strings.Join(methods, ", ")
+	return strings.Join(slices.Sorted(maps.Keys(validVerificationMethods)), ", ")
 }
 
 // GetVulnerabilities returns all reported vulnerabilities for the active scan context.
