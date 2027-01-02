@@ -282,8 +282,19 @@ func (h *localHandler) serveConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "CONNECT host:port required", http.StatusBadRequest)
 		return
 	}
-	upstreamConn, upstreamReader, err := h.dialConnect(r.Context(), r.Host)
+	portCheck := r.Header.Get(PortCheckHeader) != "" && h.guard == nil && h.manager != nil
+	var upstreamConn net.Conn
+	var upstreamReader io.Reader
+	var err error
+	if portCheck {
+		upstreamConn, upstreamReader, err = h.bridgePortCheck(r.Context(), r.Host)
+	} else {
+		upstreamConn, upstreamReader, err = h.dialConnect(r.Context(), r.Host)
+	}
 	if err != nil {
+		if portCheck {
+			w.Header().Set("Proxy-Status", "local; error="+portCheckFailure(err))
+		}
 		var refused *refusedDestinationError
 		if errors.As(err, &refused) {
 			refuseDestination(w, refused.address, refused.err)
