@@ -23,6 +23,7 @@
 - **Code and files that nothing used.** Functions, settings fields, dashboard components, translations, packages and pictures that no part of the scanner referred to any more. Scans, addresses, settings and saved scans work as before.
 
 ### Fixed
+- **The report phase no longer says the scan is still running after a scan ended early.** It now says that the scan ended before every check was settled. A scan that can still be resumed shows the phase as pending.
 - **The command line shows its real version.** The banner of a command-line scan always said v0.1.0.
 - **Findings are re-tested by the verifier again.** With native tool calling on, the verifier's own tool calls were dropped, so no finding was re-tested and each stayed "needs manual verification". It can now confirm or reject them. A busy provider no longer ends a check after half a second, and a check takes at most 8 minutes.
 - **A provider that takes few requests at once is no longer flooded.** Each refused scan slept and tried again by chance, so most requests were refused while free slots stayed idle. The scanner now learns how many requests at once the provider keeps up with and queues the rest in order. Nothing changes for a provider that keeps up, and waiting in the queue does not count as an idle scan.
