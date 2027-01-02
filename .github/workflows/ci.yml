@@ -1,6 +1,7 @@
 # GitHub Actions CI workflow for xalgorix.
 #
-# Every pull request runs `make lint`, the unit-test suite, and `go vet`.
+# Every pull request runs `make lint` (gofmt and `go vet`), golangci-lint, the
+# unit-test suite, and a build of the dashboard.
 # This file stays focused on the per-PR fast feedback loop.
 
 name: CI
@@ -87,14 +88,8 @@ jobs:
       - name: Install application oracle dependencies
         run: python -m pip install -r internal/agent/testdata/oracle-requirements.txt
 
-      - name: go vet
-        run: go vet ./...
-
-      - name: Run unit tests
-        run: go test ./... -race -count=1
-
-      - name: Coverage report
-        run: go test ./... -covermode=atomic -coverprofile=coverage.out
+      - name: Run unit tests with coverage
+        run: go test ./... -race -count=1 -covermode=atomic -coverprofile=coverage.out
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4
@@ -103,6 +98,41 @@ jobs:
           path: coverage.out
           retention-days: 7
           if-no-files-found: warn
+
+  webui:
+    name: Dashboard build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: webui
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check and build
+        working-directory: webui
+        run: npm run build
+
+      # The binary embeds the committed build output, so a change to webui/
+      # without a rebuild would never reach a user.
+      - name: Check that the committed dashboard is up to date
+        run: |
+          git add --intent-to-add internal/web/static
+          if ! git diff --exit-code --stat -- internal/web/static; then
+            echo "::error::internal/web/static does not match webui/. Run 'make webui' and commit the result."
+            exit 1
+          fi
 
   platform-build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
