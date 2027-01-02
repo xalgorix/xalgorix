@@ -24,6 +24,7 @@
 
 ### Fixed
 - **A check is no longer written off as "target unreachable" while the target answers.** The scan now asks the target itself before it accepts that reason, and sends the check back to be tested when it gets an answer. A refusal such as 403 or 429 counts as an answer. A target that is really down is treated as before.
+- **The report phase no longer says the scan is still running after a scan ended early.** It now says that the scan ended before every check was settled. A scan that can still be resumed shows the phase as pending.
 - **The command line shows its real version.** The banner of a command-line scan always said v0.1.0.
 - **Findings are re-tested by the verifier again.** With native tool calling on, the verifier's own tool calls were dropped, so no finding was re-tested and each stayed "needs manual verification". It can now confirm or reject them. A busy provider no longer ends a check after half a second, and a check takes at most 8 minutes.
 - **A provider that takes few requests at once is no longer flooded.** Each refused scan slept and tried again by chance, so most requests were refused while free slots stayed idle. The scanner now learns how many requests at once the provider keeps up with and queues the rest in order. Nothing changes for a provider that keeps up, and waiting in the queue does not count as an idle scan.
