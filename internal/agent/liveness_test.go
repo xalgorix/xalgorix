@@ -59,7 +59,10 @@ func TestActiveIdleCheckpointExcludesDowntimeAndKeepsSpentRecovery(t *testing.T)
 	}
 }
 
-func TestRunInterruptsAndResumesPlanBeforeBoundingBlockedRequest(t *testing.T) {
+// A provider that never answers ends the request by its own timeout, and the
+// scan then pauses. The time it hung is longer than the idle limit here, and used
+// to end the scan for good as stuck.
+func TestRunInterruptsAndResumesPlanBeforePausingOnABlockedRequest(t *testing.T) {
 	dir := t.TempDir()
 	requests := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +91,9 @@ func TestRunInterruptsAndResumesPlanBeforeBoundingBlockedRequest(t *testing.T) {
 	for run := 0; run < 2; run++ {
 		cfg := &config.Config{LLM: "test-model", APIBase: srv.URL, APIKey: "test-key"}
 		if run == 1 {
-			cfg.MaxNonProgressSec = 1
+			cfg.MaxNonProgressSec = 2
+			cfg.LLMTimeoutSeconds = 3
+			cfg.MaxRateLimitWaitSec = 1
 			ctx = context.Background()
 		}
 		events := make(chan Event, 256)
@@ -117,21 +122,21 @@ func TestRunInterruptsAndResumesPlanBeforeBoundingBlockedRequest(t *testing.T) {
 		}
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("cancellation or semantic idle deadline failed to interrupt request")
+		case <-time.After(15 * time.Second):
+			t.Fatal("cancellation or the request timeout failed to interrupt request")
 		}
 		close(events)
 		var terminal Event
 		for event := range events {
-			if event.Type == "finished" {
+			if event.Type == "finished" || event.Type == "paused" {
 				terminal = event
 			}
 		}
 		if run == 0 && (!terminal.Resumable || terminal.Aborted || a.terminalOutcome.Load() != nil) {
 			t.Fatalf("external shutdown terminalized executable work: %+v", terminal)
 		}
-		if run == 1 && (!terminal.Aborted || terminal.AbortReason != "stuck_loop_limit" || terminal.Resumable) {
-			t.Fatalf("blocked request escaped active recovery deadline: %+v", terminal)
+		if run == 1 && (terminal.Type != "paused" || terminal.AbortReason != "provider_overloaded" || a.terminalOutcome.Load() != nil) {
+			t.Fatalf("a provider that never answered did not pause the scan: %+v", terminal)
 		}
 		if a.state.Plan.Get("saved-done").Status != TaskCompleted || !a.state.ReconCoverage.HTTPProbed {
 			t.Fatal("run/restart discarded completed plan or reconnaissance evidence")

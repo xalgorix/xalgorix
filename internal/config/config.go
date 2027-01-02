@@ -48,7 +48,7 @@ type Config struct {
 	Temperature      *float64 // XALGORIX_TEMPERATURE — LLM temperature (0.0-2.0), default 0.2; pointer to distinguish unset from 0.0
 	LLMMaxRetries    int      // XALGORIX_LLM_MAX_RETRIES
 	// MaxRateLimitWaitSec bounds how long a scan waits for a provider rate
-	// limit before stopping cleanly. XALGORIX_MAX_RATE_LIMIT_WAIT, default
+	// limit, overload or outage before pausing. XALGORIX_MAX_RATE_LIMIT_WAIT, default
 	// 1800 seconds (30 minutes).
 	MaxRateLimitWaitSec int
 	MemCompTimeout      int // XALGORIX_MEMORY_COMPRESSOR_TIMEOUT
