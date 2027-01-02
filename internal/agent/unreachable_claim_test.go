@@ -121,6 +121,9 @@ func TestPolicyBlockNeedsATestAfterAWrongUnreachableClaim(t *testing.T) {
 	if msg := closeTask(t, a, "test-sqli", "blocked_policy", firewallNote); !strings.Contains(msg, "no sqli test has been sent") {
 		t.Fatalf("closed without a test: %q", msg)
 	}
+	if msg := closeTask(t, a, "test-ssrf", "blocked_policy", "The scan instructions exclude server-side request tests."); msg != "" {
+		t.Fatalf("asks for a test the operator ruled out: %s", msg)
+	}
 	hookWorkTracker(a.state, map[string]string{"tool_name": "http_request", "url": srv.URL + "/other?q=' OR '1'='1"})
 	if msg := closeTask(t, a, "test-sqli", "blocked_policy", firewallNote); msg != "" {
 		t.Fatalf("refused after the test was sent: %s", msg)
