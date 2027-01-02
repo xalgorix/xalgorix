@@ -28,8 +28,8 @@ func normalizeProviderModel(entry providers.Entry, model string) string {
 // the /api/(coding/)paas/v4 URL still identifies the target unambiguously.
 //
 // A request to OpenRouter's own API gets OpenRouter's model ID back; see
-// openRouterModelID. Its messages-protocol endpoint is left as it was: it
-// maps that protocol's model names itself.
+// openRouterModelID. A request to its messages-protocol endpoint is left
+// exactly as it was.
 func normalizeEndpointModel(providerID, endpointURL, model string) string {
 	if isOpenRouterURL(endpointURL) && !hasMessagesPath(endpointURL) {
 		return openRouterModelID(model)

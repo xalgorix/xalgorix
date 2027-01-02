@@ -60,9 +60,8 @@ func TestOpenRouterRoutersKeepTheirAuthor(t *testing.T) {
 	}
 }
 
-// OpenRouter's messages-protocol endpoint maps that protocol's model names
-// itself. Requests for it are sent exactly as before: the same URL, protocol
-// and model.
+// Requests for OpenRouter's messages-protocol endpoint are sent exactly as
+// before: the same URL, protocol and model.
 func TestOpenRouterMessagesEndpointUnchanged(t *testing.T) {
 	messagesProvider := ""
 	for _, e := range providers.Builtin() {
