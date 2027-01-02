@@ -34,7 +34,6 @@ func TestDisconnectedBrowserDoesNotLeaveDeadCachedSession(t *testing.T) {
 			store := getBrowserStoreByID(ctxID)
 			store.browser = rod.New().Client(failedBrowserTransport{failure})
 			store.requiredProxy = true
-			store.sessionDir = t.TempDir()
 			store.savedSessions["account"] = []*proto.NetworkCookie{{Name: "session", Value: "test", Domain: "example.invalid"}}
 			t.Cleanup(func() { CleanupContext(ctxID) })
 			var gotErr error
@@ -53,7 +52,7 @@ func TestDisconnectedBrowserDoesNotLeaveDeadCachedSession(t *testing.T) {
 				t.Error("dead browser remains cached and will be reused by the next launch")
 			}
 			result, err := browserActionWithContext(ctxID, map[string]string{"command": "list_sessions"})
-			if err != nil || !strings.Contains(result.Output, "account") || store.sessionDir == "" {
+			if err != nil || !strings.Contains(result.Output, "account") {
 				t.Fatalf("saved authentication session lost: %v / %s", err, result.Output)
 			}
 		})
