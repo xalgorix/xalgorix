@@ -32,7 +32,7 @@ func endpointInInventory(state *ScanState, endpoint string) bool {
 }
 
 func fireTerminal(state *ScanState, command string) {
-	hookWorkTracker(state, map[string]string{"tool_name": "terminal_execute", "command": command})
+	trackCall(state, map[string]string{"tool_name": "terminal_execute", "command": command})
 }
 
 // ── Methods (spec 1-4) ───────────────────────────────────────────────────────

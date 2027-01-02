@@ -15,7 +15,10 @@ func newScopedSpecialist(t *testing.T, agentName string, scoped bool) *Agent {
 	cfg := &config.Config{RoleScopedTools: scoped}
 	sctx := scanctx.New("tool-scope-test", t.TempDir())
 	scanctx.Activate(sctx)
-	t.Cleanup(sctx.Close)
+	t.Cleanup(func() {
+		sctx.Close()
+		scanctx.Deactivate(sctx.ID)
+	})
 	a := NewAgent(cfg, agentName, make(chan Event, 8), scopeguard.Config{}, sctx)
 	a.delegatedAgentID = "delegated-1"
 	return a
@@ -93,7 +96,10 @@ func TestRootCoordinatorNeverScoped(t *testing.T) {
 	cfg := &config.Config{RoleScopedTools: true}
 	sctx := scanctx.New("root-scope-test", t.TempDir())
 	scanctx.Activate(sctx)
-	t.Cleanup(sctx.Close)
+	t.Cleanup(func() {
+		sctx.Close()
+		scanctx.Deactivate(sctx.ID)
+	})
 	root := NewAgent(cfg, "XalgorixRoot", make(chan Event, 8), scopeguard.Config{}, sctx)
 	root.applyRoleToolScope()
 	if hidden := root.registry.SchemaHiddenNames(); len(hidden) != 0 {

@@ -751,7 +751,7 @@ func TestReconNAExempt(t *testing.T) {
 func TestReconCoverageFromCommands(t *testing.T) {
 	state := NewScanState()
 	fire := func(command, output string) {
-		hookWorkTracker(state, map[string]string{"tool_name": "terminal_execute", "command": command})
+		trackCall(state, map[string]string{"tool_name": "terminal_execute", "command": command})
 		hookReconResultTracker(state, map[string]string{"tool_name": "terminal_execute", "command": command, "output": output})
 	}
 

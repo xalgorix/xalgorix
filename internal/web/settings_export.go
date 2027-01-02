@@ -42,9 +42,19 @@ type settingsExport struct {
 // CLEARTEXT on purpose — this is the migration artifact. It is only ever
 // served to the operator's dashboard session (machine tokens get the
 // standard 403 from the route denylist) and never logged.
+//
+// Without a login there is no session to ask for, so only the dashboard's own
+// pages get it: a scanned site could otherwise redirect a scan's request here
+// and put every key into the tool output.
 func (s *Server) handleSettingsExport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONStatus(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !authConfigured(s.cfg) && !fromDashboardPage(r) {
+		writeJSONStatus(w, http.StatusForbidden, map[string]string{
+			"error": "The settings backup contains every key in cleartext. Without a login it is only served to the dashboard's Settings page, opened at this server's own address.",
+		})
 		return
 	}
 

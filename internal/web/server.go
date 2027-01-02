@@ -2026,6 +2026,11 @@ func (s *Server) stopAllSignal() <-chan struct{} {
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+
 	// Note the current session context and every tracked agent before the
 	// instances are marked, so a scan that starts meanwhile is not among them.
 	s.mu.Lock()
@@ -3546,6 +3551,12 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 
 // handleStopNotify sends a stop notification to Discord if a scan was running
 func (s *Server) handleStopNotify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		// Older versions of "xalgorix --stop" send a GET and ignore the answer.
+		log.Printf("[stop-notify] refused %s: no stop notification sent. If this came from \"xalgorix --stop\", that command is older than this server; update it.", r.Method)
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 
 	// Send Discord notification if webhook is configured
@@ -3603,6 +3614,10 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleQueueResume resumes an interrupted scan queue
 func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 
 	s.queueResumeMu.Lock()
@@ -3656,6 +3671,10 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 
 // handleQueueClear clears an interrupted queue state
 func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	s.clearQueueState()
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})

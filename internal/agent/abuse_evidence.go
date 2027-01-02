@@ -23,6 +23,7 @@ var evidenceHints = map[string]string{
 	"mass-assignment":      `Counts as tested when a write request carries a property the client may not set, such as "isAdmin":true or "role":"admin".`,
 	"privilege-escalation": `Counts as tested when a higher role is sent (role=admin in a body, query, cookie or header) or authz_matrix compares two accounts on the route.`,
 	"auth-bypass":          `Counts as tested with verify_authbypass or authz_matrix on the protected route, an X-Original-URL or X-Rewrite-URL request, an alg:none token, or an injection payload sent to the login route.`,
+	"idor":                 `Counts as tested with authz_matrix, or when a second object id of the same route is requested, or the same object with another account's session. One request with one id does not.`,
 	"business-logic":       `Counts as tested when a write or workflow request carries a value the rule should refuse (negative quantity, zero or tiny price, huge amount). For rules about order or reuse, request every listed route, then complete with a note naming the rule you tried to break and what happened.`,
 }
 
@@ -68,33 +69,19 @@ var (
 	commandSeparatorRe = regexp.MustCompile(`\|\|?|&&|;|\n`)
 )
 
-// readingCommands only look at text, so a pattern in their arguments was not
-// sent to the target.
+// readingCommands only look at text or files, so a pattern in their arguments
+// was not sent to the target.
 var readingCommands = map[string]bool{
 	"grep": true, "egrep": true, "fgrep": true, "rg": true, "jq": true, "sed": true, "awk": true,
 	"head": true, "tail": true, "less": true, "wc": true, "sort": true, "cut": true, "#": true,
-}
-
-// sentCommandText returns a shell command without the parts that only read or
-// print, so grep '"role":"admin"' is not taken for a request with that role.
-func sentCommandText(command string) string {
-	pipedBody := strings.Contains(command, "@-")
-	var kept []string
-	for _, part := range commandSeparatorRe.Split(command, -1) {
-		words := strings.Fields(part)
-		if len(words) > 0 && (readingCommands[words[0]] || (!pipedBody && (words[0] == "echo" || words[0] == "printf"))) {
-			continue
-		}
-		kept = append(kept, part)
-	}
-	return strings.Join(kept, " ; ")
+	"cd": true, "mkdir": true, "rm": true, "ls": true,
 }
 
 // recordAbuseCoverage records the five classes for one request. text is the
 // request or script in lower case, write whether it changes something.
-func recordAbuseCoverage(state *ScanState, endpoint, text string, write bool) {
+func recordAbuseCoverage(state *ScanState, endpoint, text string, write bool, markRoute func(endpoint, class string)) {
 	route, bentPath := straightenedRoute(endpoint)
-	mark := func(class string) { markEndpointClassCoverage(state, route, class) }
+	mark := func(class string) { markRoute(route, class) }
 
 	operator := nosqlOperatorRe.MatchString(text)
 	if operator {
@@ -122,7 +109,7 @@ func recordAbuseCoverage(state *ScanState, endpoint, text string, write bool) {
 	for _, m := range pathOverrideRe.FindAllStringSubmatch(text, -1) {
 		mark("auth-bypass")
 		// The header names the protected route; the request line often does not.
-		markEndpointClassCoverage(state, hostPrefix(route)+m[1], "auth-bypass")
+		markRoute(hostPrefix(route)+m[1], "auth-bypass")
 	}
 }
 

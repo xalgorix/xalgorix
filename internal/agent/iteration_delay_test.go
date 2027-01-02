@@ -16,6 +16,7 @@ func TestAgent_IterationDelay_DefaultAndGetters(t *testing.T) {
 	}
 	sctx := scanctx.New("test-getters", t.TempDir())
 	scanctx.Activate(sctx)
+	defer scanctx.Deactivate(sctx.ID)
 	defer sctx.Close()
 
 	agnt := NewAgent(cfg, "test", make(chan Event, 10), scopeguard.Config{}, sctx)
@@ -36,6 +37,7 @@ func TestAgent_SetIterationDelay_PropagatesToChildren(t *testing.T) {
 	}
 	sctx := scanctx.New("test-propagate", t.TempDir())
 	scanctx.Activate(sctx)
+	defer scanctx.Deactivate(sctx.ID)
 	defer sctx.Close()
 
 	root := NewAgent(cfg, "root", make(chan Event, 10), scopeguard.Config{}, sctx)
@@ -72,6 +74,7 @@ func TestAgent_IterationDelay_CanceledImmediateUnblock(t *testing.T) {
 	}
 	sctx := scanctx.New("test-delay-cancel", t.TempDir())
 	scanctx.Activate(sctx)
+	defer scanctx.Deactivate(sctx.ID)
 	defer sctx.Close()
 
 	agnt := NewAgent(cfg, "test-cancel", make(chan Event, 10), scopeguard.Config{}, sctx)

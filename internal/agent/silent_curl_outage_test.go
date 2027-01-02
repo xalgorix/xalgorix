@@ -351,7 +351,7 @@ func TestCommandInjectionCoverageIgnoresShellChaining(t *testing.T) {
 
 	// End to end through the result hook: the command from issue #1065.
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   notPayload[0],
 	})
