@@ -72,6 +72,9 @@ func init() {
 // tool not explicitly listed in toolHardTimeout.
 const defaultToolHardTimeout = 15 * time.Minute
 
+// browserCleanupWait is how long a scan waits for a stuck browser to be ended.
+const browserCleanupWait = 15 * time.Second
+
 // maxCumulativeRateLimitWait is the safe fallback when a caller constructs a
 // Config literal instead of loading the environment-backed configuration.
 // Set to 6 hours by default so rolling 5-hour provider quota windows
@@ -1727,7 +1730,20 @@ func (a *Agent) executeToolAsync(toolName string, toolArgs map[string]string) (r
 				case "terminal_execute", "python_action", "batch_exec":
 					a.scanCtx.Terminal.KillAll()
 				case "browser_action":
-					browser.CleanupContext(a.scanCtx.ID)
+					// The stuck action holds the browser's lock. Ending the
+					// browser normally frees it at once; the scan goes on even
+					// if it does not.
+					cleaned := make(chan struct{})
+					go func() {
+						defer close(cleaned)
+						browser.Interrupt(a.scanCtx.ID)
+						browser.CleanupContext(a.scanCtx.ID)
+					}()
+					select {
+					case <-cleaned:
+					case <-time.After(browserCleanupWait):
+						log.Printf("[browser] agent=%s the stuck browser is still being ended", a.ID)
+					}
 				}
 				if degradedExecChannel {
 					return tools.Result{Error: fmt.Sprintf("[TIMEOUT exceeded %s] Exec channel is in degraded mode after consecutive hard timeouts — the execution backend is not returning results. Do not queue more long commands; record a typed disposition (blocked) for the remaining lane work and finish, or report the environment failure.", hardTimeoutDuration)}, nil
