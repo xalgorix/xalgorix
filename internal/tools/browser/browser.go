@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -95,7 +94,6 @@ type browserStore struct {
 	nextTab       int
 	currentTab    string
 	savedSessions map[string][]*proto.NetworkCookie // keyed by session name
-	sessionDir    string                            // base directory for session files
 	// extChannel is the extension bridge channel of the running browser
 	// ("" when it runs without the extension) and extDir the launch's copy
 	// of the extension, which carries the channel token. Written with both
@@ -1253,7 +1251,17 @@ func setCookie(ctxID, name, value, domain string) (tools.Result, error) {
 	}, nil
 }
 
-// saveSession saves all current cookies under a named session (memory + disk)
+// sessionDir returns the folder the scan keeps its saved sessions in, or ""
+// when it has none.
+func sessionDir(ctxID string) string {
+	if sc := scanctx.Get(ctxID); sc != nil && sc.Browser != nil {
+		return sc.Browser.GetSessionPath()
+	}
+	return ""
+}
+
+// saveSession saves all current cookies under a named session: in memory, and
+// in the scan's folder so that a resumed scan is still logged in.
 func saveSession(ctxID, sessionName string) (tools.Result, error) {
 	s := getBrowserStoreByID(ctxID)
 	s.mu.Lock()
@@ -1274,40 +1282,70 @@ func saveSession(ctxID, sessionName string) (tools.Result, error) {
 
 	s.savedSessions[sessionName] = cookies
 
-	// Persist to disk
-	diskPath := sessionFilePath(s.sessionDir, sessionName)
-	if diskPath != "" {
-		entries := make([]savedCookieEntry, 0, len(cookies))
-		for _, c := range cookies {
-			entries = append(entries, savedCookieEntry{
-				Name:     c.Name,
-				Value:    c.Value,
-				Domain:   c.Domain,
-				Path:     c.Path,
-				Secure:   c.Secure,
-				HTTPOnly: c.HTTPOnly,
-			})
-		}
-		data, err := json.MarshalIndent(entries, "", "  ")
-		if err == nil {
-			// Route the session-persistence write through Path_Policy
-			// (R8.5); without this guard a misconfigured path could
-			// escape the Allow_List.
-			canonical, perr := resolveBrowserPath(ctxID, diskPath)
-			if perr != nil {
-				log.Printf("[browser] Warning: refusing to save session '%s' to %s: %v", sessionName, diskPath, perr)
-			} else if err := os.WriteFile(canonical, data, 0600); err != nil {
-				log.Printf("[browser] Warning: failed to save session '%s' to %s: %v", sessionName, canonical, err)
-			} else {
-				log.Printf("[browser] Session '%s' saved to disk: %s (%d cookies)", sessionName, canonical, len(entries))
-			}
+	stored := "memory only"
+	if path := sessionFilePath(sessionDir(ctxID), sessionName); path != "" {
+		if err := writeSessionFile(ctxID, path, cookies); err != nil {
+			log.Printf("[browser] Warning: session '%s' is not on disk: %v", sessionName, err)
+		} else {
+			stored = "memory + disk"
 		}
 	}
 
 	return tools.Result{
-		Output:   fmt.Sprintf("✅ Session '%s' saved: %d cookies stored (memory + disk). Use load_session session_name=%s to restore.", sessionName, len(cookies), sessionName),
+		Output:   fmt.Sprintf("✅ Session '%s' saved: %d cookies stored (%s). Use load_session session_name=%s to restore.", sessionName, len(cookies), stored, sessionName),
 		Metadata: map[string]any{"cookies_saved": len(cookies), "session_name": sessionName},
 	}, nil
+}
+
+func writeSessionFile(ctxID, path string, cookies []*proto.NetworkCookie) error {
+	entries := make([]savedCookieEntry, 0, len(cookies))
+	for _, c := range cookies {
+		entries = append(entries, savedCookieEntry{
+			Name:     c.Name,
+			Value:    c.Value,
+			Domain:   c.Domain,
+			Path:     c.Path,
+			Secure:   c.Secure,
+			HTTPOnly: c.HTTPOnly,
+		})
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Route the session-persistence write through Path_Policy (R8.5); without
+	// this guard a misconfigured path could escape the Allow_List.
+	canonical, err := resolveBrowserPath(ctxID, path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(canonical, data, 0600)
+}
+
+// readSessionFile returns the cookies of a saved session, or none when it has
+// no readable file.
+func readSessionFile(path string) []*proto.NetworkCookie {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var entries []savedCookieEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		log.Printf("[browser] Warning: saved session %s is unreadable: %v", path, err)
+		return nil
+	}
+	cookies := make([]*proto.NetworkCookie, 0, len(entries))
+	for _, e := range entries {
+		cookies = append(cookies, &proto.NetworkCookie{
+			Name:     e.Name,
+			Value:    e.Value,
+			Domain:   e.Domain,
+			Path:     e.Path,
+			Secure:   e.Secure,
+			HTTPOnly: e.HTTPOnly,
+		})
+	}
+	return cookies
 }
 
 // loadSession restores cookies from a named session (memory first, then disk fallback)
@@ -1324,50 +1362,15 @@ func loadSession(ctxID, sessionName string) (tools.Result, error) {
 		sessionName = "default"
 	}
 
-	// Check in-memory first
-	cookies := s.savedSessions[sessionName]
-
-	// Try disk fallback if no in-memory cookies
+	cookies, source := s.savedSessions[sessionName], ""
 	if len(cookies) == 0 {
-		diskPath := sessionFilePath(s.sessionDir, sessionName)
-		if diskPath != "" {
-			if data, err := os.ReadFile(diskPath); err == nil {
-				var entries []savedCookieEntry
-				if err := json.Unmarshal(data, &entries); err == nil && len(entries) > 0 {
-					log.Printf("[browser] Loading session '%s' from disk: %s (%d cookies)", sessionName, diskPath, len(entries))
-					params := make([]*proto.NetworkCookieParam, 0, len(entries))
-					for _, e := range entries {
-						params = append(params, &proto.NetworkCookieParam{
-							Name:     e.Name,
-							Value:    e.Value,
-							Domain:   e.Domain,
-							Path:     e.Path,
-							Secure:   e.Secure,
-							HTTPOnly: e.HTTPOnly,
-						})
-					}
-					// Clear existing cookies before restoring to avoid mixed auth state
-					_ = proto.NetworkClearBrowserCookies{}.Call(s.page)
-					if err := s.page.SetCookies(params); err != nil {
-						return tools.Result{}, fmt.Errorf("failed to restore session '%s' from disk: %w", sessionName, err)
-					}
-					if err := s.page.Timeout(10 * time.Second).Reload(); err != nil {
-						log.Printf("[browser] Warning: page reload after session '%s' restore failed: %v", sessionName, err)
-					}
-					if err := s.page.Timeout(10 * time.Second).WaitStable(1 * time.Second); err != nil {
-						log.Printf("[browser] Warning: page wait-stable after session '%s' restore failed: %v", sessionName, err)
-					}
-					return tools.Result{
-						Output:   fmt.Sprintf("✅ Session '%s' restored from disk: %d cookies loaded and page refreshed.", sessionName, len(entries)),
-						Metadata: map[string]any{"session_name": sessionName, "cookies_loaded": len(entries)},
-					}, nil
-				}
-			}
+		if path := sessionFilePath(sessionDir(ctxID), sessionName); path != "" {
+			cookies, source = readSessionFile(path), " from disk"
 		}
 	}
 
 	if len(cookies) == 0 {
-		avail := listSessionNames(s)
+		avail := sessionNames(ctxID, s)
 		if len(avail) > 0 {
 			return tools.Result{Output: fmt.Sprintf("No session named '%s' found. Available sessions: %s", sessionName, strings.Join(avail, ", "))}, nil
 		}
@@ -1389,7 +1392,7 @@ func loadSession(ctxID, sessionName string) (tools.Result, error) {
 	// Clear existing cookies before restoring to avoid mixed auth state
 	_ = proto.NetworkClearBrowserCookies{}.Call(s.page)
 	if err := s.page.SetCookies(params); err != nil {
-		return tools.Result{}, fmt.Errorf("failed to restore session '%s': %w", sessionName, err)
+		return tools.Result{}, fmt.Errorf("failed to restore session '%s'%s: %w", sessionName, source, err)
 	}
 
 	// Reload page to apply cookies
@@ -1401,7 +1404,7 @@ func loadSession(ctxID, sessionName string) (tools.Result, error) {
 	}
 
 	return tools.Result{
-		Output:   fmt.Sprintf("✅ Session '%s' restored: %d cookies loaded and page refreshed.", sessionName, len(cookies)),
+		Output:   fmt.Sprintf("✅ Session '%s' restored%s: %d cookies loaded and page refreshed.", sessionName, source, len(cookies)),
 		Metadata: map[string]any{"session_name": sessionName, "cookies_loaded": len(cookies)},
 	}, nil
 }
@@ -1412,32 +1415,7 @@ func listSessions(ctxID string) (tools.Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	names := listSessionNames(s)
-
-	// Also check disk for any sessions not in memory
-	if s.sessionDir != "" {
-		files, err := os.ReadDir(s.sessionDir)
-		if err == nil {
-			for _, f := range files {
-				if f.IsDir() {
-					continue
-				}
-				name := f.Name()
-				if name == "session.json" {
-					// default session on disk
-					found := slices.Contains(names, "default")
-					if !found {
-						names = append(names, "default (disk)")
-					}
-				} else if sessName, ok := strings.CutSuffix(name, "_session.json"); ok {
-					if !slices.Contains(names, sessName) {
-						names = append(names, sessName+" (disk)")
-					}
-				}
-			}
-		}
-	}
-
+	names := sessionNames(ctxID, s)
 	if len(names) == 0 {
 		return tools.Result{Output: "No saved sessions. Use save_session session_name=NAME after logging in."}, nil
 	}
@@ -1448,11 +1426,32 @@ func listSessions(ctxID string) (tools.Result, error) {
 	}, nil
 }
 
-// listSessionNames returns in-memory session names
-func listSessionNames(s *browserStore) []string {
+// sessionNames returns the sessions in memory, then those that are only on
+// disk, such as the ones saved before the scan was resumed.
+func sessionNames(ctxID string, s *browserStore) []string {
 	names := make([]string, 0, len(s.savedSessions))
+	onDisk := make(map[string]bool)
 	for name := range s.savedSessions {
 		names = append(names, name)
+		onDisk[filepath.Base(sessionFilePath(".", name))] = true
+	}
+	dir := sessionDir(ctxID)
+	if dir == "" {
+		return names
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return names
+	}
+	for _, f := range files {
+		if f.IsDir() || onDisk[f.Name()] {
+			continue
+		}
+		if f.Name() == "session.json" {
+			names = append(names, "default (disk)")
+		} else if name, ok := strings.CutSuffix(f.Name(), "_session.json"); ok {
+			names = append(names, name+" (disk)")
+		}
 	}
 	return names
 }

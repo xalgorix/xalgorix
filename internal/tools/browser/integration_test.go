@@ -470,23 +470,55 @@ func TestLoadSession_NoSaved(t *testing.T) {
 	}
 }
 
-func TestSaveSession_ToDisk(t *testing.T) {
-	ctxID := "int-session-disk"
-	tmpDir := t.TempDir()
-	SetSessionPathForCtx(ctxID, tmpDir)
-
-	launchCtx(t, ctxID, "https://example.com")
-	browserActionWithContext(ctxID, map[string]string{
-		"command": "set_cookie", "name": "disk", "text": "val", "domain": "example.com",
-	})
-	_, err := browserActionWithContext(ctxID, map[string]string{"command": "save_session"})
-	if err != nil {
-		t.Fatalf("save_session failed: %v", err)
+// A resumed scan has a new browser and an empty memory, so the login has to
+// come from the scan's folder.
+func TestSavedSessionSurvivesARestart(t *testing.T) {
+	const ctxID = "int-session-disk"
+	dir := t.TempDir()
+	start := func() {
+		sc := scanctx.New(ctxID, dir)
+		sc.Terminal.SetWorkDir(dir)
+		sc.Browser.SetSessionPath(dir)
+		scanctx.Activate(sc)
+		t.Cleanup(func() { CleanupContext(ctxID); scanctx.Deactivate(ctxID); sc.Close() })
+		launchCtx(t, ctxID, "https://example.com")
+	}
+	run := func(args map[string]string) string {
+		t.Helper()
+		out, err := action(ctxID, args)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
 	}
 
-	path := filepath.Join(tmpDir, "session.json")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Errorf("session.json not created at %s", path)
+	start()
+	run(map[string]string{"command": "set_cookie", "name": "disk", "text": "val", "domain": "example.com"})
+	for _, name := range []string{"", "user.a"} {
+		if out := run(map[string]string{"command": "save_session", "session_name": name}); !strings.Contains(out, "memory + disk") {
+			t.Errorf("save_session %q = %q, want it on disk", name, out)
+		}
+	}
+	for _, file := range []string{"session.json", "user_a_session.json"} {
+		if info, err := os.Stat(filepath.Join(dir, file)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, %v; want a file only its owner can read", file, info, err)
+		}
+	}
+	if out := run(map[string]string{"command": "list_sessions"}); strings.Contains(out, "(disk)") {
+		t.Errorf("a session in memory is listed twice: %q", out)
+	}
+
+	CleanupContext(ctxID)
+	scanctx.Deactivate(ctxID)
+	start()
+	if out := run(map[string]string{"command": "list_sessions"}); !strings.Contains(out, "default (disk)") || !strings.Contains(out, "user_a (disk)") {
+		t.Errorf("list_sessions = %q, want both saved sessions", out)
+	}
+	if out := run(map[string]string{"command": "load_session", "session_name": "user_a"}); !strings.Contains(out, "restored from disk: 1 cookies") {
+		t.Errorf("load_session = %q, want the saved cookie", out)
+	}
+	if out := run(map[string]string{"command": "get_cookies"}); !strings.Contains(out, "disk") {
+		t.Errorf("get_cookies = %q, want the saved cookie", out)
 	}
 }
 
