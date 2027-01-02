@@ -135,8 +135,9 @@ func scanReferenceTime(rec ScanRecord) (time.Time, bool) {
 }
 
 // runningInstanceIDs returns the set of instance IDs whose scan is actually in
-// flight (Status "running"/"paused"). Retention uses it so it never deletes a
-// live scan's directory.
+// flight (Status "running"/"paused") or still waiting to start ("pending").
+// Retention uses it so it never deletes a live scan's directory, nor that of a
+// scan a restart interrupted: the first sweep runs before those are resumed.
 //
 // It reads each instance's Status under inst.mu (the lock its writers hold).
 // The previous snapshot treated EVERY non-nil instance as running, but
@@ -153,7 +154,7 @@ func (s *Server) runningInstanceIDs() map[string]bool {
 			continue
 		}
 		inst.mu.RLock()
-		active := instanceIsActive(inst.Status)
+		active := instanceIsActive(inst.Status) || strings.EqualFold(inst.Status, "pending")
 		inst.mu.RUnlock()
 		if active {
 			running[id] = true
