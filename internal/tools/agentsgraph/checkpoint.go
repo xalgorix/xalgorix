@@ -54,17 +54,21 @@ func (g *Graph) persistLocked() error {
 	return err
 }
 
-// SaveCheckpoint also catches failures from asynchronous child completion.
+// SaveCheckpoint also catches failures from asynchronous child completion. Each
+// failure is reported once: every write saves the whole graph, so the caller's
+// next attempt makes up for it.
 func (g *Graph) SaveCheckpoint() error {
 	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.persistErr != nil {
-		return g.persistErr
+	err := g.persistErr
+	if err == nil {
+		err = g.persistLocked()
 	}
-	return g.persistLocked()
+	g.persistErr = nil
+	return err
 }
 
 // RestoreCheckpoint restores identities, assignments, results and lifetime
@@ -136,11 +140,9 @@ func (g *Graph) ResumeCheckpointedWork() {
 		state := g.queue[0]
 		g.queue = g.queue[1:]
 		state.Status = "running"
-		if err := g.persistLocked(); err != nil {
-			state.Status = "queued"
-			g.queue = append([]*subAgentState{state}, g.queue...)
-			return
-		}
+		// A failed write is reported by SaveCheckpoint. The saved state still
+		// holds this agent as unfinished, so it can start.
+		_ = g.persistLocked()
 		g.activeAgents++
 		g.wg.Add(1)
 		go g.runAgent(state)

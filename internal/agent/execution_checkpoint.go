@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,12 +289,46 @@ func (a *Agent) saveExecutionCheckpoint() error {
 	return storage.WriteAtomic(path, data)
 }
 
+// NotSavedMessage tells the operator why a scan paused that could not write its
+// progress to disk.
+const NotSavedMessage = "Scan paused: its progress could not be saved to disk. Free up disk space and resume the scan; saved findings are preserved."
+
+// checkpointRetryWaits are the waits before the next attempts to save a
+// checkpoint. A full disk is often cleared within a minute.
+var checkpointRetryWaits = []time.Duration{time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// checkpointOrStop saves the checkpoint and reports whether the scan goes on. A
+// failed write is tried again a few times. If it keeps failing the scan pauses:
+// the last saved checkpoint is still valid, so the scan can go on from there.
 func (a *Agent) checkpointOrStop() bool {
-	if err := a.saveExecutionCheckpoint(); err != nil {
-		a.stopForHook(HookResult{StopReason: "checkpoint_write_failed", EmitMessage: "Scan stopped: execution checkpoint could not be saved; existing findings are preserved."})
+	err := a.saveExecutionCheckpoint()
+	for _, wait := range checkpointRetryWaits {
+		if err == nil {
+			return true
+		}
+		log.Printf("[checkpoint] agent=%s save failed, next attempt in %s: %v", a.ID, wait, err)
+		a.pauseIdleClock(wait)
+		if a.waitOrStop(wait) {
+			return false
+		}
+		err = a.saveExecutionCheckpoint()
+	}
+	if err != nil {
+		a.pauseNotSaved(err)
 		return false
 	}
 	return true
+}
+
+// pauseNotSaved pauses the scan because of a failed write. It does not report
+// the scan as finished: that would be saved as the scan's outcome, and a resumed
+// scan would only repeat it.
+func (a *Agent) pauseNotSaved(err error) {
+	log.Printf("[checkpoint] agent=%s pausing, progress could not be saved: %v", a.ID, err)
+	a.emit(Event{Type: "paused", Content: NotSavedMessage, TotalTokens: a.syncBudgetTokens(), Aborted: true, AbortReason: "checkpoint_write_failed"})
+	if a.cancel != nil {
+		a.cancel()
+	}
 }
 
 func (a *Agent) resumePlanContext() {

@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,10 @@ func (store *vulnStore) persistLocked() error {
 	return storage.WriteAtomic(store.persistPath, data)
 }
 
+// ErrNotSaved marks a restore that failed because its result could not be
+// written, as opposed to saved findings that cannot be read.
+var ErrNotSaved = errors.New("restored findings could not be saved")
+
 // RestoreContext restores deduplication and identity state before the first
 // report. Existing legacy collisions are preserved; new IDs exceed every
 // saved sequence, including gaps, rather than restarting at list length.
@@ -79,5 +84,8 @@ func RestoreContext(contextID, dir string, legacy []Vulnerability) error {
 	for _, v := range legacy {
 		mergeRestoredFinding(store, v)
 	}
-	return store.persistLocked()
+	if err := store.persistLocked(); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSaved, err)
+	}
+	return nil
 }

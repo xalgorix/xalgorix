@@ -27,6 +27,19 @@ func (s *Server) saveQueueState(idx int, req ScanRequest, progress ...queueProgr
 	}
 }
 
+// saveStartedQueueState saves the queue of a scan that starts and then removes
+// the file it was resumed from. That file stays if the write failed: it is the
+// only one a restart could resume the scan from.
+func (s *Server) saveStartedQueueState(idx int, req ScanRequest) {
+	if err := s.saveQueueStateDurable(idx, req); err != nil {
+		log.Printf("Error: failed to save queue state: %v", err)
+		return
+	}
+	if req.ResumeQueueStatePath != "" && filepath.Clean(req.ResumeQueueStatePath) != filepath.Clean(s.queueStatePathForInstance(req.InstanceID)) {
+		s.clearQueueStatePath(req.ResumeQueueStatePath)
+	}
+}
+
 // saveQueueStateDurable atomically saves the current queue state to disk.
 // Callers on the HTTP acceptance path must check the error: an accepted
 // dispatch without this request would be stranded after a process crash.
@@ -631,12 +644,7 @@ func (s *Server) markQueueStatePaused(instanceID string) {
 		return
 	}
 	entry.state.Paused = true
-	data, err := json.MarshalIndent(entry.state, "", "  ")
-	if err != nil {
-		log.Printf("Error: failed to marshal paused queue state: %v", err)
-		return
-	}
-	if err := os.WriteFile(entry.path, data, 0600); err != nil {
+	if err := s.writeQueueStateAtomic(entry.path, entry.state); err != nil {
 		log.Printf("Error: failed to mark queue state paused: %v", err)
 	}
 }

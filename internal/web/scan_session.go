@@ -119,56 +119,20 @@ func shouldFailInstanceOnAbort(scanMode, parentTarget string, discoveryMode bool
 // status is already terminal and no session can be published or run afterward.
 func (s *Server) registerSessionAgent(sess *scanSession, sctx *scanctx.ScanContext, agnt *agent.Agent) bool {
 	if sess.instanceID != "" {
-		// Exact stop and work admission share dispatchMu. If admission wins, its
-		// positive evidence is durable before any target work starts. If stop
-		// wins, the terminal status is visible before this session can publish.
-		s.dispatchMu.Lock()
-		s.instancesMu.RLock()
-		inst := s.instances[sess.instanceID]
-		if inst == nil {
-			s.instancesMu.RUnlock()
-			s.dispatchMu.Unlock()
-			return false
-		}
-		inst.mu.Lock()
-		canceled := false
-		if sess.parentCtx != nil {
-			select {
-			case <-sess.parentCtx.Done():
-				canceled = true
-			default:
+		admitted := false
+		err := s.retryWrite(sess, func() (err error) {
+			admitted, err = s.admitSession(sess, sctx, agnt)
+			return err
+		})
+		if err != nil {
+			s.pauseNotSaved(sess, "work admission", err)
+			if sess.abortReason != "" {
+				s.setInstanceEnd(sess.instanceID, "paused", sess.abortReason, time.Now().Format(time.RFC3339))
 			}
 		}
-		if inst.Status != "running" || canceled {
-			inst.mu.Unlock()
-			s.instancesMu.RUnlock()
-			s.dispatchMu.Unlock()
+		if !admitted {
 			return false
 		}
-		inst.sctx = sctx
-		inst.agent = agnt
-		inst.scanDir = sess.scanDir
-		inst.WorkStarted = true
-		inst.mu.Unlock()
-		s.instancesMu.RUnlock()
-
-		// Positive work admission must survive a process restart before any
-		// source preparation or target activity begins. dispatchMu remains held,
-		// so exact stop cannot be overwritten by this running snapshot.
-		if err := s.persistExactInstanceSnapshotLocked(inst); err != nil {
-			inst.mu.Lock()
-			if inst.Status == "running" {
-				inst.Status = "failed"
-				inst.StopReason = "dispatch_evidence_persist_failed"
-				inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
-				inst.WorkStarted = false
-			}
-			inst.mu.Unlock()
-			s.dispatchMu.Unlock()
-			log.Printf("[scan] refusing session %s: could not persist work admission: %v", sess.id, err)
-			return false
-		}
-		s.dispatchMu.Unlock()
 	}
 
 	s.mu.Lock()
@@ -176,6 +140,99 @@ func (s *Server) registerSessionAgent(sess *scanSession, sctx *scanctx.ScanConte
 	s.currentAgents[sess.id] = agnt
 	s.mu.Unlock()
 	return true
+}
+
+// admitSession publishes the session on its running instance and saves that its
+// work starts. It returns false if the scan was stopped before, and an error if
+// the write failed.
+func (s *Server) admitSession(sess *scanSession, sctx *scanctx.ScanContext, agnt *agent.Agent) (bool, error) {
+	// Exact stop and work admission share dispatchMu. If admission wins, its
+	// positive evidence is durable before any target work starts. If stop
+	// wins, the terminal status is visible before this session can publish.
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	s.instancesMu.RLock()
+	inst := s.instances[sess.instanceID]
+	if inst == nil {
+		s.instancesMu.RUnlock()
+		return false, nil
+	}
+	inst.mu.Lock()
+	if inst.Status != "running" || sess.canceled() {
+		inst.mu.Unlock()
+		s.instancesMu.RUnlock()
+		return false, nil
+	}
+	inst.sctx = sctx
+	inst.agent = agnt
+	inst.scanDir = sess.scanDir
+	startedBefore := inst.WorkStarted
+	inst.WorkStarted = true
+	inst.mu.Unlock()
+	s.instancesMu.RUnlock()
+
+	// Positive work admission must survive a process restart before any
+	// source preparation or target activity begins. dispatchMu remains held,
+	// so exact stop cannot be overwritten by this running snapshot.
+	if err := s.persistExactInstanceSnapshotLocked(inst); err != nil {
+		inst.mu.Lock()
+		inst.WorkStarted = startedBefore
+		inst.mu.Unlock()
+		return false, err
+	}
+	return true, nil
+}
+
+// canceled reports whether the scan this session belongs to was stopped or paused.
+func (sess *scanSession) canceled() bool {
+	return sess.parentCtx != nil && sess.parentCtx.Err() != nil
+}
+
+// diskRetryWaits are the waits before the next attempts to write scan data.
+// Together they stay below the 10 seconds an agent waits to hand over an
+// important event.
+var diskRetryWaits = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second}
+
+// retryWrite tries a failed write again a few times: a full disk is often
+// cleared shortly. It gives up at once when the scan or the server is stopping,
+// or the scan is about to pause anyway.
+func (s *Server) retryWrite(sess *scanSession, write func() error) error {
+	var stopped <-chan struct{}
+	if sess.parentCtx != nil {
+		stopped = sess.parentCtx.Done()
+	}
+	err := write()
+	for _, wait := range diskRetryWaits {
+		if err == nil || isPauseReason(sess.abortReason) {
+			break
+		}
+		log.Printf("[checkpoint] session %s: write failed, next attempt in %s: %v", sess.id, wait, err)
+		select {
+		case <-stopped:
+			return err
+		case <-s.shutdownChan:
+			return err
+		case <-time.After(wait):
+		}
+		err = write()
+	}
+	return err
+}
+
+// pauseNotSaved stops the session's agent after a failed write, has the scan
+// paused, and tells the operator why. A scan that is being stopped keeps the
+// reason for that. So does one interrupted by a shutdown: it resumes by itself
+// after the restart, and a paused scan would not.
+func (s *Server) pauseNotSaved(sess *scanSession, what string, err error) {
+	log.Printf("[checkpoint] session %s: %s failed: %v", sess.id, what, err)
+	if sess.agent != nil {
+		sess.agent.Stop()
+	}
+	if isPauseReason(sess.abortReason) || sess.canceled() || s.serverShuttingDown() {
+		return
+	}
+	sess.abortReason = "checkpoint_write_failed"
+	s.broadcastSession(sess, WSEvent{Type: "paused", Content: agent.NotSavedMessage, Aborted: true, AbortReason: sess.abortReason})
 }
 
 // executeScanSession runs a single scan in complete isolation.
@@ -200,6 +257,9 @@ func (s *Server) executeScanSession(sess *scanSession) {
 		return
 	}
 	if !s.openSessionRecord(sess) {
+		if isPauseReason(sess.abortReason) {
+			s.pauseSession(sess)
+		}
 		sess.agent.Stop()
 		return
 	}
@@ -217,7 +277,7 @@ func (s *Server) executeScanSession(sess *scanSession) {
 		s.saveScanRecordTo(sess.record, sess.scanDir)
 		return
 	}
-	if isProviderPauseReason(sess.abortReason) {
+	if isPauseReason(sess.abortReason) {
 		s.pauseSession(sess)
 		return
 	}
@@ -324,9 +384,10 @@ func (s *Server) createSessionAgent(sess *scanSession) {
 // cannot be written.
 func (s *Server) openSessionRecord(sess *scanSession) bool {
 	sess.record = s.scanRecordForSession(sess)
-	if err := prepareScanEventJournal(sess.scanDir, sess.record, sess.resetState); err != nil {
-		sess.abortReason = "checkpoint_write_failed"
-		log.Printf("[checkpoint] event journal unavailable: %v", err)
+	if err := s.retryWrite(sess, func() error {
+		return prepareScanEventJournal(sess.scanDir, sess.record, sess.resetState)
+	}); err != nil {
+		s.pauseNotSaved(sess, "opening the event journal", err)
 		return false
 	}
 	s.saveScanRecordTo(sess.record, sess.scanDir)
@@ -418,23 +479,30 @@ func (r *ScanRecord) end(status, stopReason string) {
 func (s *Server) endSession(sess *scanSession, status, stopReason string) {
 	sess.record.end(status, stopReason)
 	settleReportPhase(sess.record)
-	if inst := s.instance(sess.instanceID); inst != nil {
-		inst.mu.Lock()
-		if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
-			inst.Status = status
-			inst.StopReason = stopReason
-			inst.FinishedAt = sess.record.FinishedAt
-			normalizeTerminalWildcardInstanceLocked(inst)
-		}
-		inst.mu.Unlock()
-	}
+	s.setInstanceEnd(sess.instanceID, status, stopReason, sess.record.FinishedAt)
 	s.saveScanRecordTo(sess.record, sess.scanDir)
 }
 
-// pauseSession handles an abnormal LLM-side pause (provider rate limit, quota
-// exhausted, overloaded). It persists the current record, notes, ledger,
-// iteration count, and workspace exactly as the resume machinery expects,
-// without failing or marking finished.
+// setInstanceEnd gives the live instance its final status, unless it has one.
+func (s *Server) setInstanceEnd(instanceID, status, stopReason, finishedAt string) {
+	inst := s.instance(instanceID)
+	if inst == nil {
+		return
+	}
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
+		inst.Status = status
+		inst.StopReason = stopReason
+		inst.FinishedAt = finishedAt
+		normalizeTerminalWildcardInstanceLocked(inst)
+	}
+}
+
+// pauseSession handles an abnormal pause (provider rate limit, quota exhausted,
+// overloaded, or a disk that takes no more data). It persists the current
+// record, notes, ledger, iteration count, and workspace exactly as the resume
+// machinery expects, without failing or marking finished.
 func (s *Server) pauseSession(sess *scanSession) {
 	stopReason := sess.abortReason
 	if stopReason == "llm_rate_limited" {
@@ -663,6 +731,12 @@ func isProviderPauseReason(reason string) bool {
 		reason == "provider_quota_exhausted" ||
 		reason == "provider_overloaded" ||
 		reason == "llm_rate_limited"
+}
+
+// isPauseReason reports whether a session that ended with this reason is paused
+// and not over.
+func isPauseReason(reason string) bool {
+	return isProviderPauseReason(reason) || reason == "checkpoint_write_failed"
 }
 
 func isRootAgentEvent(sess *scanSession, evt agent.Event) bool {

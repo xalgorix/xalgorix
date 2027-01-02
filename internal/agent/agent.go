@@ -1777,6 +1777,10 @@ func (a *Agent) Run(targets []string, instruction string) {
 		return
 	}
 	if _, err := a.RestoreExecutionCheckpoint(); err != nil {
+		if errors.Is(err, reporting.ErrNotSaved) {
+			a.pauseNotSaved(err)
+			return
+		}
 		scanID := ""
 		if a.scanCtx != nil {
 			scanID = a.scanCtx.ID
@@ -1788,6 +1792,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 		a.stopForHook(HookResult{StopReason: "checkpoint_restore_failed", EmitMessage: "Scan stopped: execution checkpoint could not be restored safely; saved findings are preserved."})
 		return
 	}
+	a.publishStartingAssessment()
 	if terminal := a.terminalOutcome.Load(); terminal != nil {
 		a.emit(Event{Type: "finished", Content: terminal.Content, Aborted: terminal.Aborted, AbortReason: terminal.Reason, TotalTokens: a.syncBudgetTokens()})
 		return
@@ -2276,8 +2281,8 @@ func (a *Agent) emit(evt Event) {
 		}
 	}
 	if a.events != nil {
-		// Critical events (finished, error) must never be dropped — use blocking send with timeout
-		if evt.Type == "finished" || evt.Type == "error" {
+		// Critical events (finished, paused, error) must never be dropped — use blocking send with timeout
+		if evt.Type == "finished" || evt.Type == "paused" || evt.Type == "error" {
 			if !safeSend(a.events, evt, 10*time.Second) {
 				log.Printf("⚠️ CRITICAL: Failed sending %s event (channel closed or full for 10s)", evt.Type)
 			}

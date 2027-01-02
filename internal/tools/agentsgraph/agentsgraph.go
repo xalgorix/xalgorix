@@ -202,6 +202,13 @@ func (g *Graph) nextIDLocked(prefix string) string {
 	return fmt.Sprintf("%s_%d_%d", prefix, g.counter, time.Now().UnixNano())
 }
 
+// withdrawLocked forgets an agent that was refused because it could not be
+// saved. It never runs, so the scan must not wait for it.
+func (g *Graph) withdrawLocked(agentID string) {
+	delete(g.agents, agentID)
+	g.delegated--
+}
+
 func (g *Graph) runAgent(state *subAgentState) {
 	defer g.wg.Done()
 	defer func() {
@@ -228,10 +235,9 @@ func (g *Graph) onAgentDone() {
 		g.queue = g.queue[1:]
 		next.Status = "running"
 		next.StartedAt = time.Now()
-		if err := g.persistLocked(); err != nil {
-			g.activeAgents--
-			return
-		}
+		// A failed write is reported by SaveCheckpoint. Not starting the agent
+		// would leave it unfinished for good once a later write succeeds.
+		_ = g.persistLocked()
 		g.wg.Add(1)
 		go g.runAgent(next)
 	} else {
@@ -268,6 +274,7 @@ func (g *Graph) createAgent(args map[string]string) (tools.Result, error) {
 	g.agents[agentID] = state
 	state.Status = "queued"
 	if err := g.persistLocked(); err != nil {
+		g.withdrawLocked(agentID)
 		g.mu.Unlock()
 		return tools.Result{Error: "Cannot create agent: delegation checkpoint could not be saved."}, nil
 	}
@@ -338,6 +345,7 @@ func (g *Graph) spawnAgent(args map[string]string) (tools.Result, error) {
 	g.agents[agentID] = state
 	state.Status = "queued"
 	if err := g.persistLocked(); err != nil {
+		g.withdrawLocked(agentID)
 		g.mu.Unlock()
 		return tools.Result{Error: "Cannot spawn agent: delegation checkpoint could not be saved."}, nil
 	}
