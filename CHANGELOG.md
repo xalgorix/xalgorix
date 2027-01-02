@@ -23,6 +23,7 @@
 - **Code and files that nothing used.** Functions, settings fields, dashboard components, translations, packages and pictures that no part of the scanner referred to any more. Scans, addresses, settings and saved scans work as before.
 
 ### Fixed
+- **Tests for five kinds of bugs now count.** Sign-in bypass, business logic, mass assignment, privilege escalation and NoSQL injection had no request the scanner recognized as a test, so a tested check could not be completed and was usually filed as not applicable. The requests that test them are now recognized, and the plan says which ones count. A script that passes an address straight to a call, as in `requests.post('https://...')`, now counts for the address it was sent to.
 - **The command line shows its real version.** The banner of a command-line scan always said v0.1.0.
 - **Findings are re-tested by the verifier again.** With native tool calling on, the verifier's own tool calls were dropped, so no finding was re-tested and each stayed "needs manual verification". It can now confirm or reject them. A busy provider no longer ends a check after half a second, and a check takes at most 8 minutes.
 - **A provider that takes few requests at once is no longer flooded.** Each refused scan slept and tried again by chance, so most requests were refused while free slots stayed idle. The scanner now learns how many requests at once the provider keeps up with and queues the rest in order. Nothing changes for a provider that keeps up, and waiting in the queue does not count as an idle scan.
