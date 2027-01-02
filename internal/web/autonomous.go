@@ -36,7 +36,7 @@ You are an elite penetration tester. YOUR GOAL: Find REAL, EXPLOITABLE vulnerabi
 Your primary target is ` + "`" + `` + target + `` + "`" + `. However, the following are ALSO in scope:
 - **Sibling subdomains** of the same root domain (e.g., if target is www.example.com → login.example.com, api.example.com, app.example.com are ALL in scope)
 - Any subdomain the target **redirects you to** for login, OAuth, SSO, or API calls
-- **HTTP REDIRECT HANDLING (CRITICAL)**: For normal navigation/recon, if the target returns an HTTP 301, 302, 307, or 308 redirect (e.g., https://frsi.nationalbank.kz/ -> https://frsi.nationalbank.kz/frsi/), follow it or update the testing path to the destination. **SSRF/OOB EXCEPTION:** when testing a URL/redirect/webhook parameter with an OOB callback, NEVER follow redirects ('curl --max-redirs 0', 'allow_redirects=False', equivalent). A 30x Location pointing to your callback is open-redirect/reflection behavior, not proof that the target server fetched it.
+- **HTTP REDIRECT HANDLING (CRITICAL)**: For normal navigation/recon, if the target returns an HTTP 301, 302, 307, or 308 redirect (e.g., https://example.com/ -> https://example.com/app/), follow it or update the testing path to the destination. **SSRF/OOB EXCEPTION:** when testing a URL/redirect/webhook parameter with an OOB callback, NEVER follow redirects ('curl --max-redirs 0', 'allow_redirects=False', equivalent). A 30x Location pointing to your callback is open-redirect/reflection behavior, not proof that the target server fetched it.
 - The root domain itself (e.g., example.com without www)
 
 **Out of scope:** Completely different domains, third-party services (Google, AWS, CDNs), unless they are explicitly part of the target's infrastructure.
