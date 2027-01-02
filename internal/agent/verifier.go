@@ -256,8 +256,14 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 		log.Printf("[verifier] no verdict: turns=%d tool_calls=%d retested=%t native=%t", turns, callCount, hasRetest, native)
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier did not reach a verdict within the turn budget"}
 	}
-	if verdict.Confirmed && !hasRetest {
-		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier submitted confirmation without a successful independent re-test"}
+	if !verdict.Inconclusive && !hasRetest {
+		// Without an answer from the target the verdict is only an opinion on the
+		// report. A rejection would drop the finding, so it needs one as well.
+		decision := "rejection"
+		if verdict.Confirmed {
+			decision = "confirmation"
+		}
+		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier submitted " + decision + " without a successful independent re-test"}
 	}
 
 	if verdict.Confirmed {
@@ -275,7 +281,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 //
 // The calls may arrive as structured tool calls or as tags in the text; both
 // are read, whichever channel was offered. A refused request (rate limit,
-// overload, quota) is retried until limit, because it says nothing about the
+// overload, outage, quota) is retried until limit, because it says nothing about the
 // finding. Any other failure gets one retry: more would multiply provider usage
 // while the main scan is blocked on report_vulnerability.
 func (a *Agent) verifierTurn(msgs []llm.Message, defs []llm.ToolDefinition, turn int, limit time.Time) (llm.Message, []llm.ToolCall, error) {
@@ -300,7 +306,7 @@ func (a *Agent) verifierTurn(msgs []llm.Message, defs []llm.ToolDefinition, turn
 
 		var wait time.Duration
 		switch llm.ClassifyErrorString(err.Error()).Class {
-		case llm.ErrorClassRateLimit, llm.ErrorClassOverloaded, llm.ErrorClassQuotaExhausted:
+		case llm.ErrorClassRateLimit, llm.ErrorClassOverloaded, llm.ErrorClassUnavailable, llm.ErrorClassQuotaExhausted:
 			refused++
 			wait = a.rateLimitBackoff(refused)
 		default:

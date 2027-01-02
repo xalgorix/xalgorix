@@ -187,7 +187,8 @@ func (a *Agent) idleExpired() bool {
 	return a.scanBudget != nil && a.scanBudget.idleExpired.Load()
 }
 
-// The active idle clock also bounds a blocked model request.
+// The watchdog stops a scan whose idle time is used up. A blocked model request
+// is bounded by its own timeout instead (see idleClock.untilStop).
 // The monitor only cancels work; terminal events and checkpoints stay on the owner loop.
 func (a *Agent) startSemanticWatchdog() func() {
 	if a.cfg == nil || a.cfg.MaxNonProgressSec <= 0 || a.scanBudget == nil {
@@ -234,7 +235,7 @@ func (a *Agent) semanticLivenessCheck() HookResult {
 	// Ending the scan here as stuck_loop_limit would skip the completion
 	// assessment, the residual record and the verification window. The idle
 	// clock still restarts every iteration, so the wall-clock watchdog keeps
-	// guarding against a single hung model request or tool wait.
+	// guarding against a single hung tool wait.
 	if limit, _ := a.finishTailMode(); limit > 0 {
 		a.state.ProgressIdleIterations = 0
 		a.state.LastAssessmentProgress = a.AssessmentProgress()
@@ -398,6 +399,7 @@ func (a *Agent) pauseIdleClock(d time.Duration) {
 // request queued for a busy LLM provider is not a scan without progress.
 func (a *Agent) excludeQueueWait(d time.Duration) {
 	a.touchActivity()
+	a.queueWait.Add(int64(d))
 	if a.scanBudget == nil || d <= 0 {
 		return
 	}

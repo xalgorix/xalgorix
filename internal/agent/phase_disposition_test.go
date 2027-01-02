@@ -236,6 +236,10 @@ func TestFinishGatePhaseSettlement(t *testing.T) {
 	state.ReconCoverage.ParamDiscovered = true
 	state.ReconCoverage.AuthMapped = "not_applicable"
 	state.ReconCoverage.Dispositions["auth_mapping"] = "not_applicable"
+	for _, class := range append(requiredCoverageClasses(), "redos", "nosqli") {
+		markEndpointClassCoverage(state, "app.example.com/checkout", class)
+	}
+	state.OASTProbesExecuted = 1
 	for _, t12 := range []*Task{state.Plan.Get("test-business-logic"), state.Plan.Get("test-race-conditions")} {
 		t12.Status = TaskPending
 	}

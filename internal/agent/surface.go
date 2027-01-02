@@ -496,6 +496,12 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
+// inputTestedClasses are the classes that are tested by sending a value, so any
+// route that takes one owes them, whatever the parameter is called.
+var inputTestedClasses = []string{
+	"sqli", "xss", "ssti", "cmdi", "path_traversal", "crlf", "ssrf", "redos",
+}
+
 // ApplicableClassesForEndpoint returns the canonical vulnerability classes the
 // OBSERVED surface makes testable on this endpoint. Evidence-lean endpoints
 // (a bare path from the notes inventory) conservatively keep the full
@@ -507,9 +513,11 @@ func ApplicableClassesForEndpoint(state *ScanState, endpoint string) []string {
 
 // ApplicableClasses computes the applicable class set from typed evidence.
 //
-// Compatibility contract: with no method/content/param evidence beyond the
-// path, every baseline class applies (matching historical behavior) unless
-// the path is a static asset, which drops to discovery-only.
+// A route only known by its path owes every baseline class, unless it is a
+// static asset, which drops to discovery-only. Once it was requested, what it
+// takes decides: input brings in the classes that are tested through input, and
+// without any the route still owes the search for hidden parameters, because
+// one plain request cannot show that there are none.
 func (se *SurfaceEndpoint) ApplicableClasses() []string {
 	classes := make(map[string]bool)
 	add := func(ids ...string) {
@@ -582,8 +590,10 @@ func (se *SurfaceEndpoint) ApplicableClasses() []string {
 			break
 		}
 	}
-	if se.HasFeature("parameterized") || nonGetMethod {
-		add("sqli", "xss", "parameter_mining", "redos")
+	takesInput := se.HasFeature("parameterized") || nonGetMethod
+	if takesInput {
+		add(inputTestedClasses...)
+		add("parameter_mining")
 	}
 	// State-changing obligations.
 	if se.stateChanging() {
@@ -595,16 +605,14 @@ func (se *SurfaceEndpoint) ApplicableClasses() []string {
 			}
 		}
 	}
-	if se.hasMethod("GET") && se.HasFeature("parameterized") {
-		add("sqli", "xss", "parameter_mining", "ssrf")
-	}
 
-	if structured {
-		// Only keep classes that are applicable by evidence, but never drop
-		// below the baseline for endpoints we may under-observe: baseline
-		// classes stay applicable when the endpoint carries parameters or a
-		// state-changing method, which the rules above already added.
-	} else {
+	switch {
+	case takesInput:
+	case structured:
+		if !se.HasFeature("graphql") && !se.HasFeature("websocket") {
+			add("parameter_mining")
+		}
+	default:
 		// No structured evidence beyond the path: keep the historical
 		// baseline floor so a notes-only inventory never silently loses class
 		// obligations.

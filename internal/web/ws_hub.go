@@ -153,6 +153,7 @@ func (c *wsClient) readPump() {
 		}
 		normalizeActivity(&in.ReconMode, &in.ScanIntensity)
 		in.MachineOrigin = c.machine
+		in.stopAll = c.server.stopAllSignal()
 
 		// Only authenticated (or loopback-when-auth-off) clients may override
 		// LLM provider settings — otherwise an attacker could repoint the

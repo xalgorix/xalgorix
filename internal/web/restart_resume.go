@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"log"
 	"path/filepath"
@@ -143,6 +144,7 @@ func (s *Server) markScanDirResumeRunning(dir string) {
 func (s *Server) autoResumeInterruptedQueues() {
 	s.queueResumeMu.Lock()
 	defer s.queueResumeMu.Unlock()
+	stopAll := s.stopAllSignal()
 	var entries []queueStateEntry
 	for _, entry := range autoResumeQueueEntries(s.validQueueStateEntries(true)) {
 		if reason := s.queueResumeSkipReasonLocked(entry); reason != "" {
@@ -156,10 +158,11 @@ func (s *Server) autoResumeInterruptedQueues() {
 	}
 	log.Printf("[AUTO-RESUME] Resuming %d interrupted scan queue(s)", len(entries))
 	for _, entry := range entries {
-		if s.stopReq.Load() {
+		if s.serverShuttingDown() {
 			break
 		}
 		req := scanRequestFromQueueState(entry.state, entry.path)
+		req.stopAll = stopAll
 		instanceID := entry.state.InstanceID
 		if len(req.Targets) == 0 {
 			s.failRestartResume(instanceID, errRestartResumeNoTargets)
@@ -167,6 +170,7 @@ func (s *Server) autoResumeInterruptedQueues() {
 		}
 		log.Printf("[AUTO-RESUME] Resuming interrupted scan queue %s: %d targets from index %d", instanceID, len(req.Targets), entry.state.CurrentIdx)
 		scanCfg := *s.cfg
+		s.applyScanLLMOverrides(context.Background(), &scanCfg, req)
 		resumeKey := queueResumeEntryKey(entry)
 		s.markQueueResumeLaunchingLocked(resumeKey)
 		go func(r ScanRequest, cfg config.Config, id string, key string) {
@@ -187,14 +191,16 @@ func (s *Server) autoResumeInterruptedQueues() {
 
 // restartResumeRefusedForGood reports whether a refused resume would be
 // refused the same way on every later start: the durable exact snapshot is a
-// tombstone or cannot be used, or the saved queue has no targets left. Any
-// other refusal, such as a lock directory that can't be created, a file
-// descriptor limit, or an I/O error reading the snapshot, can clear on its
-// own, so the scan keeps its queue state and the next start retries it.
+// tombstone or cannot be used, or the saved queue has no targets left, or none
+// that may be scanned. Any other refusal, such as a lock directory that can't
+// be created, a file descriptor limit, or an I/O error reading the snapshot,
+// can clear on its own, so the scan keeps its queue state and the next start
+// retries it.
 func restartResumeRefusedForGood(cause error) bool {
 	var tombstoned *tombstonedDispatchError
 	var corrupt *corruptDispatchSnapshotError
-	return errors.As(cause, &tombstoned) || errors.As(cause, &corrupt) || errors.Is(cause, errRestartResumeNoTargets)
+	return errors.As(cause, &tombstoned) || errors.As(cause, &corrupt) ||
+		errors.Is(cause, errRestartResumeNoTargets) || errors.Is(cause, errNoAllowedTargets)
 }
 
 // failRestartResume settles the restart-recovery placeholder of a queue whose
@@ -248,7 +254,11 @@ func (s *Server) failRestartResume(instanceID string, cause error) {
 	snapshotDurable := true // a tombstone already is
 	if tombstoned == nil {
 		// Buffer the event before the snapshot is written so it is part of it.
-		s.broadcastToInstance(instanceID, WSEvent{Type: "error", Content: "The automatic resume after a server restart could not start; the scan is marked failed."})
+		content := "The automatic resume after a server restart could not start; the scan is marked failed."
+		if errors.Is(cause, errNoAllowedTargets) {
+			content += " Reason: " + cause.Error() + "."
+		}
+		s.broadcastToInstance(instanceID, WSEvent{Type: "error", Content: content})
 		if err := s.persistExactInstanceSnapshot(inst); err != nil && validDispatchID(instanceID) {
 			snapshotDurable = false
 			log.Printf("[AUTO-RESUME] could not record failed resume in the exact snapshot for %s: %v", instanceID, err)

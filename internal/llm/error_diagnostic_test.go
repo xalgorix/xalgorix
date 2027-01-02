@@ -23,8 +23,8 @@ func TestSafeErrorDiagnostic(t *testing.T) {
 		{"unknown code", `API returned 429: {"error":{"code":"secret-value","type":"secret-value","status":"secret-value"}}`, "class=rate_limit http_status=429 code=unknown"},
 		{"top level", `HTTP 402: {"code":"insufficient_quota","message":"secret-value"}`, "class=quota_exhausted http_status=402 code=insufficient_quota"},
 		{"malformed body", `API returned 429: {secret-value`, "class=rate_limit http_status=429 code=unknown"},
-		{"body status distractor", `API returned 500: {"error":{"message":"HTTP 529 secret-value"}}`, "class=generic http_status=500 code=unknown"},
-		{"identifier distractor", `dial tcp 127.0.0.1:5290: secret-value`, "class=generic http_status=0 code=unknown"},
+		{"body status distractor", `API returned 500: {"error":{"message":"HTTP 529 secret-value"}}`, "class=unavailable http_status=500 code=unknown"},
+		{"identifier distractor", `dial tcp 127.0.0.1:5290: secret-value`, "class=unavailable http_status=0 code=unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
