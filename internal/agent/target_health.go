@@ -64,12 +64,15 @@ func (a *Agent) unreachableClaimRejection(t *Task, disposition, notes string) st
 		if origin == "" {
 			return ""
 		}
-		a.state.UnreachableClaimRefuted = true
+		if a.state.UnreachableClaims == nil {
+			a.state.UnreachableClaims = make(map[string]bool)
+		}
+		a.state.UnreachableClaims[t.ID] = true
 		return fmt.Sprintf(
 			"task %q (%s) cannot be closed as blocked_unreachable: %s answered just now with HTTP %d. Test the class on its applicable routes, at a slower pace if requests are being refused. A refused request (403, 406, 429) is an answer: if the target still refuses this class after you sent it, use blocked_policy and name the routes and the responses.",
 			t.ID, t.VulnClass, origin, status)
 	case DispositionBlockedPolicy:
-		if !a.state.UnreachableClaimRefuted || operatorRuleRe.MatchString(notes) ||
+		if len(a.state.UnreachableClaims) == 0 || operatorRuleRe.MatchString(notes) ||
 			!classNeedsRequestEvidence(t.VulnClass) || classExercisedTargetWide(a.state, t.VulnClass) {
 			return ""
 		}

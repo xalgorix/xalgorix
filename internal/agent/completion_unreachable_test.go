@@ -123,9 +123,9 @@ func TestUnreachableScanStaysPartialWithFindings(t *testing.T) {
 	}
 }
 
-// Checks given up as refused without one test sent say as little about the
-// target as unreachable ones. A passive scan may send none, so there it is the
-// expected outcome.
+// Checks given up as refused say as little about the target as unreachable ones,
+// also when the firewall turned away a test that was sent. A passive scan may
+// send none, so there it is the expected outcome.
 func TestMostlyRefusedScanIsNotFullCoverage(t *testing.T) {
 	cases := []struct {
 		name                      string
@@ -137,7 +137,8 @@ func TestMostlyRefusedScanIsNotFullCoverage(t *testing.T) {
 		{name: "together the majority", unreachable: 3, refused: 3, ran: 5, want: CompletionStatusIncomplete, stop: StopReasonUntestedAtFinish},
 		{name: "mostly unreachable", unreachable: 6, refused: 3, ran: 5, want: CompletionStatusIncomplete, stop: StopReasonTargetUnreachable},
 		{name: "as many ran", refused: 5, ran: 5, want: CompletionStatusCompletedWithBlocked},
-		{name: "tested, then refused", refused: 5, tested: true, want: CompletionStatusCompletedWithBlocked},
+		{name: "tested, then refused", refused: 5, tested: true, want: CompletionStatusIncomplete, stop: StopReasonUntestedAtFinish},
+		{name: "a few refused", refused: 2, ran: 9, tested: true, want: CompletionStatusCompletedWithBlocked},
 		{name: "passive scan", refused: 5, passive: true, want: CompletionStatusCompletedWithBlocked},
 	}
 	for _, c := range cases {

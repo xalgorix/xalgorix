@@ -197,9 +197,9 @@ type ScanState struct {
 	// CompletionStopReason is the typed reason an "incomplete" assessment
 	// carries to the scan record (finish_gate_exhausted, untested_at_finish).
 	CompletionStopReason string
-	// UnreachableClaimRefuted is set once a check was to be closed as
-	// blocked_unreachable while the target answered (unreachableClaimRejection).
-	UnreachableClaimRefuted bool
+	// UnreachableClaims holds the plan checks that were to be closed as
+	// "target unreachable" while the target answered (unreachableClaimRejection).
+	UnreachableClaims map[string]bool
 	// PassiveScan is set when the scan may send no active test.
 	PassiveScan bool
 

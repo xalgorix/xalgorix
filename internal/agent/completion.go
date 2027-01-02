@@ -138,12 +138,12 @@ func scanCompletionAssessment(state *ScanState) (string, []string) {
 	// the scan says little about the target and must not read as full coverage.
 	if !state.DelegatedAgent {
 		unreachable, ran := reachabilityCounts(state)
-		refused := refusedUntestedCount(state)
+		refused := refusedCount(state)
 		switch {
 		case unreachable > ran:
 			reasons = append(reasons, fmt.Sprintf("%s: %s blocked because the target could not be reached", StopReasonTargetUnreachable, plannedChecks(unreachable)))
 		case refused > 0 && unreachable+refused > ran:
-			reasons = append(reasons, fmt.Sprintf("%s: %s blocked before a test was sent", StopReasonUntestedAtFinish, plannedChecks(unreachable+refused)))
+			reasons = append(reasons, fmt.Sprintf("%s: %s blocked because the tests were refused or not allowed. If a firewall protects the target, let the scanner's address through and scan again", StopReasonUntestedAtFinish, plannedChecks(unreachable+refused)))
 		}
 	}
 
@@ -194,16 +194,19 @@ func reachabilityCounts(state *ScanState) (unreachable, ran int) {
 	return unreachable, ran
 }
 
-// refusedUntestedCount returns how many planned vulnerability checks were given
-// up as refused ("blocked_policy") although no test of their class was seen. In
-// a passive scan that is the rule for active checks, so it counts none there.
-func refusedUntestedCount(state *ScanState) int {
+// refusedCount returns how many planned vulnerability checks were given up as
+// refused ("blocked_policy"). A class the firewall turned away after one request
+// says as little about the target as one never sent, so both count, and so does
+// a check first called unreachable and then not applicable. In a passive scan
+// that is the rule for active checks, so it counts none there.
+func refusedCount(state *ScanState) int {
 	if state == nil || state.Plan == nil || state.PassiveScan {
 		return 0
 	}
 	n := 0
 	for _, t := range state.Plan.Tasks {
-		if t.VulnClass != "" && t.Status == TaskSkipped && t.Disposition == DispositionBlockedPolicy && !classExercisedTargetWide(state, t.VulnClass) {
+		if t.VulnClass != "" && t.Status == TaskSkipped && (t.Disposition == DispositionBlockedPolicy ||
+			state.UnreachableClaims[t.ID] && t.Disposition == DispositionNotApplicable) {
 			n++
 		}
 	}
