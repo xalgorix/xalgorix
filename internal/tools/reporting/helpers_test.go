@@ -19,3 +19,11 @@ func ledgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) 
 func checkFalsePositive(title, description, severity, proof string) string {
 	return checkFalsePositiveCWE(title, description, "", severity, proof)
 }
+
+func checkFalsePositiveCWE(title, description, cwe, severity, proof string) string {
+	return checkFalsePositiveClaim(newClaim(title, description, cwe, severity, proof))
+}
+
+func classifySeverity(title, description, severity, proof string) (string, string) {
+	return capSeverity(newClaim(title, description, "", severity, proof))
+}

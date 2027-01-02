@@ -1136,7 +1136,7 @@ func (r cvssReconciliation) Message() string {
 }
 
 // checkClaimConsistency rejects findings whose claimed CWE, verification_method,
-// or CVSS impact is not supported by the evidence. Unlike checkFalsePositiveCWE
+// or CVSS impact is not supported by the evidence. Unlike checkFalsePositiveClaim
 // (a list of known FP shapes), this checks the finding for INTERNAL CONSISTENCY:
 // the class must match the mechanism, the method must match the class, and the
 // CVSS impact metrics must be backed by proof. This catches mislabeled/inflated
@@ -1271,7 +1271,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 // "proof" is real command output (a ping/curl transcript) or long prose — it
 // just is not evidence of a vulnerability — and then surface as critical/high
 // noise (including on Telegram/Discord). Matches the substring-gate style of
-// checkFalsePositiveCWE.
+// checkFalsePositiveClaim.
 //
 //  1. SIMULATED / PLACEHOLDER / WORKAROUND findings — fabricated to "complete
 //     the task" (often against invented /placeholder/ endpoints, or with a
