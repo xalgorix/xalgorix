@@ -38,18 +38,19 @@ func coveragePairs(matrix map[string]map[string]struct{}) []coveragePair {
 }
 
 // SaveCheckpoint serializes shared evidence under its lock. Concurrent lane
-// writers cannot replace a newer matrix with an older snapshot.
-func (s *CoverageStore) SaveCheckpoint(dir string) error {
+// writers cannot replace a newer matrix with an older snapshot. The write is
+// only queued; see storage.WriteLater.
+func (s *CoverageStore) SaveCheckpoint(dir string) (*storage.Write, error) {
 	if s == nil || dir == "" {
-		return nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data, err := json.Marshal(coverageCheckpoint{1, coveragePairs(s.pairs), coveragePairs(s.verified)})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return storage.WriteAtomic(filepath.Join(dir, "coverage.json"), data)
+	return storage.WriteLater(filepath.Join(dir, "coverage.json"), data), nil
 }
 
 // LoadCheckpoint restores only executed evidence, retaining the distinction

@@ -115,9 +115,10 @@ func (b *scanBudget) restoreStart(started time.Time) {
 	b.startedMu.Unlock()
 }
 
-func (b *scanBudget) saveCheckpoint(dir, scanID string) error {
+// saveCheckpoint queues the budget's state; see storage.WriteLater.
+func (b *scanBudget) saveCheckpoint(dir, scanID string) (*storage.Write, error) {
 	if b == nil {
-		return nil
+		return nil, nil
 	}
 	b.persistMu.Lock()
 	defer b.persistMu.Unlock()
@@ -139,9 +140,9 @@ func (b *scanBudget) saveCheckpoint(dir, scanID string) error {
 		ProgressAt: progressAt, UpdatedAt: now, CommandCredit: credit,
 		StuckAdvances: b.stuckAdvances, StuckAdvancesProgress: b.stuckAdvancesProgress})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return storage.WriteAtomic(filepath.Join(dir, "execution-budget.json"), data)
+	return storage.WriteLater(filepath.Join(dir, "execution-budget.json"), data), nil
 }
 
 func (b *scanBudget) loadCheckpoint(dir, scanID string) error {
@@ -260,7 +261,16 @@ func (a *Agent) RestoreExecutionCheckpoint() (bool, error) {
 
 // Safe points run on the owning agent loop after a tool result's evidence has
 // been validated. No event-consumer goroutine reads mutable plan data here.
+// saveExecutionCheckpoint returns when everything is on the disk.
 func (a *Agent) saveExecutionCheckpoint() error {
+	return a.saveProgress(storage.UntilWritten)
+}
+
+// saveProgress waits up to limit for the disk. What is not written by then is
+// waited for, and its failure reported, by the next save.
+func (a *Agent) saveProgress(limit time.Duration) error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	a.updateAssessmentProgress()
 	a.publishAssessmentSnapshot()
 	path := a.executionCheckpointPath()
@@ -271,10 +281,12 @@ func (a *Agent) saveExecutionCheckpoint() error {
 		return err
 	}
 	a.syncBudgetTokens()
-	if err := a.scanBudget.saveCheckpoint(a.scanCtx.ScanDir, a.scanCtx.ID); err != nil {
+	budget, err := a.scanBudget.saveCheckpoint(a.scanCtx.ScanDir, a.scanCtx.ID)
+	if err != nil {
 		return err
 	}
-	if err := a.scanCtx.Coverage.SaveCheckpoint(a.scanCtx.ScanDir); err != nil {
+	coverage, err := a.scanCtx.Coverage.SaveCheckpoint(a.scanCtx.ScanDir)
+	if err != nil {
 		return err
 	}
 	if a.ownsAgentGraph {
@@ -286,7 +298,9 @@ func (a *Agent) saveExecutionCheckpoint() error {
 	if err != nil {
 		return err
 	}
-	return storage.WriteAtomic(path, data)
+	// The state goes last: it must not be newer than what it refers to.
+	a.unsaved, err = storage.Settle(limit, append(a.unsaved, budget, coverage, storage.WriteLater(path, data))...)
+	return err
 }
 
 // NotSavedMessage tells the operator why a scan paused that could not write its
@@ -301,7 +315,7 @@ var checkpointRetryWaits = []time.Duration{time.Second, 5 * time.Second, 15 * ti
 // failed write is tried again a few times. If it keeps failing the scan pauses:
 // the last saved checkpoint is still valid, so the scan can go on from there.
 func (a *Agent) checkpointOrStop() bool {
-	err := a.saveExecutionCheckpoint()
+	err := a.saveProgress(storage.Briefly)
 	for _, wait := range checkpointRetryWaits {
 		if err == nil {
 			return true

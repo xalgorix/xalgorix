@@ -156,15 +156,6 @@ func buildDetailMeta(rec *ScanRecord) *ScanRecord {
 	return &light
 }
 
-// writeScanDetailMeta persists the detail sidecar for a full record. Best-effort:
-// a failure just means the next detail read falls back to streaming scan.json.
-func writeScanDetailMeta(dir string, rec *ScanRecord) {
-	if dir == "" || rec == nil {
-		return
-	}
-	writeScanDetailMetaLight(dir, buildDetailMeta(rec))
-}
-
 // writeScanDetailMetaLight writes an already-trimmed light record atomically.
 func writeScanDetailMetaLight(dir string, light *ScanRecord) {
 	if dir == "" || light == nil {

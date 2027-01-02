@@ -137,7 +137,7 @@ func TestScanResumesAfterAgentsWaitedForTheProvider(t *testing.T) {
 		a.pauseIdleClock(time.Minute)
 	}
 	dir := t.TempDir()
-	if err := budget.saveCheckpoint(dir, "waited"); err != nil {
+	if err := saveBudget(budget, dir, "waited"); err != nil {
 		t.Fatal(err)
 	}
 	resumed := newScanBudget()
@@ -175,7 +175,7 @@ func TestCommandTimeIsStillLeftOutAfterAResume(t *testing.T) {
 	budget.idle.commandStarted(now.Add(-25 * time.Minute))
 	budget.idle.commandEnded(now.Add(-5 * time.Minute))
 	dir := t.TempDir()
-	if err := budget.saveCheckpoint(dir, "commands"); err != nil {
+	if err := saveBudget(budget, dir, "commands"); err != nil {
 		t.Fatal(err)
 	}
 	resumed := newScanBudget()

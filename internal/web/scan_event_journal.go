@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 )
 
 const scanEventJournalFile = "events.jsonl"
@@ -136,14 +139,42 @@ func appendScanEventJournal(dir string, event WSEvent) error {
 		return err
 	}
 	defer f.Close()
-	return appendJournalLine(f, append(data, '\n'))
+	if err := appendJournalLine(f, append(data, '\n')); err != nil {
+		return err
+	}
+	syncJournalSoon(f.Name())
+	return nil
+}
+
+// journalSyncDelay is what a power loss can cost of the event history. A crash
+// of the program costs nothing: the lines are already with the system.
+const journalSyncDelay = 2 * time.Second
+
+var journalSyncs sync.Map // paths with a planned sync
+
+// syncJournalSoon forces the journal to the disk once for all events of the
+// next moments. Doing it for every event held up the scan on a slow disk.
+func syncJournalSoon(path string) {
+	if _, planned := journalSyncs.LoadOrStore(path, true); planned {
+		return
+	}
+	time.AfterFunc(journalSyncDelay, func() {
+		journalSyncs.Delete(path)
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil { // the scan was deleted
+			return
+		}
+		defer f.Close()
+		if err := f.Sync(); err != nil {
+			log.Printf("Warning: event history not forced to disk: %v", err)
+		}
+	})
 }
 
 // journalFile is the part of os.File that appending needs.
 type journalFile interface {
 	io.Writer
 	Stat() (os.FileInfo, error)
-	Sync() error
 	Truncate(size int64) error
 }
 
@@ -155,10 +186,7 @@ func appendJournalLine(f journalFile, line []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err = f.Write(line); err == nil {
-		err = f.Sync()
-	}
-	if err != nil {
+	if _, err = f.Write(line); err != nil {
 		return errors.Join(err, f.Truncate(info.Size()))
 	}
 	return nil

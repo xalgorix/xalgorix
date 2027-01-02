@@ -25,6 +25,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/safe"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
+	"github.com/xalgord/xalgorix/v4/internal/storage"
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 	"github.com/xalgord/xalgorix/v4/internal/tools/agentmail"
 	"github.com/xalgord/xalgorix/v4/internal/tools/agentsgraph"
@@ -285,6 +286,8 @@ type Agent struct {
 	assignedClasses     []string
 	laneScoped          bool
 	checkpointLoaded    bool
+	saveMu              sync.Mutex
+	unsaved             []*storage.Write // progress on its way to the disk; guarded by saveMu
 	executionRestored   bool
 	terminalOutcome     atomic.Pointer[terminalCheckpoint]
 	resumeFindings      []reporting.Vulnerability

@@ -63,6 +63,7 @@ type Graph struct {
 	wg           sync.WaitGroup
 	persistPath  string
 	persistErr   error
+	persisted    []byte // what the file holds, so that a save without changes costs nothing
 }
 
 // EffectiveMaxConcurrentAgents returns the configured maximum number of subagents

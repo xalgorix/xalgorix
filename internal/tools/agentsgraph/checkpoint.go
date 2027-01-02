@@ -1,6 +1,7 @@
 package agentsgraph
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,8 +46,10 @@ func (g *Graph) persistLocked() error {
 	}
 	sort.Slice(saved.Agents, func(i, j int) bool { return saved.Agents[i].ID < saved.Agents[j].ID })
 	data, err := json.Marshal(saved)
-	if err == nil {
-		err = storage.WriteAtomic(g.persistPath, data)
+	if err == nil && !bytes.Equal(data, g.persisted) {
+		if err = storage.WriteAtomic(g.persistPath, data); err == nil {
+			g.persisted = data
+		}
 	}
 	if err != nil && g.persistErr == nil {
 		g.persistErr = err

@@ -10,6 +10,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
+	"github.com/xalgord/xalgorix/v4/internal/storage"
 )
 
 func setCheckpointRetryWaits(t *testing.T, waits ...time.Duration) {
@@ -43,6 +44,14 @@ func checkpointTestAgent(t *testing.T, dir string, events chan Event) *Agent {
 	a := NewAgent(cfg, "root", events, scopeguard.Config{BindAddr: "127.0.0.1"}, sctx)
 	t.Cleanup(a.Stop)
 	return a
+}
+
+func saveBudget(b *scanBudget, dir, scanID string) error {
+	write, err := b.saveCheckpoint(dir, scanID)
+	if err == nil {
+		_, err = storage.Settle(storage.UntilWritten, write)
+	}
+	return err
 }
 
 func lastEvent(t *testing.T, events chan Event) Event {

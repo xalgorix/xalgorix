@@ -12,6 +12,9 @@ import (
 	"runtime"
 )
 
+// syncFile is a variable so that tests can play a slow or broken disk.
+var syncFile = (*os.File).Sync
+
 // WriteAtomic writes data to "<dst>.tmp.<rand>" in the same directory
 // as dst, fsyncs it, chmods it to 0o600, then renames over dst.
 //
@@ -25,6 +28,15 @@ import (
 //
 // Validates: Requirements 1.1, 1.4, 4.1, 4.4.
 func WriteAtomic(dst string, data []byte) error {
+	if err := replaceFile(dst, data); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(dst))
+}
+
+// replaceFile is WriteAtomic without the last step: a power loss can still undo
+// the rename, but not leave a damaged file.
+func replaceFile(dst string, data []byte) error {
 	dir := filepath.Dir(dst)
 	base := filepath.Base(dst)
 
@@ -49,7 +61,7 @@ func WriteAtomic(dst string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("storage: write temp %q: %w", tmp, err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncFile(f); err != nil {
 		_ = f.Close()
 		cleanup()
 		return fmt.Errorf("storage: fsync temp %q: %w", tmp, err)
@@ -67,18 +79,23 @@ func WriteAtomic(dst string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("storage: rename temp %q -> %q: %w", tmp, dst, err)
 	}
-	// Persist the directory entry as well as the file contents on systems
-	// that support directory fsync, so a power loss cannot undo the rename.
-	if runtime.GOOS != "windows" {
-		d, err := os.Open(dir)
-		if err != nil {
-			return fmt.Errorf("storage: open directory: %w", err)
-		}
-		err = d.Sync()
-		_ = d.Close()
-		if err != nil {
-			return fmt.Errorf("storage: fsync directory: %w", err)
-		}
+	return nil
+}
+
+// syncDir persists the directory's entries on systems that support it, so a
+// power loss cannot undo a rename.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("storage: open directory: %w", err)
+	}
+	err = syncFile(d)
+	_ = d.Close()
+	if err != nil {
+		return fmt.Errorf("storage: fsync directory: %w", err)
 	}
 	return nil
 }

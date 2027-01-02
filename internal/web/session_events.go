@@ -9,6 +9,7 @@ import (
 
 	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/llm"
+	"github.com/xalgord/xalgorix/v4/internal/storage"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
@@ -309,7 +310,7 @@ func (s *Server) saveEvent(sess *scanSession, wsEvt *WSEvent) bool {
 		sess.record.Events = append(sess.record.Events, saved)
 	}
 	if max(sess.record.EventsTotal, len(sess.record.Events))%10 == 0 {
-		s.saveScanRecordTo(sess.record, sess.scanDir)
+		s.writeScanRecord(sess.record, sess.scanDir, storage.Briefly)
 	}
 	return true
 }
