@@ -62,7 +62,7 @@ func Register(r *tools.Registry) {
 			{Name: "body", Description: "Request body", Required: false},
 		},
 		Execute: func(args map[string]string) (tools.Result, error) {
-			return sendRequestGuarded(r.RequestGuard(), r.DialGuard(), terminal.CommandWorkDirForContext(r.GetScanContextID()), args)
+			return sendRequestGuarded(r.RequestContext(), r.RequestGuard(), r.DialGuard(), terminal.CommandWorkDirForContext(r.GetScanContextID()), args)
 		},
 	})
 
@@ -215,12 +215,12 @@ func readResponseBody(r io.Reader, limit int) (body []byte, truncated bool, err 
 	return body, false, err
 }
 
-// sendRequestGuarded runs one send_request call. guard, when non-nil, is
-// applied to every redirect hop before it is followed; dialGuard, when
-// non-nil, to every direct connection. The body of a response larger than
+// sendRequestGuarded runs one send_request call; the end of ctx ends it.
+// guard, when non-nil, is applied to every redirect hop before it is followed;
+// dialGuard, when non-nil, to every direct connection. The body of a response larger than
 // the inline preview is saved under workDir (see saveResponseBody), up to
 // maxResponseBodyBytes.
-func sendRequestGuarded(guard tools.RequestGuard, dialGuard tools.DialGuard, workDir string, args map[string]string) (tools.Result, error) {
+func sendRequestGuarded(ctx context.Context, guard tools.RequestGuard, dialGuard tools.DialGuard, workDir string, args map[string]string) (tools.Result, error) {
 	targetURL := args["url"]
 	method := strings.ToUpper(args["method"])
 
@@ -233,7 +233,7 @@ func sendRequestGuarded(guard tools.RequestGuard, dialGuard tools.DialGuard, wor
 		bodyReader = strings.NewReader(body)
 	}
 
-	req, err := http.NewRequest(method, targetURL, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("invalid request: %w", err)
 	}

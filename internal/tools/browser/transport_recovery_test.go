@@ -319,3 +319,17 @@ func TestScanCancellationUnblocksBrowserActionAndCleanup(t *testing.T) {
 		t.Fatal("scan cancellation did not allow browser cleanup")
 	}
 }
+
+func TestBrowserOfAnEndedScanDoesNotStart(t *testing.T) {
+	sc := scanctx.New(t.Name(), t.TempDir())
+	scanctx.Activate(sc)
+	scanctx.Deactivate(sc.ID)
+	sc.Close()
+	t.Cleanup(func() { CleanupContext(sc.ID) })
+	if err := ensureBrowser(sc.ID, ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("ensureBrowser = %v, want context canceled", err)
+	}
+	if getBrowserStoreByID(sc.ID).browser != nil {
+		t.Error("a browser was started after the scan had stopped")
+	}
+}

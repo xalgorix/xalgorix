@@ -547,6 +547,10 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 		return nil
 	}
+	browserCtx := scanctx.CancelContext(ctxID)
+	if err := browserCtx.Err(); err != nil {
+		return fmt.Errorf("browser not started, the scan has stopped: %w", err)
+	}
 	if requiredProxy {
 		// The agent's browser_action proxy argument must not override the
 		// operator's required outbound route. The loopback bridge handles
@@ -709,7 +713,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	leaseAcquired := false
 	var lease *resources.ToolLease
 	if bs == nil || bs.Lease() == nil {
-		l, err := resources.AcquireToolLeaseContext(scanctx.CancelContext(ctxID), false, "browser_action")
+		l, err := resources.AcquireToolLeaseContext(browserCtx, false, "browser_action")
 		if err != nil {
 			return fmt.Errorf("browser launch canceled while waiting for resource capacity: %w", err)
 		}
@@ -755,7 +759,6 @@ func ensureBrowser(ctxID, proxy string) error {
 		log.Printf("[browser] Cannot set the OOM score: launcher reported pid=0")
 	}
 
-	browserCtx := scanctx.CancelContext(ctxID)
 	client, err := cdp.StartWithURL(browserCtx, u, nil)
 	if err != nil {
 		ln.Kill()

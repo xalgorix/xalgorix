@@ -604,8 +604,8 @@ func (a *Agent) sendRaw(req httpclient.RawRequest) (*httpclient.RawResponse, err
 			return nil, fmt.Errorf("request not sent: %w", err)
 		}
 		req.FollowRedirects = false
-		req.Context = a.ctx
 	}
+	req.Context = a.ctx // a stop ends the batch it belongs to
 	req.DialGuard = a.checkDialAddr
 	return httpclient.SendRaw(req)
 }

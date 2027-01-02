@@ -264,6 +264,7 @@ func (sc *ScanContext) Targets() []string {
 var (
 	activeMu   sync.RWMutex
 	activeCtxs = make(map[string]*ScanContext) // instanceID → ScanContext
+	endedIDs   = make(map[string]struct{})     // scans that were active and ended
 	defaultCtx *ScanContext                    // fallback for CLI mode (single scan)
 )
 
@@ -273,6 +274,7 @@ func Activate(sc *ScanContext) {
 	activeMu.Lock()
 	defer activeMu.Unlock()
 	activeCtxs[sc.ID] = sc
+	delete(endedIDs, sc.ID)
 	if defaultCtx == nil {
 		defaultCtx = sc
 	}
@@ -282,6 +284,9 @@ func Activate(sc *ScanContext) {
 func Deactivate(id string) {
 	activeMu.Lock()
 	defer activeMu.Unlock()
+	if _, active := activeCtxs[id]; active {
+		endedIDs[id] = struct{}{}
+	}
 	delete(activeCtxs, id)
 	if defaultCtx != nil && defaultCtx.ID == id {
 		defaultCtx = nil
@@ -301,13 +306,26 @@ func Get(id string) *ScanContext {
 }
 
 // CancelContext returns the context that is canceled when the scan with this
-// ID stops, or a background context when there is no such scan.
+// ID stops. For a scan that has ended it is already canceled: a tool call that
+// was still being set up when the scan stopped must not start. Without such a
+// scan it is a background context.
 func CancelContext(id string) context.Context {
-	if sc := Get(id); sc != nil && sc.Ctx != nil {
+	activeMu.RLock()
+	defer activeMu.RUnlock()
+	if sc := activeCtxs[id]; sc != nil && sc.Ctx != nil {
 		return sc.Ctx
+	}
+	if _, ended := endedIDs[id]; ended {
+		return canceledCtx
 	}
 	return context.Background()
 }
+
+var canceledCtx = func() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}()
 
 // Default returns the default (CLI-mode) ScanContext.
 // If no context is active, creates and returns a temporary one.
@@ -381,5 +399,6 @@ func ResetAll() {
 		sc.Close()
 	}
 	activeCtxs = make(map[string]*ScanContext)
+	endedIDs = make(map[string]struct{})
 	defaultCtx = nil
 }

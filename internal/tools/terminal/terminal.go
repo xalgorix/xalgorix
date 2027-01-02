@@ -1463,12 +1463,13 @@ func executeCommandWithContextID(contextID string, args map[string]string) (tool
 		return tools.Result{Output: fmt.Sprintf("[BLOCKED] Command rejected: %s. Scan commands may only act on processes this scan started. To stop one of your own background processes, kill it by PID or with pkill -f <its command line>.", reason)}, nil
 	}
 
+	scanStopped := scanctx.CancelContext(contextID).Err
 	// Pre-check: install missing tools BEFORE running the command.
 	// Use the same expanded PATH as shell commands so we find tools in ~/.cargo/bin, ~/go/bin, etc.
 	var preInstalled []string
 	toolsToCheck := extractCommands(command)
 	for _, tool := range toolsToCheck {
-		if !toolExists(tool) {
+		if scanStopped() == nil && !toolExists(tool) {
 			pkg := resolvePackage(tool)
 			if pkg != "" {
 				installPackage(pkg)
@@ -1477,6 +1478,10 @@ func executeCommandWithContextID(contextID string, args map[string]string) (tool
 		}
 	}
 
+	// An install can outlast the scan.
+	if err := scanStopped(); err != nil {
+		return tools.Result{Output: canceledLaunch(command, err)}, nil
+	}
 	// Run the command using the correct context's store
 	output, exitCode := runShellWithContext(contextID, command)
 
@@ -1757,10 +1762,15 @@ cd() {
 	return b.String()
 }
 
+func canceledLaunch(command string, err error) string {
+	return fmt.Sprintf("[CANCELED] Tool launch canceled before starting %q: %v", resources.ToolLogLabel(command), err)
+}
+
 // runShellWithContext runs a shell command with the terminal state of the given
 // scan context, which holds its streaming callback and process tracking.
 func runShellWithContext(contextID string, command string) (string, int) {
 	contextID = normalizeContextID(contextID)
+	waitCtx := scanctx.CancelContext(contextID)
 	// Ensure venv exists
 	ensureVenv()
 
@@ -1788,6 +1798,10 @@ func runShellWithContext(contextID string, command string) (string, int) {
 
 	cfg := config.Get()
 	workDir := effectiveWorkDirForContext(contextID, cfg)
+	if err := waitCtx.Err(); err != nil {
+		// An ended scan has no folder any more; workDir is the data folder.
+		return canceledLaunch(cleanCmd, err), -1
+	}
 	if err := prepareCommandWorkspace(workDir); err != nil {
 		return fmt.Sprintf("Failed to prepare command workspace %s: %v", workDir, err), -1
 	}
@@ -1815,13 +1829,12 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	// to the agent. The command runtime timeout starts only after launch.
 	heavy := isHeavyTool(cleanCmd)
 	toolLabel := resources.ToolLogLabel(cleanCmd)
-	waitCtx := scanctx.CancelContext(contextID)
 	lease, err := resources.AcquireToolLeaseContext(waitCtx, heavy, toolLabel)
 	if err != nil {
 		if errors.Is(err, resources.ErrToolLeaseWaitTimeout) {
 			return commandNotice + fmt.Sprintf("[THROTTLE] Could not launch %q within %s: %v. The tool launch queue stayed saturated — a previous command may still hold resources, or system pressure did not recover. Retry with a lighter/shorter command; if this keeps happening the exec channel is wedged: record a typed disposition instead of queuing more long commands.", toolLabel, resources.DefaultToolLeaseMaxWait, err), -1
 		}
-		return commandNotice + fmt.Sprintf("[CANCELED] Tool launch canceled before starting %q: %v", toolLabel, err), -1
+		return commandNotice + canceledLaunch(cleanCmd, err), -1
 	}
 	defer lease.Release()
 	memLimitBytes := lease.MemoryLimitBytes()

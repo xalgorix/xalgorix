@@ -609,6 +609,9 @@ func acquireToolLeaseWithContext(ctx context.Context, isHeavy bool, toolName str
 		pollInterval = time.Second
 	}
 	toolLabel := ToolLogLabel(toolName)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("canceled before launching %s: %w", toolLabel, err)
+	}
 	waited := false
 	startedWaiting := time.Now()
 	lastLog := startedWaiting
