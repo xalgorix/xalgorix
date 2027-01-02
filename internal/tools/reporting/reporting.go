@@ -1136,7 +1136,7 @@ func (r cvssReconciliation) Message() string {
 }
 
 // checkClaimConsistency rejects findings whose claimed CWE, verification_method,
-// or CVSS impact is not supported by the evidence. Unlike checkFalsePositiveCWE
+// or CVSS impact is not supported by the evidence. Unlike checkFalsePositiveClaim
 // (a list of known FP shapes), this checks the finding for INTERNAL CONSISTENCY:
 // the class must match the mechanism, the method must match the class, and the
 // CVSS impact metrics must be backed by proof. This catches mislabeled/inflated
@@ -1271,7 +1271,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 // "proof" is real command output (a ping/curl transcript) or long prose — it
 // just is not evidence of a vulnerability — and then surface as critical/high
 // noise (including on Telegram/Discord). Matches the substring-gate style of
-// checkFalsePositiveCWE.
+// checkFalsePositiveClaim.
 //
 //  1. SIMULATED / PLACEHOLDER / WORKAROUND findings — fabricated to "complete
 //     the task" (often against invented /placeholder/ endpoints, or with a
@@ -1323,9 +1323,10 @@ func checkFabricatedFinding(title, endpoint, description, proof, severity string
 	}
 
 	// Class 2: target-unreachable dressed up as an actionable vulnerability.
-	// Guarded by HasConcreteImpact so a real finding whose proof also shows a
-	// concrete outcome (uid=0, extracted data, an OOB hit) is never dropped.
-	if severity != "" && severity != "info" && !HasConcreteImpact(proof) {
+	// Guarded by namesImpact so a real finding whose proof also shows a concrete
+	// outcome (uid=0, extracted data, an OOB hit) is never dropped, nor an SSRF
+	// for which an internal host was unreachable.
+	if severity != "" && severity != "info" && !namesImpact(proof) {
 		for _, m := range []string{
 			"unreachable", "host is down", "host unresponsive",
 			"100% packet loss", "could not resolve host", "name or service not known",
@@ -1932,28 +1933,47 @@ var concreteImpactIndicators = append([]string{
 // refresh_token, document.cookie): those appear on ordinary login pages and any
 // baseline request, so matching them would let an unrelated response falsely
 // validate a finding the verifier never actually reproduced. Only unambiguous
-// command-execution, data-exfiltration, SQL-extraction, cloud-metadata, and
-// out-of-band-callback outcomes qualify here.
+// command-execution, data-exfiltration, database-error and out-of-band-callback
+// outcomes qualify here. Payloads and tool names are in attackWords.
 var reproducedImpactIndicators = append([]string{
 	"extracted", "dumped", "exfiltrated",
-	"root:", "uid=", "gid=", "/etc/passwd", "/etc/shadow", "/proc/self",
-	"password hash", "/bin/bash",
+	"root:", "uid=", "gid=", "password hash",
 	// OS command-execution output (see concreteImpactIndicators for rationale).
 	"gnu/linux", "load average", "nt authority\\", "volume serial number",
 	"windows ip configuration", "microsoft windows [version",
-	"union select", "information_schema", "@@version", "sqlmap",
 	// (error-based SQLi DBMS errors are appended from dbmsErrorSignatures below)
-	"169.254.169.254", "/latest/meta-data", "metadata.google.internal",
 	"callback received", "dns query", "burp collaborator",
 	"interact.sh", "interactsh", "oast", "http request received", "pingback",
 }, dbmsErrorSignatures...)
 
+// attackWords name what was sent to the target or run against it. They say that
+// an impact was tried; what came back says whether it was reached.
+var attackWords = []string{
+	"/etc/passwd", "/etc/shadow", "/proc/self", "/bin/bash",
+	"union select", "information_schema", "@@version", "sqlmap",
+	"169.254.169.254", "/latest/meta-data", "metadata.google.internal",
+}
+
+// nothingTakenRe matches "no data was extracted", which names no outcome.
+var nothingTakenRe = regexp.MustCompile(`\b(?:no|not|nothing|never)\b(?: [\w-]+){0,3} (?:extracted|dumped|exfiltrated)\b`)
+
 // HasConcreteImpact reports whether text contains an unambiguous, non-generic
-// exploitation outcome (see reproducedImpactIndicators). The verifier uses this
-// — NOT the looser hasStrongEvidence — to auto-confirm from its own re-test
-// output, so a stray Set-Cookie on a login page can never validate a finding.
+// exploitation outcome (see reproducedImpactIndicators), so that neither a stray
+// Set-Cookie on a login page nor the payload itself can validate a finding.
 func HasConcreteImpact(text string) bool {
-	return containsProofWord(strings.ToLower(text), reproducedImpactIndicators)
+	lower := nothingTakenRe.ReplaceAllString(noGuardRe.ReplaceAllString(strings.ToLower(text), ""), "")
+	return containsProofWord(lower, reproducedImpactIndicators) ||
+		containsProofWord(lower, attackWords) && showsOutput(claim{proof: lower})
+}
+
+// showsOutput is met by what a database, a file or an internal service gave back.
+var showsOutput = anyOf(readsDatabase, readsFile, demonstrates(cloudAccessRes, internalAnswerRes, systemFileRes))
+
+// namesImpact is HasConcreteImpact without asking whether the attack worked. It
+// tells a report about an attack from one about something else.
+func namesImpact(text string) bool {
+	lower := strings.ToLower(text)
+	return containsProofWord(lower, reproducedImpactIndicators) || containsProofWord(lower, attackWords)
 }
 
 // hasStrongEvidence checks if the proof actually contains meaningful exploitation evidence.
