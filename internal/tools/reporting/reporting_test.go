@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1900,12 +1901,7 @@ func TestReportVulnConcurrentDuplicatesOnlyAppendOnce(t *testing.T) {
 }
 
 func containsTag(tags []string, want string) bool {
-	for _, t := range tags {
-		if t == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(tags, want)
 }
 
 func validReportArgs() map[string]string {
@@ -1946,13 +1942,6 @@ func TestHasStrongEvidence(t *testing.T) {
 			t.Errorf("severity=%q proof=%q: want=%v got=%v", tt.severity, tt.proof[:min(len(tt.proof), 30)], tt.want, got)
 		}
 	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // Regression: a genuine OS command-injection RCE — proven by injected-command
