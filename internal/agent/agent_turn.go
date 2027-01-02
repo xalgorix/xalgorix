@@ -51,6 +51,7 @@ func (a *Agent) configureState(targets []string) {
 	if a.scanCtx != nil && len(httpclient.SessionAuthForContext(a.scanCtx.ID)) > 0 {
 		a.state.AuthContextAvailable = true
 	}
+	a.state.PassiveScan = NormalizeActivityMode(a.scanIntensity) == ActivityModePassive
 	a.state.DiscoveryMode = a.discoveryMode
 	a.state.SingleHostScope = a.singleHostScope && !a.discoveryMode
 	a.state.AllowedPhases = append([]int(nil), a.allowedPhases...)
