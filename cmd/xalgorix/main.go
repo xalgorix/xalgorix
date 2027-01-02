@@ -600,7 +600,7 @@ func startBackground() {
 func handleStop() {
 	// Try to send stop notification to Discord first
 	go func() {
-		resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/stop-notify", defaultWebPort))
+		resp, err := http.Post(fmt.Sprintf("http://localhost:%d/api/stop-notify", defaultWebPort), "", nil)
 		if err == nil {
 			resp.Body.Close()
 		}

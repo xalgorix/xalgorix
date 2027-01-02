@@ -57,7 +57,9 @@ func TestSettingsExportImport_RoundTrip(t *testing.T) {
 
 	exportBody := func() string {
 		rr := httptest.NewRecorder()
-		src.handleSettingsExport(rr, httptest.NewRequest(http.MethodGet, "/api/settings/export", nil))
+		req := httptest.NewRequest(http.MethodGet, "/api/settings/export", nil)
+		req.Header.Set("Referer", "http://"+req.Host+"/settings") // the dashboard's own page
+		src.handleSettingsExport(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("export code = %d body=%s", rr.Code, rr.Body.String())
 		}

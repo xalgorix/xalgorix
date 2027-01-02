@@ -2004,6 +2004,11 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+
 	s.stopReq.Store(true)
 
 	// Cancel the current scan session context (interrupts LLM calls, tool execution)
@@ -3506,6 +3511,12 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 
 // handleStopNotify sends a stop notification to Discord if a scan was running
 func (s *Server) handleStopNotify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		// Older versions of "xalgorix --stop" send a GET and ignore the answer.
+		log.Printf("[stop-notify] refused %s: no stop notification sent. If this came from \"xalgorix --stop\", that command is older than this server; update it.", r.Method)
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 
 	// Send Discord notification if webhook is configured
@@ -3563,6 +3574,10 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleQueueResume resumes an interrupted scan queue
 func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 
 	s.queueResumeMu.Lock()
@@ -3613,6 +3628,10 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 
 // handleQueueClear clears an interrupted queue state
 func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	s.clearQueueState()
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})

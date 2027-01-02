@@ -897,7 +897,7 @@ Xalgorix runs real attacks. Use it only against systems you own or have explicit
 
 These defaults keep it a tool for authorized testing:
 
-- **The dashboard stays local.** It listens on `127.0.0.1:9137`. A network address needs `XALGORIX_USERNAME` plus `XALGORIX_PASSWORD` or `XALGORIX_PASSWORD_HASH`, or the server refuses to start. Without a login it answers only requests addressed to `localhost` or an IP address, so a web page can't reach it through DNS rebinding. Add other names to `XALGORIX_ALLOWED_HOSTS`.
+- **The dashboard stays local.** It listens on `127.0.0.1:9137`. A network address needs `XALGORIX_USERNAME` plus `XALGORIX_PASSWORD` or `XALGORIX_PASSWORD_HASH`, or the server refuses to start. Without a login it answers only requests addressed to `localhost` or an IP address, so a web page can't reach it through DNS rebinding. Add other names to `XALGORIX_ALLOWED_HOSTS`. Without a login, the settings backup (it holds every key) downloads only from the dashboard's own Settings page.
 - **The agent can't target its operator.** Loopback, the machine's own addresses and the dashboard are refused as targets. Testing a local app is a choice you make with `XALGORIX_ALLOW_LOCAL_TARGETS`, and the dashboard's port stays protected even then.
 - **Requests are limited.** 10 requests per second and host, with a burst of 20 (`XALGORIX_RATE_RPS`, `XALGORIX_RATE_BURST`). Adjust them, and any proxy, to your engagement's rules.
 - **Scans are separated.** On Linux as root, each scan's commands run in their own PID namespace (`XALGORIX_PROCESS_ISOLATION=true`). Like any tool that reads content an attacker controls, run the agent in a disposable environment without credentials beyond the engagement's.
