@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,12 +126,7 @@ func TestApplicability_WorkflowEndpoints(t *testing.T) {
 }
 
 func hasStr(list []string, want string) bool {
-	for _, x := range list {
-		if x == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, want)
 }
 
 // Case 9b: an applicability-excluded pair cannot hold a coverage task open —

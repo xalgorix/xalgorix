@@ -124,7 +124,7 @@ func classExercisedTargetWide(state *ScanState, class string) bool {
 	if state == nil {
 		return false
 	}
-	if canon := normalizeCoverageClass(class); canon != "" && state.VulnClassesTested[canon] {
+	if canon := CanonicalVulnClassID(class); canon != "" && state.VulnClassesTested[canon] {
 		return true
 	}
 	return state.VulnClassesTested[class]

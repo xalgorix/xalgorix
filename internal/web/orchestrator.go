@@ -1134,10 +1134,7 @@ func (s *Server) beginWildcardSubScan(instanceID string, index int, target, chil
 	}
 	inst.SubScans[index] = child
 	inst.SubScanRunning = 1
-	remaining := inst.SubScanTotal - inst.SubScanCompleted - 1
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(inst.SubScanTotal-inst.SubScanCompleted-1, 0)
 	inst.SubScanRemaining = remaining
 	return true
 }

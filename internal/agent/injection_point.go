@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 
@@ -110,9 +111,7 @@ func (a *Agent) sendInjectionRequest(method, reqURL, body, contentType string, h
 	h := headers
 	if contentType != "" {
 		h = make(map[string]string, len(headers)+1)
-		for k, v := range headers {
-			h[k] = v
-		}
+		maps.Copy(h, headers)
 		h["Content-Type"] = contentType
 	}
 	resp, e := a.sendRaw(httpclient.RawRequest{

@@ -774,8 +774,8 @@ func TestSearchSkills_ApplicationSecurityRanking(t *testing.T) {
 			// First result line starts with "• ".
 			var first string
 			for _, l := range lines {
-				if strings.HasPrefix(l, "• ") {
-					first = strings.TrimSpace(strings.TrimPrefix(l, "• "))
+				if after, ok := strings.CutPrefix(l, "• "); ok {
+					first = strings.TrimSpace(after)
 					break
 				}
 			}
@@ -955,8 +955,8 @@ func TestSearchSkills_CloudRetrievalPrecision(t *testing.T) {
 			t.Fatalf("search %q: %v", q, err)
 		}
 		for _, l := range strings.Split(res.Output, "\n") {
-			if strings.HasPrefix(l, "• ") {
-				return strings.TrimSpace(strings.TrimPrefix(l, "• "))
+			if after, ok := strings.CutPrefix(l, "• "); ok {
+				return strings.TrimSpace(after)
 			}
 		}
 		return ""

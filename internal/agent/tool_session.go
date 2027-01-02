@@ -663,9 +663,7 @@ func (s *ToolSession) recoverTool(name string, result *tools.Result) {
 func (s *ToolSession) execute(name string, args map[string]string) (result tools.Result) {
 	defer s.recoverTool(name, &result)
 	copied := make(map[string]string, len(args)+1)
-	for k, v := range args {
-		copied[k] = v
-	}
+	maps.Copy(copied, args)
 	switch name {
 	case "report_vulnerability":
 		if strings.TrimSpace(copied["target"]) == "" {

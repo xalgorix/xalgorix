@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -123,12 +124,7 @@ func TestProbeBodyContractClassifiesFields(t *testing.T) {
 	}
 	has := func(key, want string) bool {
 		xs, _ := result.Metadata[key].([]string)
-		for _, x := range xs {
-			if x == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(xs, want)
 	}
 	if !has("required", "email") {
 		t.Fatalf("email should be required: %+v", result.Metadata)

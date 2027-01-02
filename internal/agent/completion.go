@@ -249,8 +249,8 @@ var customerReasonPrefixes = []struct{ from, to string }{
 
 func customerReason(reason string) string {
 	for _, p := range customerReasonPrefixes {
-		if strings.HasPrefix(reason, p.from) {
-			return p.to + strings.TrimPrefix(reason, p.from)
+		if after, ok := strings.CutPrefix(reason, p.from); ok {
+			return p.to + after
 		}
 	}
 	return reason

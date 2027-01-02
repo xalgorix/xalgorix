@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -209,8 +210,8 @@ func normalizeActivityHosts(targets []string) []string {
 		}
 		seen[host] = true
 		hosts = append(hosts, host)
-		if strings.HasPrefix(host, "www.") {
-			add(strings.TrimPrefix(host, "www."))
+		if after, ok := strings.CutPrefix(host, "www."); ok {
+			add(after)
 		}
 		parts := strings.Split(host, ".")
 		if len(parts) >= 2 {
@@ -834,12 +835,7 @@ func readsAsAddress(h string) bool {
 	if isAddressShaped(h) {
 		return true
 	}
-	for _, rh := range scopeguard.ReadingHosts(h) {
-		if isAddressShaped(rh) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(scopeguard.ReadingHosts(h), isAddressShaped)
 }
 
 // isDecimalPort reports whether p is a port number curl and the other

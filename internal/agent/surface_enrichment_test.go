@@ -8,17 +8,13 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
 
 func containsClass(got []string, want string) bool {
-	for _, c := range got {
-		if c == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(got, want)
 }
 
 func endpointInInventory(state *ScanState, endpoint string) bool {
@@ -27,10 +23,8 @@ func endpointInInventory(state *ScanState, endpoint string) bool {
 			return true
 		}
 		for _, a := range endpointCoverageAliases(ep) {
-			for _, b := range endpointCoverageAliases(endpoint) {
-				if a == b {
-					return true
-				}
+			if slices.Contains(endpointCoverageAliases(endpoint), a) {
+				return true
 			}
 		}
 	}

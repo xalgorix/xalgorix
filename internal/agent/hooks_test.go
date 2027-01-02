@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -1269,9 +1270,7 @@ func TestCurlPreference_IgnoresOtherTools(t *testing.T) {
 // OnToolCall (tracking) → OnStuckCheck (nudge/force-skip decision).
 func fireRepeat(state *ScanState, toolName string, args map[string]string) HookResult {
 	callArgs := map[string]string{"tool_name": toolName}
-	for k, v := range args {
-		callArgs[k] = v
-	}
+	maps.Copy(callArgs, args)
 	hookStuckTracker(state, callArgs)
 	return hookStuckNudge(state, callArgs)
 }

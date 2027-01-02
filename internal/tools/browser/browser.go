@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1421,26 +1422,12 @@ func listSessions(ctxID string) (tools.Result, error) {
 				name := f.Name()
 				if name == "session.json" {
 					// default session on disk
-					found := false
-					for _, n := range names {
-						if n == "default" {
-							found = true
-							break
-						}
-					}
+					found := slices.Contains(names, "default")
 					if !found {
 						names = append(names, "default (disk)")
 					}
-				} else if strings.HasSuffix(name, "_session.json") {
-					sessName := strings.TrimSuffix(name, "_session.json")
-					found := false
-					for _, n := range names {
-						if n == sessName {
-							found = true
-							break
-						}
-					}
-					if !found {
+				} else if sessName, ok := strings.CutSuffix(name, "_session.json"); ok {
+					if !slices.Contains(names, sessName) {
 						names = append(names, sessName+" (disk)")
 					}
 				}

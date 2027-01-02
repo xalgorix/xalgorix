@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,13 +21,7 @@ func TestRouterWiringRoutesRegistered(t *testing.T) {
 		"/api/settings/llm/test-route",
 	}
 	for _, pattern := range want {
-		found := false
-		for _, route := range dashboardRoutes {
-			if route == pattern {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(dashboardRoutes, pattern)
 		if !found {
 			t.Errorf("dashboardRoutes missing %q", pattern)
 		}

@@ -112,7 +112,7 @@ func samePlanTask(old, nt *Task) bool {
 // by their trimmed, lowercased name so two different unknown classes never
 // match.
 func planTaskClassKey(class string) string {
-	if c := normalizeCoverageClass(class); c != "" {
+	if c := CanonicalVulnClassID(class); c != "" {
 		return c
 	}
 	return strings.ToLower(strings.TrimSpace(class))

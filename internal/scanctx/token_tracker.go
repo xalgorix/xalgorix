@@ -317,10 +317,7 @@ func (t *TokenTracker) Record(rec TokenAttribution) {
 		rec.Timestamp = time.Now()
 	}
 	if rec.UncachedInputTokens == 0 && rec.PromptTokens > 0 && rec.CachedInputTokens >= 0 {
-		rec.UncachedInputTokens = rec.PromptTokens - rec.CachedInputTokens
-		if rec.UncachedInputTokens < 0 {
-			rec.UncachedInputTokens = 0
-		}
+		rec.UncachedInputTokens = max(rec.PromptTokens-rec.CachedInputTokens, 0)
 	}
 	t.seq++
 	rec.Sequence = t.seq
@@ -596,10 +593,7 @@ func (t *TokenTracker) diagnosticsLocked() TokenDiagnostics {
 		d.Sources.Aggregate.AssistantBytes += r.AssistantMessageBytes
 		d.Sources.Aggregate.ToolResultBytes += r.ToolResultBytes
 		d.Sources.Aggregate.SkillResultBytes += r.SkillResultBytes
-		other := r.UserMessageBytes - r.ToolResultBytes
-		if other < 0 {
-			other = 0
-		}
+		other := max(r.UserMessageBytes-r.ToolResultBytes, 0)
 		d.Sources.Aggregate.UserOtherBytes += other
 
 		// Per-agent context growth heuristic (computed after the loop; see
@@ -646,10 +640,7 @@ func (t *TokenTracker) diagnosticsLocked() TokenDiagnostics {
 
 	// Cache nullability + hit rate.
 	if d.CachedInputTokens != nil {
-		unc := d.PromptTokens - *d.CachedInputTokens
-		if unc < 0 {
-			unc = 0
-		}
+		unc := max(d.PromptTokens-*d.CachedInputTokens, 0)
 		d.UncachedInputTokens = &unc
 		if d.PromptTokens > 0 {
 			rate := float64(*d.CachedInputTokens) / float64(d.PromptTokens)
@@ -708,10 +699,7 @@ func (t *TokenTracker) diagnosticsLocked() TokenDiagnostics {
 		}
 		if agg.cacheReported {
 			b.CachedInputTokens = agg.cached
-			b.UncachedInputTokens = agg.prompt - agg.cached
-			if b.UncachedInputTokens < 0 {
-				b.UncachedInputTokens = 0
-			}
+			b.UncachedInputTokens = max(agg.prompt-agg.cached, 0)
 		}
 		d.Agents = append(d.Agents, b)
 	}
@@ -719,10 +707,7 @@ func (t *TokenTracker) diagnosticsLocked() TokenDiagnostics {
 	// Latest active-context composition per agent, deterministic order.
 	for _, at := range agentOrder {
 		r := latestByAgent[at]
-		other := r.UserMessageBytes - r.ToolResultBytes
-		if other < 0 {
-			other = 0
-		}
+		other := max(r.UserMessageBytes-r.ToolResultBytes, 0)
 		d.Sources.Latest = append(d.Sources.Latest, AgentContextComposition{
 			AgentType:        r.AgentType,
 			AgentID:          r.AgentID,
@@ -812,13 +797,7 @@ func percentile(vals []int, p int) int {
 	}
 	s := append([]int(nil), vals...)
 	sort.Ints(s)
-	idx := (p*len(s) + 99) / 100
-	if idx < 1 {
-		idx = 1
-	}
-	if idx > len(s) {
-		idx = len(s)
-	}
+	idx := min(max((p*len(s)+99)/100, 1), len(s))
 	return s[idx-1]
 }
 
@@ -957,10 +936,7 @@ func (p persistedAttribution) toAttribution() TokenAttribution {
 	// reported a cached-token count for this request.
 	uncached := 0
 	if p.CR {
-		uncached = p.PT - p.CD
-		if uncached < 0 {
-			uncached = 0
-		}
+		uncached = max(p.PT-p.CD, 0)
 	}
 	return TokenAttribution{
 		ScanID:                  p.SD,

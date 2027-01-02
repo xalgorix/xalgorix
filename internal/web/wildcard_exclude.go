@@ -2,6 +2,7 @@ package web
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
@@ -72,12 +73,7 @@ func subdomainMatchesExclusion(host, pattern string) bool {
 		}
 		return false
 	}
-	for _, l := range labels {
-		if l == p {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(labels, p)
 }
 
 // filterExcludedSubdomains returns the subdomains that survive the exclusion

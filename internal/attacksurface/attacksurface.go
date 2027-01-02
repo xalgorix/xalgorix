@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -539,9 +540,7 @@ func parsePostman(data []byte, extraVars map[string]string) *Result {
 			vars[v.Key] = v.Value
 		}
 	}
-	for k, val := range extraVars {
-		vars[k] = val
-	}
+	maps.Copy(vars, extraVars)
 
 	res := &Result{AuthHeaders: map[string]string{}, Formats: []string{"postman"}}
 	// Collection-level auth applies to every request that doesn't override it.
@@ -704,9 +703,7 @@ func collectPostmanVars(dir string) map[string]string {
 		if err != nil || len(data) == 0 {
 			continue
 		}
-		for k, v := range parsePostmanEnv(data) {
-			vars[k] = v
-		}
+		maps.Copy(vars, parsePostmanEnv(data))
 	}
 	if len(vars) == 0 {
 		return nil
@@ -1094,8 +1091,8 @@ func (r *Result) Briefing() string {
 // ── small helpers ────────────────────────────────────────────────────────────
 
 func stripQuery(u string) string {
-	if i := strings.IndexByte(u, '?'); i >= 0 {
-		return u[:i]
+	if before, _, ok := strings.Cut(u, "?"); ok {
+		return before
 	}
 	return u
 }
@@ -1146,8 +1143,8 @@ func dedupStrings(in []string) []string {
 }
 
 func splitKey(k string) (method, path string) {
-	if i := strings.IndexByte(k, ' '); i >= 0 {
-		return k[:i], k[i+1:]
+	if before, after, ok := strings.Cut(k, " "); ok {
+		return before, after
 	}
 	return "", k
 }

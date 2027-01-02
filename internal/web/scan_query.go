@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -727,10 +728,7 @@ func normalizeTerminalWildcardProgress(rec *ScanRecord) {
 	}
 	rec.SubScanCompleted = completed
 	rec.SubScanRunning = 0
-	rec.SubScanRemaining = rec.SubScanTotal - completed
-	if rec.SubScanRemaining < 0 {
-		rec.SubScanRemaining = 0
-	}
+	rec.SubScanRemaining = max(rec.SubScanTotal-completed, 0)
 	aggregateWildcardAssessment(rec)
 }
 
@@ -750,10 +748,7 @@ func normalizeTerminalWildcardInstanceLocked(inst *ScanInstance) {
 	}
 	inst.SubScanCompleted = completed
 	inst.SubScanRunning = 0
-	inst.SubScanRemaining = inst.SubScanTotal - completed
-	if inst.SubScanRemaining < 0 {
-		inst.SubScanRemaining = 0
-	}
+	inst.SubScanRemaining = max(inst.SubScanTotal-completed, 0)
 	aggregateWildcardInstanceLocked(inst)
 }
 
@@ -1072,10 +1067,7 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 		order = append(order, key)
 	}
 
-	total := 0
-	if rec.SubScanTotal > total {
-		total = rec.SubScanTotal
-	}
+	total := max(rec.SubScanTotal, 0)
 	for _, child := range rec.SubScans {
 		add(child.Target, child)
 	}
@@ -1246,10 +1238,7 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 			running++
 		}
 	}
-	remaining := total - completed - running
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(total-completed-running, 0)
 	if isCompletedScanStatus(rec.Status) && (danglingActive || running > 0 || remaining > 0) {
 		rec.Status = "stopped"
 		// A completed parent can still carry the restart-recovery marker from
@@ -1354,10 +1343,8 @@ func (s *Server) rebuildInstancesFromDisk() {
 			qMap[normalizeScanTarget(entry.rec.Target)],
 		}
 		if persistedID != "" {
-			for _, mappedID := range candidates {
-				if mappedID == persistedID {
-					return persistedID, true
-				}
+			if slices.Contains(candidates, persistedID) {
+				return persistedID, true
 			}
 			return persistedID, false
 		}

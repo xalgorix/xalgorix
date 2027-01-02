@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1125,13 +1127,7 @@ func (a *Agent) specialistLaneBrief(profile specialistProfile) (string, []string
 	var skills []string
 	for _, class := range profile.VulnClasses {
 		if name, ok := VulnClassSkill(class); ok && name != "" {
-			dup := false
-			for _, s := range skills {
-				if s == name {
-					dup = true
-					break
-				}
-			}
+			dup := slices.Contains(skills, name)
 			if !dup {
 				skills = append(skills, name)
 			}
@@ -1243,12 +1239,7 @@ func (a *Agent) specialistDisabled(role string) bool {
 		return false
 	}
 	want := strings.ToLower(strings.TrimSpace(role))
-	for _, d := range a.cfg.DisabledSpecialists {
-		if d == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a.cfg.DisabledSpecialists, want)
 }
 
 // PlanDisposition returns the root plan's final task dispositions for
@@ -2246,10 +2237,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 			}
 			// Exponential backoff: 10s, 20s, 30s... capped at 120s
 			// Long-running wildcard scans need more tolerance for transient API issues
-			backoff := time.Duration(a.state.ConsecutiveErrors*10) * time.Second
-			if backoff > 120*time.Second {
-				backoff = 120 * time.Second
-			}
+			backoff := min(time.Duration(a.state.ConsecutiveErrors*10)*time.Second, 120*time.Second)
 			a.pauseIdleClock(backoff)
 			a.providerRetry = true
 			if a.ctx != nil {
@@ -2431,10 +2419,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 		if a.scanBudget != nil {
 			allowedCalls = a.scanBudget.reserveToolCalls(requestedCalls, maxToolCalls)
 		} else if maxToolCalls > 0 {
-			remaining := maxToolCalls - toolCallsTotal
-			if remaining < 0 {
-				remaining = 0
-			}
+			remaining := max(maxToolCalls-toolCallsTotal, 0)
 			if allowedCalls > remaining {
 				allowedCalls = remaining
 			}
@@ -2532,10 +2517,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 			// delay is deliberately small and bounded; ordinary prose-only turns
 			// keep their existing immediate retry behavior.
 			if malformedToolReason != "" {
-				seconds := a.state.MalformedToolOutputCount
-				if seconds > 3 {
-					seconds = 3
-				}
+				seconds := min(a.state.MalformedToolOutputCount, 3)
 				time.Sleep(time.Duration(seconds) * time.Second)
 			}
 			continue
@@ -2576,9 +2558,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 					normalized, note := a.normalizeTerminalCommand(command)
 					if normalized != command {
 						updatedArgs := make(map[string]string, len(tc.Args))
-						for k, v := range tc.Args {
-							updatedArgs[k] = v
-						}
+						maps.Copy(updatedArgs, tc.Args)
 						updatedArgs["command"] = normalized
 						tc.Args = updatedArgs
 						if note != "" {
@@ -2592,9 +2572,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 			toolArgs := map[string]string{
 				"tool_name": tc.Name,
 			}
-			for k, v := range tc.Args {
-				toolArgs[k] = v
-			}
+			maps.Copy(toolArgs, tc.Args)
 
 			// Pre-execution block guards (activity policy, phase restriction,
 			// auth prerequisite, out-of-scope, target boundary). The ordered
@@ -2678,9 +2656,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 
 			// ── Hook: OnToolResult (WAF detection, tech detection) ──
 			resultArgs := make(map[string]string, len(toolArgs)+2)
-			for k, v := range toolArgs {
-				resultArgs[k] = v
-			}
+			maps.Copy(resultArgs, toolArgs)
 			resultArgs["output"] = result.Output
 			resultArgs["error"] = result.Error
 			// Propagate tool-emitted identity metadata (e.g. read_skill tags
@@ -3008,29 +2984,19 @@ func (a *Agent) redactSecrets(s string) string {
 // carries no credentials. Values shorter than 4 chars are skipped to avoid
 // redacting trivially-common substrings.
 func credentialsInURL(raw string) []string {
-	i := strings.Index(raw, "://")
-	if i < 0 {
-		return nil
-	}
-	rest := raw[i+3:]
-	at := strings.Index(rest, "@")
-	if at < 0 {
-		return nil
-	}
+	_, rest, _ := strings.Cut(raw, "://")
 	// The host part may itself contain no '@'; take the userinfo up to the
 	// FIRST '@' (credentials cannot contain an unescaped '@').
-	userinfo := rest[:at]
-	if userinfo == "" {
+	userinfo, _, ok := strings.Cut(rest, "@")
+	if !ok || userinfo == "" {
 		return nil
 	}
 	var out []string
 	if len(userinfo) >= 4 {
 		out = append(out, userinfo)
 	}
-	if c := strings.Index(userinfo, ":"); c >= 0 {
-		if pw := userinfo[c+1:]; len(pw) >= 4 {
-			out = append(out, pw)
-		}
+	if _, pw, _ := strings.Cut(userinfo, ":"); len(pw) >= 4 {
+		out = append(out, pw)
 	}
 	return out
 }
@@ -3513,10 +3479,7 @@ func (a *Agent) recordTokenAttribution(usage *llm.TokenUsage, msgs []llm.Message
 		rec.TotalTokens = usage.TotalTokens
 		rec.CachedInputTokens = usage.GetCachedTokens()
 		rec.CacheReported = usage.HasCachedTokens
-		rec.UncachedInputTokens = usage.PromptTokens - rec.CachedInputTokens
-		if rec.UncachedInputTokens < 0 {
-			rec.UncachedInputTokens = 0
-		}
+		rec.UncachedInputTokens = max(usage.PromptTokens-rec.CachedInputTokens, 0)
 	}
 	a.scanCtx.Tokens.Record(rec)
 }

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -491,10 +492,8 @@ func resolveSymlinks(abs string) (string, error) {
 			// would step back out of the missing directory and onto
 			// components this walk never resolved; the kernel fails such a
 			// path with ENOENT, so refuse it rather than fold it textually.
-			for _, rest := range pending {
-				if rest == ".." {
-					return "", fmt.Errorf("path policy: %s steps back out of missing %s", abs, next)
-				}
+			if slices.Contains(pending, "..") {
+				return "", fmt.Errorf("path policy: %s steps back out of missing %s", abs, next)
 			}
 			return filepath.Join(append([]string{next}, pending...)...), nil
 		}

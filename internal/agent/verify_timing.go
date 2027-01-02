@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,10 +132,7 @@ func (a *Agent) verifyTimingTool(args map[string]string) (tools.Result, error) {
 		headers["Content-Type"] = "application/json"
 	}
 
-	timeoutSec := expectedMS/1000 + 15
-	if timeoutSec > 60 {
-		timeoutSec = 60
-	}
+	timeoutSec := min(expectedMS/1000+15, 60)
 	send := func(template string) (*httpclient.RawResponse, string, error) {
 		if stop := a.injectionRateGate(); stop != "" {
 			return nil, "", fmt.Errorf("%s", stop)
@@ -322,7 +319,7 @@ func durationsMS(values []time.Duration) []int64 {
 
 func medianDuration(values []time.Duration) time.Duration {
 	copyValues := append([]time.Duration(nil), values...)
-	sort.Slice(copyValues, func(i, j int) bool { return copyValues[i] < copyValues[j] })
+	slices.Sort(copyValues)
 	mid := len(copyValues) / 2
 	if len(copyValues)%2 == 1 {
 		return copyValues[mid]

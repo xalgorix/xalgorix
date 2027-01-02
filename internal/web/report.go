@@ -71,8 +71,8 @@ func (s *Server) loadReportLogo(logoPath string) ([]byte, string) {
 		return nil, ""
 	}
 	name := logoPath
-	if strings.HasPrefix(logoPath, "/uploads/logos/") {
-		name = strings.TrimPrefix(logoPath, "/uploads/logos/")
+	if after, ok := strings.CutPrefix(logoPath, "/uploads/logos/"); ok {
+		name = after
 	} else if filepath.IsAbs(logoPath) {
 		// Keep legacy saved absolute paths only when they name an upload.
 		name, err = filepath.Rel(logosDir, logoPath)

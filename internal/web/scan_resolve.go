@@ -38,6 +38,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/xalgord/xalgorix/v4/internal/auth"
@@ -598,13 +599,7 @@ func (s *Server) defaultScanEndpoint(ctx context.Context, cfg *config.Config) (l
 	// can never override an explicitly selected local provider.
 	if cfg != nil && strings.TrimSpace(cfg.LLMProvider) != "" && strings.TrimSpace(cfg.LLMProfile) == "" && s.catalog != nil {
 		if entry, ok, err := s.catalog.Get(ctx, strings.TrimSpace(cfg.LLMProvider)); err == nil && ok {
-			allowsNone := false
-			for _, method := range entry.AuthMethods {
-				if method == "none" {
-					allowsNone = true
-					break
-				}
-			}
+			allowsNone := slices.Contains(entry.AuthMethods, "none")
 			if allowsNone {
 				if strings.TrimSpace(cfg.APIBase) != "" {
 					entry.BaseURL = strings.TrimSpace(cfg.APIBase)

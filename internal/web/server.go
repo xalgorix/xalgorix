@@ -2549,17 +2549,8 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 	page, size := 1, 0
 	if pageStr != "" || sizeStr != "" {
 		page, size = parsePageParams(pageStr, sizeStr)
-		start := (page - 1) * size
-		if start < 0 {
-			start = 0
-		}
-		if start > total {
-			start = total
-		}
-		end := start + size
-		if end > total {
-			end = total
-		}
+		start := min(max((page-1)*size, 0), total)
+		end := min(start+size, total)
 		instances = instances[start:end]
 	}
 	if instances == nil {
@@ -2573,10 +2564,7 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 		runningInstances,
 		recentAdmissions,
 	)
-	availableInstanceSlots := effectiveMax - runningInstances
-	if availableInstanceSlots < 0 {
-		availableInstanceSlots = 0
-	}
+	availableInstanceSlots := max(effectiveMax-runningInstances, 0)
 	capacity := resources.Capacity()
 	response := map[string]any{
 		"instances": instances,

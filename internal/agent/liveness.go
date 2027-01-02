@@ -20,7 +20,7 @@ func assessmentProgressFacts(state *ScanState) []string {
 			// Giving up on a task is not evidence. Counting it would refill the
 			// allowance for skipping stalled tasks each time one is skipped.
 			if task.Status == TaskCompleted || (task.Status == TaskSkipped && task.Disposition != "" && task.Disposition != DispositionBlockedNoProgress) {
-				identity := fmt.Sprintf("%d:%s:%s", task.Phase, normalizeCoverageClass(task.VulnClass), task.Endpoint)
+				identity := fmt.Sprintf("%d:%s:%s", task.Phase, CanonicalVulnClassID(task.VulnClass), task.Endpoint)
 				progress = append(progress, "task:"+identity+":"+string(task.Status))
 			}
 		}
@@ -565,10 +565,7 @@ func (a *Agent) leadVerificationWindowHolds() bool {
 	if len(leads) == 0 {
 		return false
 	}
-	start := a.state.Iteration
-	if start < 1 {
-		start = 1
-	}
+	start := max(a.state.Iteration, 1)
 	a.state.LeadWindowStartIteration = start
 	a.state.LeadWindowSince = a.state.FindingIdleSince
 	directive := fmt.Sprintf("⏳ VERIFICATION WINDOW (%d iterations): no new finding has been validated for the diminishing-returns tail, so the engine will finalize the assessment after this window. Before then, conclude each open lead: %s. For each one, either verify it and report it with report_vulnerability if the evidence meets the normal reporting standard, or reject it with update_hypothesis and a one-line reason. Do not start unrelated work.",

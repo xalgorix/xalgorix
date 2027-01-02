@@ -51,9 +51,9 @@ func MethodologyRows(scan *Scan) []MethodologyRow {
 	rows := make([]MethodologyRow, 0, methodology.PhaseCount)
 	for _, def := range methodology.Phases {
 		row := MethodologyRow{Num: def.ID, Name: def.Name}
-		if st, ok := scan.PhaseStatus[keyFor(def.ID)]; ok {
+		if st, ok := scan.PhaseStatus[strconv.Itoa(def.ID)]; ok {
 			row.Status = MethodologyStatusPending
-			row.Reason = scan.PhaseReasons[keyFor(def.ID)]
+			row.Reason = scan.PhaseReasons[strconv.Itoa(def.ID)]
 			switch st {
 			case "completed":
 				row.Status = MethodologyStatusCompleted
@@ -78,10 +78,6 @@ func MethodologyRows(scan *Scan) []MethodologyRow {
 		rows = append(rows, row)
 	}
 	return rows
-}
-
-func keyFor(id int) string {
-	return strconv.Itoa(id)
 }
 
 // OWASPCategories lists the OWASP Top 10 (2021) categories in canonical

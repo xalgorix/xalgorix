@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -300,7 +301,7 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 		if reasoning == "" {
 			reasoning = "high"
 		}
-		if !oneOf(reasoning, []string{"none", "low", "medium", "high", "xhigh"}) {
+		if !slices.Contains([]string{"none", "low", "medium", "high", "xhigh"}, reasoning) {
 			http.Error(w, "invalid reasoning effort", http.StatusBadRequest)
 			return
 		}
@@ -539,7 +540,7 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 		updates["XALGORIX_MAX_ITERATIONS"] = strconv.Itoa(clampInt(req.MaxIterations, 0, 1000))
 	}
 	if reasoning := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); reasoning != "" {
-		if !oneOf(reasoning, []string{"none", "low", "medium", "high", "xhigh"}) {
+		if !slices.Contains([]string{"none", "low", "medium", "high", "xhigh"}, reasoning) {
 			return fmt.Errorf("invalid reasoning effort %q", req.ReasoningEffort)
 		}
 		updates["XALGORIX_REASONING_EFFORT"] = reasoning
@@ -653,11 +654,8 @@ func (s *Server) llmSettings(ctx context.Context) llmSettingsResponse {
 	}
 	if authMethod == "" && provider != "" && s.catalog != nil {
 		if entry, ok, err := s.catalog.Get(ctx, provider); err == nil && ok {
-			for _, method := range entry.AuthMethods {
-				if method == "none" {
-					authMethod = "none"
-					break
-				}
+			if slices.Contains(entry.AuthMethods, "none") {
+				authMethod = "none"
 			}
 		}
 	}
@@ -775,7 +773,7 @@ func (s *Server) applyEnvironmentUpdates(values map[string]string) (bool, error)
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 
-	if err := updateXalgorixEnvFile(xalgorixEnvFilePath(), effective); err != nil {
+	if err := config.UpdateEnvFile(xalgorixEnvFilePath(), effective); err != nil {
 		return false, err
 	}
 	for key, value := range effective {
@@ -1140,10 +1138,6 @@ func (s *Server) envSettingValue(key string) string {
 	}
 }
 
-func updateXalgorixEnvFile(path string, updates map[string]string) error {
-	return config.UpdateEnvFile(path, updates)
-}
-
 func xalgorixEnvFilePath() string {
 	return config.EnvFilePath()
 }
@@ -1223,7 +1217,7 @@ func normalizeEnvSettingValue(def envSettingDefinition, value string) (string, e
 	case "boolean":
 		return strconv.FormatBool(parseBoolSetting(value, false)), nil
 	case "select":
-		if len(def.Options) > 0 && !oneOf(value, def.Options) {
+		if len(def.Options) > 0 && !slices.Contains(def.Options, value) {
 			return "", fmt.Errorf("invalid value %q for %s", value, def.Key)
 		}
 	case "multiselect":
@@ -1322,7 +1316,7 @@ func normalizeMultiSelect(def envSettingDefinition, value string) (string, error
 		if p == "" {
 			continue
 		}
-		if len(def.Options) > 0 && !oneOf(p, def.Options) {
+		if len(def.Options) > 0 && !slices.Contains(def.Options, p) {
 			return "", fmt.Errorf("invalid value %q for %s", p, def.Key)
 		}
 		seen[p] = true
@@ -1354,13 +1348,4 @@ func clampInt(value, min, max int) int {
 		return max
 	}
 	return value
-}
-
-func oneOf(value string, values []string) bool {
-	for _, candidate := range values {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
 }

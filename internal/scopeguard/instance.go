@@ -2,6 +2,7 @@ package scopeguard
 
 import (
 	"net"
+	"slices"
 	"strings"
 )
 
@@ -57,12 +58,7 @@ func IsInstanceService(address string) bool {
 	if ip == nil {
 		return false
 	}
-	for _, m := range instanceServiceIPs {
-		if ip.Equal(m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(instanceServiceIPs, ip.Equal)
 }
 
 // IsLinkLocal reports whether address (a host, host:port or [ipv6]:port) is

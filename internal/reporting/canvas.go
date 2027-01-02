@@ -383,13 +383,7 @@ func (pdf *canvas) paginatedRows(rowH float64, n int, strokeColor [3]int, render
 			pdf.newPage()
 			y = pdf.GetY()
 		}
-		rows := int((footY - y) / rowH)
-		if rows < 1 {
-			rows = 1
-		}
-		if rows > n-idx {
-			rows = n - idx
-		}
+		rows := min(max(int((footY-y)/rowH), 1), n-idx)
 		chunkH := float64(rows) * rowH
 		pdf.card(marginX, y, cardW, chunkH, strokeColor)
 		for r := 0; r < rows; r++ {
@@ -440,13 +434,7 @@ func (pdf *canvas) paginatedTable(accentColor [3]int, cols []tableCol, n int, ce
 			drawHeader(y)
 			y += headerH + 3
 		}
-		rows := int((footY - y) / rowH)
-		if rows < 1 {
-			rows = 1
-		}
-		if rows > n-idx {
-			rows = n - idx
-		}
+		rows := min(max(int((footY-y)/rowH), 1), n-idx)
 		chunkH := float64(rows) * rowH
 		pdf.card(marginX, y, cardW, chunkH, border)
 		for r := 0; r < rows; r++ {
@@ -528,13 +516,7 @@ func (pdf *canvas) listCard(kind, title string, items []string, cols int, accent
 		}
 		y := pdf.GetY()
 		avail := footY - y - topPad - 6
-		rows := int(avail / lineH)
-		if rows < 1 {
-			rows = 1
-		}
-		if rows > totalRows-row {
-			rows = totalRows - row
-		}
+		rows := min(max(int(avail/lineH), 1), totalRows-row)
 		// Do not split a wrapped item across two cards.
 		for rows > 1 && row+rows < totalRows && !lines[(row+rows)*cols].bullet {
 			rows--

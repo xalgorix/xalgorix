@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -560,10 +561,8 @@ func (r *ScanRecord) markPhaseWorked(phase int) {
 	if r == nil || phase <= 0 {
 		return
 	}
-	for _, p := range r.PhasesWorked {
-		if p == phase {
-			return
-		}
+	if slices.Contains(r.PhasesWorked, phase) {
+		return
 	}
 	r.PhasesWorked = append(r.PhasesWorked, phase)
 }
@@ -923,12 +922,7 @@ func phaseAllowed(phases []int, phase int) bool {
 	if len(phases) == 0 {
 		return true
 	}
-	for _, allowed := range phases {
-		if allowed == phase {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(phases, phase)
 }
 
 var phaseMentionRe = regexp.MustCompile(`(?i)\bphase\s+([0-9]{1,2})\b`)

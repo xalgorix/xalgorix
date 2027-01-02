@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +25,7 @@ func TestExecute_DoesNotMutateCallerArgs(t *testing.T) {
 	original := map[string]string{"_raw": "hello"}
 	// Snapshot the original keys so we can compare after the call.
 	snapshot := map[string]string{}
-	for k, v := range original {
-		snapshot[k] = v
-	}
+	maps.Copy(snapshot, original)
 
 	res, err := r.Execute("echo", original)
 	if err != nil {

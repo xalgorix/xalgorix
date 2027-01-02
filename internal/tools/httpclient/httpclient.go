@@ -62,7 +62,7 @@ func ProbeTarget(ctx context.Context, contextID, targetURL string, dialGuard too
 	if err != nil {
 		return 0, err
 	}
-	for name, val := range getSessionAuth(contextID) {
+	for name, val := range SessionAuthForContext(contextID) {
 		req.Header.Set(name, val)
 	}
 	scanheaders.Apply(req.Header, config.Get().ScanHeaders)
@@ -106,10 +106,7 @@ func executeWithContext(ctx context.Context, contextID string, guard tools.Reque
 	timeout := 30
 	if s := strings.TrimSpace(args["timeout"]); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
-			timeout = n
-			if timeout > 60 {
-				timeout = 60
-			}
+			timeout = min(n, 60)
 		}
 	}
 
@@ -180,7 +177,7 @@ func executeWithContext(ctx context.Context, contextID string, guard tools.Reque
 	// send the SAME request unauthenticated (e.g. to prove an IDOR / auth
 	// bypass) by passing an empty/blank value for that header.
 	if contextID != "" {
-		for name, val := range getSessionAuth(contextID) {
+		for name, val := range SessionAuthForContext(contextID) {
 			if _, explicit := hdrsProvided[strings.ToLower(name)]; explicit {
 				continue
 			}
@@ -246,10 +243,7 @@ func executeWithContext(ctx context.Context, contextID string, guard tools.Reque
 	bodyCap := maxBodyBytes
 	if s := strings.TrimSpace(args["max_bytes"]); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
-			bodyCap = n
-			if bodyCap > maxBodyBytesHard {
-				bodyCap = maxBodyBytesHard
-			}
+			bodyCap = min(n, maxBodyBytesHard)
 		}
 	}
 	// Use LimitReader + io.ReadAll so we always get the full (truncated)

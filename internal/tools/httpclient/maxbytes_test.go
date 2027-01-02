@@ -28,8 +28,8 @@ func sizedServer(t *testing.T, n int) *httptest.Server {
 // two months of the year, failing these tests every April and August.
 func countBodyAs(out string) int {
 	const marker = "--- Response Body (text) ---\n"
-	if i := strings.Index(out, marker); i >= 0 {
-		return strings.Count(out[i+len(marker):], "A")
+	if _, after, ok := strings.Cut(out, marker); ok {
+		return strings.Count(after, "A")
 	}
 	return strings.Count(out, "A")
 }

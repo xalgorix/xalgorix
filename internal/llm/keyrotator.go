@@ -15,6 +15,7 @@
 package llm
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -196,10 +197,5 @@ func (r *KeyRotator) Contains(key string) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, k := range r.keys {
-		if k == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.keys, key)
 }

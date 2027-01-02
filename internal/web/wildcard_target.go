@@ -77,8 +77,8 @@ func parseWildcardTarget(raw string) wildcardTarget {
 	cleaned := strings.TrimSpace(raw)
 	// A leading "*." is wildcard notation for the domain itself; drop it so
 	// "*.example.com" behaves exactly like "example.com".
-	if strings.HasPrefix(cleaned, "*.") {
-		cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, "*."))
+	if after, ok := strings.CutPrefix(cleaned, "*."); ok {
+		cleaned = strings.TrimSpace(after)
 	}
 	wt := wildcardTarget{}
 

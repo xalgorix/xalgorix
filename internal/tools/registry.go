@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -335,9 +336,7 @@ func (r *Registry) Execute(name string, args map[string]string) (Result, error) 
 	// args map and we don't want to surface or hide _raw / required-param
 	// substitutions back to them.
 	localArgs := make(map[string]string, len(args)+1)
-	for k, v := range args {
-		localArgs[k] = v
-	}
+	maps.Copy(localArgs, args)
 
 	// Map _raw fallback to first required parameter if needed
 	if raw, hasRaw := localArgs["_raw"]; hasRaw {

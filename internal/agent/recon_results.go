@@ -13,6 +13,7 @@ package agent
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -104,12 +105,7 @@ func reconDimensionsForCommand(cmd string) []string {
 
 // dimInCommand reports whether a command attempts the given dimension.
 func dimInCommand(cmd, dim string) bool {
-	for _, d := range reconDimensionsForCommand(cmd) {
-		if d == dim {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(reconDimensionsForCommand(cmd), dim)
 }
 
 // reconToolFailureMarkers identifies failed EXECUTIONS in tool-log outputs:

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -873,12 +874,7 @@ func (c *Config) providerAllowsNoAuth() bool {
 	if !ok {
 		return false
 	}
-	for _, method := range entry.AuthMethods {
-		if method == "none" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(entry.AuthMethods, "none")
 }
 
 // resolveDataDir picks the active Data_Dir, canonicalizes it, and creates it
@@ -1039,13 +1035,7 @@ func appendAPITokens(single, csv string) []string {
 				continue
 			}
 			// Linear de-dupe: token lists are tiny (1-3 entries in practice).
-			dup := false
-			for _, existing := range out {
-				if existing == tok {
-					dup = true
-					break
-				}
-			}
+			dup := slices.Contains(out, tok)
 			if !dup {
 				out = append(out, tok)
 			}

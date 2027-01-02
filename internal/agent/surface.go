@@ -15,6 +15,7 @@ package agent
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -50,12 +51,7 @@ type SurfaceEndpoint struct {
 
 // HasFeature reports whether the endpoint carries a derived feature.
 func (se *SurfaceEndpoint) HasFeature(f string) bool {
-	for _, x := range se.Features {
-		if x == f {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(se.Features, f)
 }
 
 // stateChanging reports whether ANY observed method mutates state.
@@ -235,10 +231,8 @@ var roleParams = []string{"role", "roles", "isadmin", "admin", "is_admin", "priv
 func hasParamLike(params []string, candidates []string) bool {
 	for _, p := range params {
 		lp := strings.ToLower(p)
-		for _, c := range candidates {
-			if lp == c {
-				return true
-			}
+		if slices.Contains(candidates, lp) {
+			return true
 		}
 	}
 	return false
@@ -643,12 +637,7 @@ func classAppliesToEndpoint(state *ScanState, endpoint, class string) bool {
 	if classID == "" {
 		return true // unknown class: never silently drop obligations
 	}
-	for _, c := range ApplicableClassesForEndpoint(state, endpoint) {
-		if c == classID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ApplicableClassesForEndpoint(state, endpoint), classID)
 }
 
 // ApplicableEndpointsForClass returns the discovered endpoints where a class

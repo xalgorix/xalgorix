@@ -18,6 +18,7 @@ package agent
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -176,10 +177,8 @@ func jsAnalysisApplicable(state *ScanState) bool {
 	if state == nil {
 		return false
 	}
-	for _, ep := range state.DiscoveredEndpoints {
-		if jsAssetPath(ep) {
-			return true
-		}
+	if slices.ContainsFunc(state.DiscoveredEndpoints, jsAssetPath) {
+		return true
 	}
 	for _, se := range state.SeededSurface {
 		if jsAssetPath(se.Path) {

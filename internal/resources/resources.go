@@ -155,21 +155,15 @@ func init() {
 		log.Printf("[RESOURCES] XALGORIX_SCAN_CPU_LOAD is deprecated and ignored; scan admission is now RAM-only. Use XALGORIX_HEAVY_TOOL_CPU_LOAD to tune per-tool CPU throttling.")
 	}
 
-	heavyToolCPULoad = envFloatDefault("XALGORIX_HEAVY_TOOL_CPU_LOAD", autoHeavyToolCPULoad(cores))
-	scanOverheadMB = envInt64Default("XALGORIX_SCAN_OVERHEAD_MB", autoScanOverheadMB(totalMB))
-	scanMemoryBudgetMB = envInt64Default("XALGORIX_SCAN_MEMORY_BUDGET_MB", autoScanMemoryBudgetMB(totalMB, cores))
+	heavyToolCPULoad = envFloat("XALGORIX_HEAVY_TOOL_CPU_LOAD", autoHeavyToolCPULoad(cores))
+	scanOverheadMB = envInt64("XALGORIX_SCAN_OVERHEAD_MB", autoScanOverheadMB(totalMB))
+	scanMemoryBudgetMB = envInt64("XALGORIX_SCAN_MEMORY_BUDGET_MB", autoScanMemoryBudgetMB(totalMB, cores))
 
 	// ── RAM thresholds ──
 	// Caution: 25% of total RAM (4GB VPS → 1024MB, 24GB → 6144MB)
 	// Critical: 12% of total RAM (4GB VPS → 512MB, 24GB → 2880MB)
-	autoCaution := totalMB / 4
-	if autoCaution < 512 {
-		autoCaution = 512
-	}
-	autoCritical := totalMB * 12 / 100
-	if autoCritical < 256 {
-		autoCritical = 256
-	}
+	autoCaution := max(totalMB/4, 512)
+	autoCritical := max(totalMB*12/100, 256)
 	ramCautionMB = envInt64("XALGORIX_RAM_CAUTION_MB", autoCaution)
 	ramCriticalMB = envInt64("XALGORIX_RAM_CRITICAL_MB", autoCritical)
 
@@ -377,10 +371,7 @@ func effectiveMaxInstancesForAdmissionStats(
 		unreflectedAdmissions = runningCount
 	}
 	ramHeadroomSlots := memoryInstanceCapacity(stats)
-	availableSlots := ramHeadroomSlots - unreflectedAdmissions
-	if availableSlots < 0 {
-		availableSlots = 0
-	}
+	availableSlots := max(ramHeadroomSlots-unreflectedAdmissions, 0)
 	effective := runningCount + availableSlots
 	capacityMode := "adaptive"
 	if manualMaxInstances > 0 {
@@ -447,13 +438,7 @@ func perInstanceMemoryBudgetMB() int64 {
 func autoHeavyToolMemLimitMB(totalMB int64) int64 {
 	// Base limit scales with host memory but is capped. The scan-budget cap
 	// below is what keeps the default admission model around 2GB per instance.
-	limit := totalMB / 4
-	if limit > 4096 {
-		limit = 4096
-	}
-	if limit < 256 {
-		limit = 256
-	}
+	limit := max(min(totalMB/4, 4096), 256)
 
 	budgetedLimit := scanMemoryBudgetMB - scanOverheadMB
 	if budgetedLimit >= 256 && limit > budgetedLimit {
@@ -473,13 +458,7 @@ func autoHeavyToolCPULoad(cores int) float64 {
 }
 
 func autoScanOverheadMB(totalMB int64) int64 {
-	overhead := totalMB / 16
-	if overhead < 256 {
-		overhead = 256
-	}
-	if overhead > 512 {
-		overhead = 512
-	}
+	overhead := min(max(totalMB/16, 256), 512)
 	return overhead
 }
 
@@ -487,24 +466,9 @@ func autoScanMemoryBudgetMB(totalMB int64, cores int) int64 {
 	if totalMB <= 0 {
 		return 1024
 	}
-	targetSlots := cores
-	if targetSlots < 1 {
-		targetSlots = 1
-	}
-	if targetSlots > 6 {
-		targetSlots = 6
-	}
-	usable := totalMB - hostReserveMB(totalMB)
-	if usable < 1024 {
-		usable = 1024
-	}
-	budget := usable / int64(targetSlots)
-	if budget < 768 {
-		budget = 768
-	}
-	if budget > 2048 {
-		budget = 2048
-	}
+	targetSlots := min(max(cores, 1), 6)
+	usable := max(totalMB-hostReserveMB(totalMB), 1024)
+	budget := min(max(usable/int64(targetSlots), 768), 2048)
 	return budget
 }
 
@@ -543,13 +507,7 @@ func autoGoMemoryLimitMB(totalMB int64) int64 {
 }
 
 func hostReserveMB(totalMB int64) int64 {
-	reserve := totalMB * 20 / 100
-	if reserve < 512 {
-		reserve = 512
-	}
-	if reserve > 2048 {
-		reserve = 2048
-	}
+	reserve := min(max(totalMB*20/100, 512), 2048)
 	return reserve
 }
 
@@ -878,10 +836,7 @@ func toolCapacityForStats(stats SystemStats, reason string, activeTotal, activeH
 	if lightMemSlots < 1 && spareMB > 0 {
 		lightMemSlots = 1
 	}
-	lightSlots := min(lightMemSlots, lightToolCPUCapacity(stats))
-	if lightSlots < heavySlots {
-		lightSlots = heavySlots
-	}
+	lightSlots := max(min(lightMemSlots, lightToolCPUCapacity(stats)), heavySlots)
 
 	detail := fmt.Sprintf("%s; tool_slots: heavy=%d/%d light=%d/%d, active_tools=%d, active_heavy=%d, heavy_mem_est=%dMB, light_mem_est=%dMB, cpu_budget=%.2f, hard_mem_limit=%s",
 		reason, activeHeavy, heavySlots, activeTotal, lightSlots, activeTotal, activeHeavy,
@@ -890,10 +845,7 @@ func toolCapacityForStats(stats SystemStats, reason string, activeTotal, activeH
 }
 
 func toolMemoryEstimateMB(stats SystemStats, isHeavy bool) int64 {
-	heavyEstimate := autoHeavyToolMemLimitMB(stats.MemTotalMB)
-	if heavyEstimate < 1 {
-		heavyEstimate = 1
-	}
+	heavyEstimate := max(autoHeavyToolMemLimitMB(stats.MemTotalMB), 1)
 	if isHeavy {
 		return heavyEstimate
 	}
@@ -1072,10 +1024,6 @@ func envFloat(key string, defaultVal float64) float64 {
 	return v
 }
 
-func envFloatDefault(key string, defaultVal float64) float64 {
-	return envFloat(key, defaultVal)
-}
-
 func envInt64(key string, defaultVal int64) int64 {
 	s := os.Getenv(key)
 	if s == "" {
@@ -1087,10 +1035,6 @@ func envInt64(key string, defaultVal int64) int64 {
 		return defaultVal
 	}
 	return v
-}
-
-func envInt64Default(key string, defaultVal int64) int64 {
-	return envInt64(key, defaultVal)
 }
 
 func envOptionalInt64(key string) (int64, bool) {

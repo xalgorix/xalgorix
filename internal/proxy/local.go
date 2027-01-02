@@ -370,10 +370,7 @@ func (h *localHandler) bridgeTransport(prx *Proxy) (*http.Transport, error) {
 // retryOnAnotherUpstream). A failure caused by the client giving up is not
 // held against the upstream.
 func (h *localHandler) bridgeRoundTrip(out *http.Request) (*http.Response, error) {
-	attempts := h.manager.poolLen()
-	if attempts < 1 {
-		attempts = 1
-	}
+	attempts := max(h.manager.poolLen(), 1)
 	if out.Body != nil && out.Body != http.NoBody {
 		attempts = 1
 	}
@@ -431,10 +428,7 @@ func retryOnAnotherUpstream(req *http.Request, err error) bool {
 // failing over to another upstream on error. CONNECT carries no request body, so
 // every upstream in the pool can be tried.
 func (h *localHandler) bridgeDialConnect(ctx context.Context, target string) (net.Conn, io.Reader, error) {
-	attempts := h.manager.poolLen()
-	if attempts < 1 {
-		attempts = 1
-	}
+	attempts := max(h.manager.poolLen(), 1)
 	tried := make(map[*Proxy]bool, attempts)
 	var lastErr error
 	for i := 0; i < attempts; i++ {

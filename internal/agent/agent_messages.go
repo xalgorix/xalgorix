@@ -116,10 +116,7 @@ func alignPruneCutoff(messages []llm.Message, start int) int {
 		// No assistant message remains after `start`. Keep at least the
 		// last message rather than pruning everything below the system
 		// prompt.
-		cutoff = len(messages) - 1
-		if cutoff < 1 {
-			cutoff = 1
-		}
+		cutoff = max(len(messages)-1, 1)
 	}
 	return cutoff
 }
@@ -261,10 +258,7 @@ func (a *Agent) pruneMessages() {
 	}
 
 	// Keep system prompt (index 0) + the most recent keepRecent messages
-	keepRecent := 40
-	if keepRecent > len(a.messages)-1 {
-		keepRecent = len(a.messages) - 1
-	}
+	keepRecent := min(40, len(a.messages)-1)
 	// Nothing older than the recent window to compact — bail rather than
 	// rebuild an identical buffer.
 	if len(a.messages)-keepRecent <= 1 {
@@ -341,10 +335,7 @@ func (a *Agent) forcePruneMessages() {
 	originalLen := len(a.messages)
 
 	// Aggressive: keep system prompt + last 20 messages (or fewer if small)
-	keepRecent := 20
-	if keepRecent > len(a.messages)-1 {
-		keepRecent = len(a.messages) - 1
-	}
+	keepRecent := min(20, len(a.messages)-1)
 
 	cutoff := alignPruneCutoff(a.messages, len(a.messages)-keepRecent)
 
@@ -413,10 +404,8 @@ func compactMessages(msgs []llm.Message) string {
 			}
 			// XML-dialect tool calls appear inline as <function=tool_name>.
 			for _, line := range strings.Split(content, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "<function=") {
-					name := strings.TrimPrefix(strings.TrimSpace(line), "<function=")
-					name = strings.TrimSuffix(name, ">")
-					if name != "" {
+				if after, ok := strings.CutPrefix(strings.TrimSpace(line), "<function="); ok {
+					if name := strings.TrimSuffix(after, ">"); name != "" {
 						toolsRun[name]++
 					}
 				}
@@ -636,10 +625,7 @@ func extractSecuritySignal(content string, budget int) string {
 		maxLineBytes = 300
 		separator    = "\n— security-relevant lines —\n"
 	)
-	hb := headBudget
-	if hb > budget {
-		hb = budget
-	}
+	hb := min(headBudget, budget)
 	head := trimToValidUTF8(content, hb)
 
 	seen := make(map[string]bool)
@@ -780,10 +766,7 @@ func (a *Agent) ageOutToolOutputs() {
 		if !ok {
 			continue // never archived → leave verbatim (no information may be dropped)
 		}
-		firstLine := content
-		if i := strings.IndexByte(content, '\n'); i >= 0 {
-			firstLine = content[:i]
-		}
+		firstLine, _, _ := strings.Cut(content, "\n")
 		if a.cfg != nil && a.cfg.ToolArchiveSmartStub {
 			excerpt := extractSecuritySignal(content, archiveSmartStubBytes)
 			a.messages[idx].Content = fmt.Sprintf(
