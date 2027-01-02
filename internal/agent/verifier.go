@@ -256,8 +256,14 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 		log.Printf("[verifier] no verdict: turns=%d tool_calls=%d retested=%t native=%t", turns, callCount, hasRetest, native)
 		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier did not reach a verdict within the turn budget"}
 	}
-	if verdict.Confirmed && !hasRetest {
-		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier submitted confirmation without a successful independent re-test"}
+	if !verdict.Inconclusive && !hasRetest {
+		// Without an answer from the target the verdict is only an opinion on the
+		// report. A rejection would drop the finding, so it needs one as well.
+		decision := "rejection"
+		if verdict.Confirmed {
+			decision = "confirmation"
+		}
+		return reporting.VerificationVerdict{Inconclusive: true, Reason: "verifier submitted " + decision + " without a successful independent re-test"}
 	}
 
 	if verdict.Confirmed {
