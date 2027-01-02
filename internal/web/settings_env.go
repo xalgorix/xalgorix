@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -354,10 +355,6 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 	provider := strings.TrimSpace(req.Provider)
 	authMethod := strings.ToLower(strings.TrimSpace(req.AuthMethod))
 	activeProfileKey := strings.TrimSpace(req.ActiveProfileKey)
-	profileID := strings.TrimSpace(req.ProfileID)
-	if profileID == "" {
-		profileID = "default"
-	}
 
 	// Validate provider against the compiled-in catalog whenever
 	// it's supplied. The dashboard never sends a provider that
@@ -377,81 +374,12 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 		updates["XALGORIX_LLM_PROVIDER"] = provider
 	}
 
-	// API_KEY path: persist the credential AS a profile, then point
-	// XALGORIX_LLM_PROFILE at it. We also continue to write the
-	// legacy XALGORIX_LLM / XALGORIX_API_KEY / XALGORIX_API_BASE
-	// trio so anyone still consuming those env vars (legacy
-	// scripts, the legacyResolver fallback) keeps working.
-	//
-	// The pointer must move whenever the operator switches provider —
-	// even if they leave the masked **** key in place (the UI tells them
-	// to keep it to preserve the saved key). Previously this whole branch
-	// was gated on a freshly-typed key, so switching provider with a
-	// masked key updated only the model env var and the provider reverted
-	// to the stale profile on reload.
 	if authMethod == "api_key" && provider != "" {
-		if s.profiles == nil {
-			return fmt.Errorf("profile store not initialized")
+		key, err := s.apiKeyProfile(ctx, req, provider, activeProfileKey)
+		if err != nil {
+			return err
 		}
-		typedKey := strings.TrimSpace(req.APIKey)
-		hasTypedKey := typedKey != "" && !isMaskedSecret(req.APIKey)
-		if hasTypedKey {
-			// New key supplied: create/update the profile for this provider.
-			baseOverride := strings.TrimSpace(req.APIBaseOverride)
-			if baseOverride == "" {
-				baseOverride = strings.TrimSpace(req.APIBase)
-			}
-			prof := auth.Profile{
-				Provider:        provider,
-				ProfileID:       profileID,
-				Type:            auth.APIKey,
-				APIKey:          typedKey,
-				APIBaseOverride: baseOverride,
-			}
-			if err := s.profiles.Put(ctx, prof); err != nil {
-				return fmt.Errorf("save profile: %w", err)
-			}
-			activeProfileKey = prof.Key()
-		} else if activeProfileKey == "" {
-			// Masked/empty key and no explicit profile selected. Persist the
-			// provider switch without rewriting any credential:
-			//   1. If a profile already exists for <provider>:<profileId>,
-			//      point at it (preserving its stored key/base).
-			//   2. Otherwise carry over the current saved key (the masked
-			//      value the UI is showing == cfg.APIKey, or the active
-			//      profile's key) into a new profile for this provider so the
-			//      selection sticks.
-			target := auth.Profile{Provider: provider, ProfileID: profileID}
-			if existing, ok, err := s.profiles.Get(ctx, target.Key()); err != nil {
-				return fmt.Errorf("look up profile %q: %w", target.Key(), err)
-			} else if ok {
-				activeProfileKey = existing.Key()
-			} else {
-				carry := strings.TrimSpace(s.cfg.APIKey)
-				if carry == "" && strings.TrimSpace(s.cfg.LLMProfile) != "" {
-					if prof, ok, err := s.profiles.Get(ctx, strings.TrimSpace(s.cfg.LLMProfile)); err == nil && ok {
-						carry = strings.TrimSpace(prof.APIKey)
-					}
-				}
-				if carry != "" {
-					baseOverride := strings.TrimSpace(req.APIBaseOverride)
-					if baseOverride == "" {
-						baseOverride = strings.TrimSpace(req.APIBase)
-					}
-					prof := auth.Profile{
-						Provider:        provider,
-						ProfileID:       profileID,
-						Type:            auth.APIKey,
-						APIKey:          carry,
-						APIBaseOverride: baseOverride,
-					}
-					if err := s.profiles.Put(ctx, prof); err != nil {
-						return fmt.Errorf("save profile: %w", err)
-					}
-					activeProfileKey = prof.Key()
-				}
-			}
-		}
+		activeProfileKey = key
 	}
 
 	// Credential-free providers must clear any previously active credential
@@ -489,39 +417,8 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 		updates["XALGORIX_LLM"] = model
 	}
 
-	// Legacy env-var sync: XALGORIX_API_BASE.
-	// The WebUI sends apiBase only for the "custom" provider; for
-	// catalog providers it sends apiBaseOverride instead. Fall
-	// through: req.APIBase → req.APIBaseOverride → catalog entry
-	// BaseURL, so switching provider always updates the env file.
-	{
-		base := strings.TrimSpace(req.APIBase)
-		if base == "" {
-			base = strings.TrimSpace(req.APIBaseOverride)
-		}
-		if base == "" {
-			// A same-provider re-save must not silently reset a working
-			// local endpoint to the catalog default: for local runtimes
-			// (Ollama, LM Studio) that default is a loopback URL the
-			// container cannot reach. Prefer the persisted base when the
-			// provider is unchanged; fall back to the catalog only on a
-			// real provider switch (or when nothing is configured yet).
-			sameProvider := provider != "" && strings.TrimSpace(s.cfg.LLMProvider) == provider
-			if sameProvider && strings.TrimSpace(s.cfg.APIBase) != "" {
-				base = strings.TrimSpace(s.cfg.APIBase)
-			} else if provider != "" && s.catalog != nil {
-				if entry, ok, err := s.catalog.Get(ctx, provider); err == nil && ok {
-					base = strings.TrimSpace(entry.BaseURL)
-				}
-			}
-		}
-		ollamaCompatible := req.OllamaCompatible != nil && *req.OllamaCompatible
-		if authMethod == "none" || ollamaCompatible || llm.HasOllamaPort(base) {
-			base = containerReachableLocalBase(base)
-		}
-		if base != "" {
-			updates["XALGORIX_API_BASE"] = base
-		}
+	if base := s.catalogAPIBase(ctx, req, provider, authMethod); base != "" {
+		updates["XALGORIX_API_BASE"] = base
 	}
 	if !isMaskedSecret(req.APIKey) && strings.TrimSpace(req.APIKey) != "" {
 		updates["XALGORIX_API_KEY"] = strings.TrimSpace(req.APIKey)
@@ -556,6 +453,93 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 		return err
 	}
 	return nil
+}
+
+// apiKeyProfile handles a save with an API key: it persists the credential AS a
+// profile and returns the key of the profile the resolver should use. active is
+// the profile the operator picked, if any.
+//
+// The pointer must move whenever the operator switches provider, even if they
+// leave the masked **** key in place (the UI tells them to keep it to preserve
+// the saved key). Without that, switching provider with a masked key updated
+// only the model env var and the provider reverted to the stale profile on
+// reload.
+func (s *Server) apiKeyProfile(ctx context.Context, req llmSettingsRequest, provider, active string) (string, error) {
+	if s.profiles == nil {
+		return "", fmt.Errorf("profile store not initialized")
+	}
+	prof := auth.Profile{
+		Provider:        provider,
+		ProfileID:       cmp.Or(strings.TrimSpace(req.ProfileID), "default"),
+		Type:            auth.APIKey,
+		APIBaseOverride: cmp.Or(strings.TrimSpace(req.APIBaseOverride), strings.TrimSpace(req.APIBase)),
+	}
+	if key := strings.TrimSpace(req.APIKey); key != "" && !isMaskedSecret(req.APIKey) {
+		prof.APIKey = key
+	} else {
+		if active != "" {
+			return active, nil
+		}
+		// Masked/empty key and no explicit profile selected: persist the
+		// provider switch without rewriting any credential. A profile that
+		// already exists for the provider keeps its stored key and base.
+		if _, ok, err := s.profiles.Get(ctx, prof.Key()); err != nil {
+			return "", fmt.Errorf("look up profile %q: %w", prof.Key(), err)
+		} else if ok {
+			return prof.Key(), nil
+		}
+		// Otherwise carry the current saved key (the masked value the UI is
+		// showing == cfg.APIKey, or the active profile's key) over into a new
+		// profile for this provider so the selection sticks.
+		prof.APIKey = s.savedAPIKey(ctx)
+		if prof.APIKey == "" {
+			return "", nil
+		}
+	}
+	if err := s.profiles.Put(ctx, prof); err != nil {
+		return "", fmt.Errorf("save profile: %w", err)
+	}
+	return prof.Key(), nil
+}
+
+// savedAPIKey is the API key in use now: the configured one, or the active
+// profile's.
+func (s *Server) savedAPIKey(ctx context.Context) string {
+	if key := strings.TrimSpace(s.cfg.APIKey); key != "" {
+		return key
+	}
+	if active := strings.TrimSpace(s.cfg.LLMProfile); active != "" {
+		if prof, ok, err := s.profiles.Get(ctx, active); err == nil && ok {
+			return strings.TrimSpace(prof.APIKey)
+		}
+	}
+	return ""
+}
+
+// catalogAPIBase picks the value for XALGORIX_API_BASE. The WebUI sends apiBase
+// only for the "custom" provider; for catalog providers it sends
+// apiBaseOverride instead. Without either, the catalog entry's BaseURL applies,
+// so switching provider always updates the env file.
+func (s *Server) catalogAPIBase(ctx context.Context, req llmSettingsRequest, provider, authMethod string) string {
+	base := cmp.Or(strings.TrimSpace(req.APIBase), strings.TrimSpace(req.APIBaseOverride))
+	// A same-provider re-save must not silently reset a working local endpoint
+	// to the catalog default: for local runtimes (Ollama, LM Studio) that
+	// default is a loopback URL the container cannot reach. Prefer the persisted
+	// base when the provider is unchanged; fall back to the catalog only on a
+	// real provider switch (or when nothing is configured yet).
+	if base == "" && provider != "" && strings.TrimSpace(s.cfg.LLMProvider) == provider {
+		base = strings.TrimSpace(s.cfg.APIBase)
+	}
+	if base == "" && provider != "" && s.catalog != nil {
+		if entry, ok, err := s.catalog.Get(ctx, provider); err == nil && ok {
+			base = strings.TrimSpace(entry.BaseURL)
+		}
+	}
+	ollamaCompatible := req.OllamaCompatible != nil && *req.OllamaCompatible
+	if authMethod == "none" || ollamaCompatible || llm.HasOllamaPort(base) {
+		base = containerReachableLocalBase(base)
+	}
+	return base
 }
 
 func containerReachableLocalBase(raw string) string {
