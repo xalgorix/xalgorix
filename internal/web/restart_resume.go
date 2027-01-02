@@ -143,6 +143,7 @@ func (s *Server) markScanDirResumeRunning(dir string) {
 func (s *Server) autoResumeInterruptedQueues() {
 	s.queueResumeMu.Lock()
 	defer s.queueResumeMu.Unlock()
+	stopAll := s.stopAllSignal()
 	var entries []queueStateEntry
 	for _, entry := range autoResumeQueueEntries(s.validQueueStateEntries(true)) {
 		if reason := s.queueResumeSkipReasonLocked(entry); reason != "" {
@@ -156,10 +157,11 @@ func (s *Server) autoResumeInterruptedQueues() {
 	}
 	log.Printf("[AUTO-RESUME] Resuming %d interrupted scan queue(s)", len(entries))
 	for _, entry := range entries {
-		if s.stopReq.Load() {
+		if s.serverShuttingDown() {
 			break
 		}
 		req := scanRequestFromQueueState(entry.state, entry.path)
+		req.stopAll = stopAll
 		instanceID := entry.state.InstanceID
 		if len(req.Targets) == 0 {
 			s.failRestartResume(instanceID, errRestartResumeNoTargets)

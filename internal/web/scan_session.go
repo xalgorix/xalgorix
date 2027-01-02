@@ -730,7 +730,7 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 	}
 	status, stopReason := s.instanceRunStatus(sess.instanceID)
 	interrupted := isInterruptedInstanceStatus(status)
-	if !interrupted && (s.stopReq.Load() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil)) {
+	if !interrupted && (s.serverShuttingDown() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil)) {
 		status, stopReason, interrupted = "stopped", "server_shutdown", true
 	}
 	if interrupted {

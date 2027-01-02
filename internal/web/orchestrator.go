@@ -287,6 +287,16 @@ func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*mul
 	if req.IsResume {
 		retainKnownSessionProgress(instance)
 	}
+	select {
+	case <-req.stopAll:
+		// "Stop all" came between the request and this registration. Install
+		// the scan as stopped: its run ends before any work starts, and
+		// records the stop.
+		instance.Status = "stopped"
+		instance.StopReason = "user_stopped"
+		instance.FinishedAt = time.Now().Format(time.RFC3339Nano)
+	default:
+	}
 	s.instances[instanceID] = instance
 	delete(s.dispatchReservations, instanceID)
 	s.instancesMu.Unlock()
@@ -373,10 +383,9 @@ func (s *Server) waitForScanSlot(run *multiScanRun) bool {
 	defer ticker.Stop()
 	for {
 		// The per-instance status is the authoritative stop signal: the stop
-		// API, Stop All, pause and delete all flip it. The global stopReq is
-		// intentionally NOT checked here: it stays true after a Stop All or
-		// SIGTERM until some other scan clears it, so pending scans would mark
-		// themselves "user_stopped" with no user action against THIS scan.
+		// API, Stop All, pause and delete all flip it. There is no global stop
+		// flag on purpose: one that outlived the Stop All it was set for would
+		// stop scans that were started afterwards.
 		instance.mu.RLock()
 		stopped := instance.Status == "stopped"
 		instance.mu.RUnlock()
@@ -511,9 +520,8 @@ func (s *Server) runQueuedTargets(run *multiScanRun, scanCfg *config.Config) boo
 	total := len(req.Targets)
 	completed := true
 	for i, target := range req.Targets {
-		// Stop All, single-stop, pause, and delete all flip instance.Status.
-		// The global stopReq is intentionally not consulted (see
-		// waitForScanSlot).
+		// Stop All, single-stop, pause, and delete all flip instance.Status
+		// (see waitForScanSlot).
 		instance.mu.RLock()
 		status := instance.Status
 		instance.mu.RUnlock()
@@ -548,7 +556,7 @@ func (s *Server) runQueuedTargets(run *multiScanRun, scanCfg *config.Config) boo
 		instance.mu.RLock()
 		status = instance.Status
 		instance.mu.RUnlock()
-		stopRequested := s.stopReq.Load() || s.instanceInterrupted(run.instanceID) || ctx.Err() != nil
+		stopRequested := s.serverShuttingDown() || s.instanceInterrupted(run.instanceID) || ctx.Err() != nil
 		if shouldAdvanceQueueAfterTarget(stopRequested, status) {
 			s.saveQueueState(i+1, req)
 		} else {
@@ -568,7 +576,7 @@ func (s *Server) closeQueueRun(run *multiScanRun, ranScan, panicked bool) {
 		if panicked {
 			instance.Status = "stopped"
 			instance.StopReason = "panic_recovered"
-		} else if s.stopReq.Load() {
+		} else if s.serverShuttingDown() {
 			instance.Status = "stopped"
 			instance.StopReason = "server_shutdown"
 		} else {
@@ -1033,7 +1041,7 @@ func (s *Server) runOneTarget(ctx context.Context, scanCfg *config.Config, req S
 	sess.genReport = true
 	sess.resetState = !resumed
 	s.executeScanSession(sess)
-	if s.instanceInterrupted(req.InstanceID) || s.stopReq.Load() || (ctx != nil && ctx.Err() != nil) {
+	if s.instanceInterrupted(req.InstanceID) || s.serverShuttingDown() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 

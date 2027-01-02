@@ -510,6 +510,10 @@ type ScanRequest struct {
 	// same step that registers the new run (see registerMultiScan).
 	resumeReplaces *ScanInstance
 
+	// stopAll closes when the operator presses "Stop all" after this scan was
+	// asked for (see Server.stopAllSignal). nil = not watched.
+	stopAll <-chan struct{}
+
 	// Code-scan internals, resolved server-side from CodeScan in handleScan.
 	// codeScanMode drives the agent's methodology; allowLoopbackPorts is the
 	// per-scan loopback allowlist the scope guard honors for provision scans.
@@ -852,7 +856,6 @@ type Server struct {
 	currentAgents   map[string]*agent.Agent // scanID → agent (replaces singleton currentAgent)
 	cancelScan      context.CancelFunc      // cancels the current scan session context
 	running         atomic.Bool
-	stopReq         atomic.Bool
 	restartWhenIdle atomic.Bool  // SIGUSR1 sets this; a watcher restarts once scans drain
 	httpServer      *http.Server // set in Start; used to trigger graceful restart from the API
 	// forceRestartFn performs an immediate restart for POST /api/restart?force=true.
@@ -874,6 +877,7 @@ type Server struct {
 	settingsMu             sync.Mutex
 	instances              map[string]*ScanInstance // concurrent scan instances
 	instancesMu            sync.RWMutex
+	stopAllChan            chan struct{} // closed by the next "Stop all"; guarded by instancesMu, see stopAllSignal
 	dispatchMu             sync.Mutex
 	dispatchReservations   map[string]bool
 	exactStopNotifications map[string]bool
@@ -1505,7 +1509,6 @@ func (s *Server) Start() error {
 		close(s.shutdownChan)
 
 		// Stop all running scans so they save queue state
-		s.stopReq.Store(true)
 		s.mu.Lock()
 		if s.cancelScan != nil {
 			s.cancelScan()
@@ -1739,6 +1742,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.MachineOrigin = isMachineCaller(r.Context())
+	req.stopAll = s.stopAllSignal()
 
 	// Code-first scans: the subject is source (SourceRepo), not a live URL.
 	// "review" needs no target; "provision" synthesizes a loopback target the
@@ -1978,30 +1982,41 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "pending", "instance_id": instanceID})
 }
 
-func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
-	s.stopReq.Store(true)
+// stopAllSignal returns a channel that the next "Stop all" closes. A scan
+// takes it when it is asked for and registers some time later, so a "Stop all"
+// in between still reaches it; a scan asked for afterwards gets a new channel
+// and is not affected.
+func (s *Server) stopAllSignal() <-chan struct{} {
+	s.instancesMu.Lock()
+	defer s.instancesMu.Unlock()
+	if s.stopAllChan == nil {
+		s.stopAllChan = make(chan struct{})
+	}
+	return s.stopAllChan
+}
 
-	// Cancel the current scan session context (interrupts LLM calls, tool execution)
+func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	// Note the current session context and every tracked agent before the
+	// instances are marked, so a scan that starts meanwhile is not among them.
 	s.mu.Lock()
 	cancel := s.cancelScan
-	// Stop all tracked agents (safe for multi-instance)
 	var agents []*agent.Agent
 	for _, a := range s.currentAgents {
 		agents = append(agents, a)
 	}
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	for _, agnt := range agents {
-		if agnt != nil {
-			agnt.Stop()
-		}
-	}
 
-	// Stop ALL running instances (use write lock since we're modifying instance state)
+	// Stop ALL running instances (use write lock since we're modifying instance
+	// state). This comes before anything else is canceled: a session that
+	// returns because of this stop has to find its instance stopped, or it
+	// would record a finished scan and write a report.
 	var stopped []*ScanInstance
 	s.instancesMu.Lock()
+	if s.stopAllChan != nil {
+		// Scans asked for but not registered yet; see registerMultiScan.
+		close(s.stopAllChan)
+		s.stopAllChan = nil
+	}
 	for _, inst := range s.instances {
 		inst.mu.Lock()
 		if inst.Status == "running" || inst.Status == "pending" || inst.Status == "paused" {
@@ -2015,18 +2030,32 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		inst.mu.Unlock()
 	}
 	s.instancesMu.Unlock()
-	// Paused and rebuilt instances have no session left to write scan.json.
-	for _, inst := range stopped {
-		s.persistIdleInstanceStop(inst)
+
+	// Cancel the current scan session context (interrupts LLM calls, tool
+	// execution) and the tracked agents
+	if cancel != nil {
+		cancel()
+	}
+	for _, agnt := range agents {
+		if agnt != nil {
+			agnt.Stop()
+		}
 	}
 
-	// Kill all spawned processes as a safety net
+	// Kill all spawned processes as a safety net. This and the queue cleanup
+	// below reach every scan, so they run before anything that can wait: a
+	// scan started in the meantime must keep its commands and resume file.
 	terminal.KillAllProcesses()
 
 	// A global user stop is terminal for every queue — clear all persisted
 	// resume files so the dashboard queue counter clears and nothing is
 	// auto-resumed on the next start (issue #239).
 	s.clearQueueState()
+
+	// Paused and rebuilt instances have no session left to write scan.json.
+	for _, inst := range stopped {
+		s.persistIdleInstanceStop(inst)
+	}
 
 	s.broadcast(WSEvent{Type: "stopped", Content: "All instances stopped by user"})
 	w.Header().Set("Content-Type", "application/json")
@@ -2862,6 +2891,7 @@ func (s *Server) restartInstance(w http.ResponseWriter, r *http.Request, inst *S
 
 	// Build a new ScanRequest from stored config
 	req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
+	req.stopAll = s.stopAllSignal()
 
 	scanCfg := *s.cfg // shallow copy
 	go s.runMultiScan(req, &scanCfg)
@@ -2884,6 +2914,7 @@ func (s *Server) startInstance(w http.ResponseWriter, r *http.Request, instanceI
 	}
 
 	req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
+	req.stopAll = s.stopAllSignal()
 
 	if currentStatus == "saved" {
 		// Remove the saved placeholder — runMultiScan creates a new
@@ -3557,11 +3588,13 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 	totalRemaining := 0
 	firstIdx := entries[0].state.CurrentIdx
 	machineCaller := isMachineCaller(r.Context())
+	stopAll := s.stopAllSignal()
 	for _, entry := range entries {
 		req := scanRequestFromQueueState(entry.state, entry.path)
 		if len(req.Targets) == 0 {
 			continue
 		}
+		req.stopAll = stopAll
 		if machineCaller {
 			// See rerunRequestFromInstance: a token-driven resume never runs
 			// with the operator's global defaults.

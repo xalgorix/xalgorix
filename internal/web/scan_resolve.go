@@ -198,6 +198,7 @@ func (s *Server) activeProfileInUse(ctx context.Context, cfg *config.Config) boo
 func (s *Server) startScheduledScan(req ScanRequest) string {
 	scanCfg := *s.cfg
 	s.applyScanLLMOverrides(context.Background(), &scanCfg, req)
+	req.stopAll = s.stopAllSignal()
 	instanceID := randomSlug()
 	if s.runScheduledScanFn != nil {
 		s.runScheduledScanFn(req, &scanCfg, instanceID)
