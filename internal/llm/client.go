@@ -323,6 +323,14 @@ func RoutingProviderID(model, explicitProvider, apiBase string) string {
 // model instead, and "" otherwise.
 func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, keptPrefix string) {
 	explicit := strings.ToLower(strings.TrimSpace(explicitProvider))
+	// A base URL on OpenRouter's own API selects OpenRouter. Its model IDs
+	// name the model's author ("deepseek/deepseek-chat", "qwen/..."), and
+	// many authors are provider IDs too: read as a provider prefix, the
+	// author would be removed and the ID sent would not exist.
+	inferred := explicit == "" && isOpenRouterURL(apiBase)
+	if inferred {
+		explicit = "openrouter"
+	}
 	prefixProvider, bareModel := "", model
 	if idx := strings.Index(model, "/"); idx >= 0 {
 		candidate := strings.ToLower(model[:idx])
@@ -334,6 +342,10 @@ func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, ke
 		return explicit, modelForProvider(model, explicit), ""
 	}
 	if prefixProvider != "" && prefixProvider != explicit && explicitOverridesPrefix(explicit, prefixProvider, apiBase) {
+		if inferred {
+			// No XALGORIX_LLM_PROVIDER to report as overriding the prefix.
+			return explicit, modelForProvider(model, explicit), ""
+		}
 		return explicit, modelForProvider(model, explicit), prefixProvider
 	}
 	if prefixProvider != "" {

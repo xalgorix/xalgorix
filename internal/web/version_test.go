@@ -401,7 +401,9 @@ func TestHandleVersion_AIStatusMatchesScanEndpoint(t *testing.T) {
 
 		// A hosted API without a key.
 		{"unknown hosted base URL without a key",
-			config.Config{LLM: "meta-llama/llama-3.3-70b", APIBase: "https://openrouter.ai/api/v1"}, nil, false, "Custom Provider"},
+			config.Config{LLM: "meta-llama/llama-3.3-70b", APIBase: "https://api.together.xyz/v1"}, nil, false, "Custom Provider"},
+		{"OpenRouter base URL without a key",
+			config.Config{LLM: "meta-llama/llama-3.3-70b", APIBase: "https://openrouter.ai/api/v1"}, nil, false, "OpenRouter"},
 		{"custom provider on a public host without a key",
 			config.Config{LLMProvider: "custom", LLM: "m", APIBase: "https://api.together.xyz/v1"}, nil, false, "Custom Provider"},
 		{"custom profile on a public host without a key",

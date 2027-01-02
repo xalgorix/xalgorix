@@ -71,7 +71,11 @@ func (r *Router) TestRoute(model string) (RouteResult, error) {
 		return RouteResult{}, fmt.Errorf("provider %q not found in catalog", providerID)
 	}
 	bareModel = normalizeProviderModel(entry, bareModel)
-	if isOpenRouterURL(entry.BaseURL) {
+	base := entry.BaseURL
+	if pk, ok := r.keys.Get(providerID); ok && pk.BaseURL != "" {
+		base = pk.BaseURL // the per-key base URL Route sends to
+	}
+	if isOpenRouterURL(base) {
 		bareModel = openRouterModelID(bareModel)
 	}
 
