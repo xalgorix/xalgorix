@@ -1913,12 +1913,13 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	var printed atomic.Int64 // bytes read from the command so far
 	var stuck atomic.Bool
 	if timeout > defaultCmdTimeout {
-		go func() {
-			if waitUntilStuck(ctx, cmd.Process.Pid, &printed) {
+		// It can outlive this call for a moment, so it gets its limits here.
+		go func(limit, interval time.Duration) {
+			if waitUntilStuck(ctx, cmd.Process.Pid, &printed, limit, interval) {
 				stuck.Store(true)
 				cancel()
 			}
-		}()
+		}(stuckAfter, stuckCheck)
 	}
 
 	// Read output in goroutines with periodic streaming.
