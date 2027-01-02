@@ -193,7 +193,7 @@ func TestPrototypePollutionNeedsJavaScript(t *testing.T) {
 		if r, _ := a.updatePlanTool(complete); r.Error == "" {
 			t.Errorf("%s: completed without a test", name)
 		}
-		hookWorkTracker(s, map[string]string{"tool_name": "http_request", "method": "POST", "url": "https://app.test/api/items", "body": `{"__proto__":{"x":1}}`})
+		trackCall(s, map[string]string{"tool_name": "http_request", "method": "POST", "url": "https://app.test/api/items", "body": `{"__proto__":{"x":1}}`})
 		if r, _ := a.updatePlanTool(complete); r.Error != "" {
 			t.Errorf("%s: a real test does not complete it: %s", name, r.Error)
 		}

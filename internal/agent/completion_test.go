@@ -18,7 +18,7 @@ func TestAuthCoverage_AdminProbingDoesNotCompleteAuth(t *testing.T) {
 	state.BearerAuthObserved = true
 
 	// Generic access-control activity: an /admin probe with method swap.
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -X PUT -d "role=admin" https://example.com/admin/dashboard`,
 	})

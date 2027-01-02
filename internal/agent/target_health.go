@@ -73,7 +73,8 @@ func (a *Agent) unreachableClaimRejection(t *Task, disposition, notes string) st
 			t.ID, t.VulnClass, origin, status)
 	case DispositionBlockedPolicy:
 		if len(a.state.UnreachableClaims) == 0 || operatorRuleRe.MatchString(notes) ||
-			!classNeedsRequestEvidence(t.VulnClass) || classExercisedTargetWide(a.state, t.VulnClass) {
+			!classNeedsRequestEvidence(t.VulnClass) || classExercisedTargetWide(a.state, t.VulnClass) ||
+			a.state.RefusedClasses[CanonicalVulnClassID(t.VulnClass)] {
 			return ""
 		}
 		return fmt.Sprintf(

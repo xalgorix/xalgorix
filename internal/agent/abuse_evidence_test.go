@@ -55,7 +55,7 @@ func TestAbuseRequestsCountAsTests(t *testing.T) {
 		if endpointTestedForClass(s, tc.route, tc.want) {
 			t.Fatalf("%s: counted before the request", name)
 		}
-		hookWorkTracker(s, tc.args)
+		trackCall(s, tc.args)
 		if !endpointTestedForClass(s, tc.route, tc.want) {
 			t.Errorf("%s: %s is not recorded for %s", name, tc.want, tc.route)
 		}
@@ -79,9 +79,10 @@ func TestOrdinaryRequestsAreNotAbuseTests(t *testing.T) {
 		"a percent-encoded normal path": {"tool_name": "http_request", "url": "https://app.test/admin/users/J%C3%BCrgen"},
 	} {
 		s := abuseState()
-		hookWorkTracker(s, args)
+		trackCall(s, args)
 		for class := range evidenceHints {
-			if s.VulnClassesTested[class] {
+			// Two object ids in one loop are an access test.
+			if s.VulnClassesTested[class] && (class != "idor" || name != "shell variables") {
 				t.Errorf("%s counts as a %s test", name, class)
 			}
 		}
@@ -118,8 +119,14 @@ func TestTestedAbuseTasksComplete(t *testing.T) {
 	s := abuseState()
 	s.Plan = AutoPlanFromState(s)
 	s.PlanBuilt = true
+	taskID := func(class string) string {
+		if class == "idor" {
+			return class
+		}
+		return "test-" + class
+	}
 	for class, hint := range evidenceHints {
-		task := s.Plan.Get("test-" + class)
+		task := s.Plan.Get(taskID(class))
 		if task == nil || !strings.Contains(task.Notes, hint) {
 			t.Fatalf("%s: task %+v does not say what counts as a test", class, task)
 		}
@@ -127,14 +134,17 @@ func TestTestedAbuseTasksComplete(t *testing.T) {
 			if !strings.HasPrefix(route, "app.test") {
 				route = "app.test" + route
 			}
-			hookWorkTracker(s, map[string]string{"tool_name": "http_request", "method": "PATCH", "url": "https://" + route,
+			trackCall(s, map[string]string{"tool_name": "http_request", "method": "PATCH", "url": "https://" + route,
 				"headers": `{"X-Original-URL":"` + strings.TrimPrefix(route, "app.test") + `"}`,
 				"body":    `{"isAdmin":true,"name":{"$ne":null},"quantity":-5}`})
+			if class == "idor" {
+				trackCall(s, map[string]string{"tool_name": "authz_matrix", "url": "https://" + route, "output": "report"})
+			}
 		}
 	}
 	reconcilePlan(s)
 	for class := range evidenceHints {
-		if task := s.Plan.Get("test-" + class); task.Status != TaskCompleted {
+		if task := s.Plan.Get(taskID(class)); task.Status != TaskCompleted {
 			t.Errorf("%s is %s after every route was tested", class, task.Status)
 		}
 	}
@@ -222,7 +232,7 @@ func TestEveryPlannedClassCanBeTested(t *testing.T) {
 			continue
 		}
 		s := NewScanState()
-		hookWorkTracker(s, map[string]string{"tool_name": "http_request", "method": "POST", "url": "https://app.test/x", "body": payload})
+		trackCall(s, map[string]string{"tool_name": "http_request", "method": "POST", "url": "https://app.test/x", "body": payload})
 		if !s.VulnClassesTested[class] {
 			t.Errorf("%s: %q does not count as a test", class, payload)
 		}

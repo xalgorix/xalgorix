@@ -1084,7 +1084,7 @@ func buildEnginePlan(state *ScanState, endpoints []string, scope phaseScope) *Pl
 			VulnClass: "idor",
 			Status:    TaskPending,
 			DependsOn: []string{"recon", "auth-session"},
-			Notes:     "",
+			Notes:     evidenceHints["idor"],
 			Origin:    "auto",
 		})
 	}

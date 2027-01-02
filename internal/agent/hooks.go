@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"net/url"
@@ -200,6 +201,13 @@ type ScanState struct {
 	// UnreachableClaims holds the plan checks that were to be closed as
 	// "target unreachable" while the target answered (unreachableClaimRejection).
 	UnreachableClaims map[string]bool
+	// RefusedClasses holds the classes with a test that was sent but got no
+	// answer from the application: a firewall refused it or the target was
+	// down. Such a test does not count as coverage (hookCoverageCredit).
+	RefusedClasses map[string]bool
+	// ObjectsRequested holds the first object requested per route with an
+	// object id, so a second one is recognized as an access test.
+	ObjectsRequested map[string]ObjectRequest
 	// PassiveScan is set when the scan may send no active test.
 	PassiveScan bool
 
@@ -764,6 +772,7 @@ func RegisterDefaultHooks(reg *HookRegistry) {
 	// Recon completion attribution runs before detectors so every result
 	// hook sees the freshly validated coverage state.
 	reg.Register(OnToolResult, hookReconResultTracker)
+	reg.Register(OnToolResult, hookCoverageCredit)
 	reg.Register(OnToolResult, hookSkillLoadTracker)
 	reg.Register(OnToolResult, hookAuthCoverageTracker)
 	reg.Register(OnToolResult, hookVerifierEvidenceBridge)
@@ -1219,8 +1228,9 @@ func hookReportRetryGuard(state *ScanState, args map[string]string) HookResult {
 }
 
 // ── hookWorkTracker ──────────────────────────────────────────────────────────
-// Replaces the trackWork() closure. Detects recon, injection, dirbusting,
-// access control testing, scanner usage, and skill loading from tool calls.
+// Replaces the trackWork() closure. Detects recon, requested endpoints and
+// scanner usage from tool calls. Which checks a call completes is decided from
+// its result (hookCoverageCredit).
 func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 	toolName := args["tool_name"]
 	state.UniqueToolsUsed[toolName] = true
@@ -1297,45 +1307,6 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 			}
 		}
 
-		// Detect injection testing — track unique endpoints
-		isInjection := strings.Contains(cmd, "sqlmap") || strings.Contains(cmd, "dalfox") ||
-			strings.Contains(cmd, "sleep(") || strings.Contains(cmd, "alert(") ||
-			strings.Contains(cmd, "<script>") || strings.Contains(cmd, "' or ") ||
-			strings.Contains(cmd, "' and ") || strings.Contains(cmd, "{{7*7}}") ||
-			strings.Contains(cmd, "etc/passwd") ||
-			strings.Contains(cmd, "$ne") || strings.Contains(cmd, "$gt") ||
-			strings.Contains(cmd, "__proto__") || strings.Contains(cmd, "%0d%0a") ||
-			(strings.Contains(cmd, "content-length") && strings.Contains(cmd, "transfer-encoding"))
-		if isInjection {
-			if endpoint != "" {
-				state.InjectionEndpoints[endpoint] = true
-			}
-		}
-
-		// Record the exact endpoint × class pairs represented by this request.
-		// Aggregate class booleans alone are insufficient: SQLi on /login must
-		// not make /search appear SQLi-tested.
-		recordCommandClassCoverage(state, endpoint, cmd)
-		recordAbuseCoverage(state, endpoint, sentCommandText(cmd), isWriteMethod(methodFromCurlCmd(rawCmd)))
-
-		if strings.Contains(cmd, "ffuf") || strings.Contains(cmd, "gobuster") ||
-			strings.Contains(cmd, "dirsearch") || strings.Contains(cmd, "feroxbuster") {
-			markEndpointClassCoverage(state, endpoint, "dirbusting")
-		}
-		if strings.Contains(cmd, "arjun") || strings.Contains(cmd, "x8 ") ||
-			strings.Contains(cmd, "paramspider") || strings.Contains(cmd, "parameth") {
-			markEndpointClassCoverage(state, endpoint, "parameter_mining")
-		}
-
-		// Detect access control testing — track unique endpoints
-		isAccessControl := containsAccessControlIndicator(cmd)
-		if isAccessControl {
-			if endpoint != "" {
-				state.AccessControlEndpoints[endpoint] = true
-			}
-			markEndpointClassCoverage(state, endpoint, "idor")
-		}
-
 		// Detect scanner usage
 		if strings.Contains(cmd, "nuclei") || strings.Contains(cmd, "sqlmap") ||
 			strings.Contains(cmd, "dalfox") || strings.Contains(cmd, "ffuf") ||
@@ -1353,7 +1324,6 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 		if rawCode == "" {
 			rawCode = args["script"]
 		}
-		code := strings.ToLower(rawCode)
 		endpoint := extractEndpointFromCmd(rawCode)
 		if endpoint != "" {
 			state.EndpointsTested[endpoint] = true
@@ -1364,16 +1334,12 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 				Promote:    true,
 			})
 		}
-		recordCommandClassCoverage(state, endpoint, code)
-		recordAbuseCoverage(state, endpoint, code, scriptWriteRe.MatchString(code))
 	}
 
 	// Native HTTP tools and deterministic verifiers do not pass through the
 	// terminal branch. Count their concrete URL and payloads as well, otherwise
 	// the planner would repeatedly ask for work the agent already performed.
-	if toolName == "http_request" || toolName == "send_request" ||
-		toolName == "authz_matrix" || strings.HasPrefix(toolName, "verify_") ||
-		toolName == "browser_action" {
+	if isRequestTool(toolName) {
 		endpoint := endpointFromToolArgs(args)
 		if endpoint != "" {
 			state.EndpointsTested[endpoint] = true
@@ -1386,14 +1352,6 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 				Promote:     true,
 			})
 		}
-		requestText := joinedToolArgs(args)
-		recordDetectedClassCoverage(state, endpoint, requestText)
-		recordAbuseCoverage(state, endpoint, strings.ToLower(requestText), isWriteMethod(args["method"]))
-		if (toolName == "http_request" || toolName == "send_request") &&
-			containsAccessControlIndicator(requestText) {
-			markEndpointClassCoverage(state, endpoint, "idor")
-		}
-		recordVerifierCoverage(state, endpoint, toolName, args)
 	}
 
 	// Track endpoint inventory saved (mandatory recon checklist step 5)
@@ -1480,36 +1438,54 @@ func isMeaningfulSecurityTestCall(toolName string, args map[string]string) bool 
 	}
 }
 
-// recordDetectedClassCoverage classifies concrete payloads in a command or
-// request and records each class against the endpoint that received it.
-func recordDetectedClassCoverage(state *ScanState, endpoint, text string) {
-	for _, class := range detectedVulnClasses(text) {
-		markEndpointClassCoverage(state, endpoint, class)
+// injectedCommandRe matches "cat" with an argument, or "id", right after a ";"
+// or "|".
+var injectedCommandRe = regexp.MustCompile(`^\s*(?:cat(?:\s|\\\s|%20|%09|\+|\$\{?ifs)|id(?:$|[\s"'&|;)#]))`)
+
+// idPayloadRe is the same for "id" in text that is no shell command. A cookie
+// "a=b; id=5" is no payload.
+var idPayloadRe = regexp.MustCompile(`[;|]\s*id(?:$|[\s"'&|;)#])`)
+
+// encodedCommandPayload matches the same with a URL-encoded ";" or "|".
+var encodedCommandPayload = regexp.MustCompile(`(?:%3b|%7c)(?:\s|%20|%09|\+)*(?:cat(?:\s|%20|%09|\+|\$\{?ifs|%24%7bifs)|id(?:$|[\s"'&|;)#%]))`)
+
+var (
+	// sqlPayloadRe matches SQL conditions and UNION queries in any spelling a
+	// URL allows: 1 AND 1=1, 1'or'1'='1, 1/**/UNION/**/ALL/**/SELECT.
+	sqlPayloadRe = regexp.MustCompile(`\bunion(?:\s|/\*.{0,10}?\*/|all\b|\()+select\b|['")\d](?:\s|/\*.{0,10}?\*/)*(?:and|or|\|\|)\s*['"(]?\d+['"]?\s*(?:=|<|>|like)\s*['"]?\d|'\s*(?:or|\|\|)\s*'|waitfor\s+delay|pg_sleep|benchmark\(`)
+	// templatePayloadRe matches a template expression to evaluate.
+	templatePayloadRe = regexp.MustCompile(`\{\{\s*(?:['"\w.]+\s*\*|config\b|self\b|request\b|''|\[\]|cycler|lipsum)|\$\{\s*\d+\s*\*|<%=?\s*\d+\s*\*|#\{\s*\d+\s*\*`)
+	// callbackURLRe and internalURLRe match an address the target is asked to
+	// fetch: a callback host, or an internal address as a JSON value or entity.
+	callbackURLRe = regexp.MustCompile(`[=:]\s*\\?["']?(?:https?:)?//[\w.-]+\.(?:oast\.\w+|oastify\.com|interact\.sh|interactsh\.com|burpcollaborator\.net)`)
+	internalURLRe = regexp.MustCompile(`(?:"\s*:\s*\\?"(?:https?|gopher|dict|file|ftp)|!entity[^>]*\ssystem\s+\\?["'](?:https?|gopher|ftp))://(?:127\.|localhost|10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[::|/)`)
+
+	xmlEntityRe      = regexp.MustCompile(`!entity[^>]*`)
+	percentEncodedRe = regexp.MustCompile(`%[0-9a-f]{2}`)
+)
+
+// withDecodedURL returns lower-case text followed by its URL-decoded form, so
+// a payload is recognized however it was sent.
+func withDecodedURL(text string) string {
+	if !percentEncodedRe.MatchString(text) && !strings.Contains(text, "+") {
+		return text
 	}
+	return text + "\n" + strings.ToLower(percentEncodedRe.ReplaceAllStringFunc(strings.ReplaceAll(text, "+", " "), func(code string) string {
+		if b, err := hex.DecodeString(code[1:]); err == nil {
+			return string(b)
+		}
+		return code
+	}))
 }
 
-// recordCommandClassCoverage is recordDetectedClassCoverage for a shell
-// command or script the agent runs itself, whose own syntax is not a payload.
-func recordCommandClassCoverage(state *ScanState, endpoint, command string) {
-	for _, class := range detectedCommandVulnClasses(command) {
-		markEndpointClassCoverage(state, endpoint, class)
-	}
-}
-
-// catAfterSeparator matches "cat" and a separator right after a ";" or "|".
-var catAfterSeparator = regexp.MustCompile(`^\s*cat(?:\s|\\\s|%20|%09|\+|\$\{?ifs)`)
-
-// encodedCatPayload matches a URL-encoded "; cat" or "| cat".
-var encodedCatPayload = regexp.MustCompile(`(?:%3b|%7c)(?:%20|%09|\+)*cat(?:\s|%20|%09|\+|\$\{?ifs|%24%7bifs)`)
-
-// commandSendsCatPayload reports a "; cat" or "| cat" that a command sends
-// rather than runs: inside quotes ('; cat /etc/passwd', "ip=1 | cat ...",
+// commandSendsPayload reports a "; cat", "| cat", "; id" or "| id" that a
+// command sends rather than runs: inside quotes ('; cat /etc/passwd', "ip=1 | cat ...",
 // {"host":"x;cat ..."}, a Shellshock header), escaped (\;cat), or URL-encoded
 // (%3bcat). The shell runs an unquoted ";" or "|" itself, even in the middle of
 // an unquoted URL, so those are the agent's own chaining (curl ... -o out.html;
 // cat out.html, echo "exit=$?"; cat h.txt). The text must be lower case.
-func commandSendsCatPayload(command string) bool {
-	if encodedCatPayload.MatchString(command) {
+func commandSendsPayload(command string) bool {
+	if encodedCommandPayload.MatchString(command) {
 		return true
 	}
 	var quote byte
@@ -1520,7 +1496,7 @@ func commandSendsCatPayload(command string) bool {
 		switch {
 		case escaped:
 			escaped = false
-			if separator && catAfterSeparator.MatchString(command[i+1:]) {
+			if separator && injectedCommandRe.MatchString(command[i+1:]) {
 				return true
 			}
 		case c == '\\' && quote != '\'':
@@ -1528,7 +1504,7 @@ func commandSendsCatPayload(command string) bool {
 		case quote != 0:
 			if c == quote {
 				quote = 0
-			} else if separator && catAfterSeparator.MatchString(command[i+1:]) {
+			} else if separator && injectedCommandRe.MatchString(command[i+1:]) {
 				return true
 			}
 		case c == '\'' || c == '"':
@@ -1554,14 +1530,15 @@ func detectedCommandVulnClasses(command string) []string {
 
 func vulnClassesIn(text string, shellCommand bool) []string {
 	text = strings.ToLower(text)
-	catPayload := strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ")
+	commandPayload := strings.Contains(text, "; cat ") || strings.Contains(text, "| cat ") || idPayloadRe.MatchString(text)
 	if shellCommand {
-		catPayload = commandSendsCatPayload(text)
+		commandPayload = commandSendsPayload(text)
 	}
+	text = withDecodedURL(text)
 	var classes []string
 	if strings.Contains(text, "sqlmap") || strings.Contains(text, "' or ") ||
-		strings.Contains(text, "' and ") || strings.Contains(text, "union select") ||
-		strings.Contains(text, "sleep(") {
+		strings.Contains(text, "' and ") || strings.Contains(text, "sleep(") ||
+		sqlPayloadRe.MatchString(text) {
 		classes = append(classes, "sqli")
 	}
 	if strings.Contains(text, "<script") || strings.Contains(text, "alert(") ||
@@ -1571,23 +1548,24 @@ func vulnClassesIn(text string, shellCommand bool) []string {
 	}
 	if strings.Contains(text, "{{7*7}}") || strings.Contains(text, "${7*7}") ||
 		strings.Contains(text, "<%=7*7%>") || strings.Contains(text, "#{7*7}") ||
-		strings.Contains(text, "ssti") {
+		strings.Contains(text, "ssti") || templatePayloadRe.MatchString(text) {
 		classes = append(classes, "ssti")
 	}
 	if strings.Contains(text, "%0d%0a") || strings.Contains(text, "\\r\\n") ||
 		strings.Contains(text, "crlf") {
 		classes = append(classes, "crlf")
 	}
-	if strings.Contains(text, "; id") || strings.Contains(text, "| id") ||
-		strings.Contains(text, "$(id)") || strings.Contains(text, "`id`") ||
-		catPayload {
+	if strings.Contains(text, "$(id)") || strings.Contains(text, "`id`") || commandPayload {
 		classes = append(classes, "cmdi")
 	}
-	if strings.Contains(text, "../") || strings.Contains(text, "etc/passwd") ||
-		strings.Contains(text, "..%2f") {
+	// A file named in an XML entity is an XXE test, not a path traversal.
+	paths := xmlEntityRe.ReplaceAllString(text, "")
+	if strings.Contains(paths, "../") || strings.Contains(paths, "etc/passwd") ||
+		strings.Contains(paths, "..%2f") {
 		classes = append(classes, "path_traversal")
 	}
-	if containsSSRFIndicator(text) {
+	if containsSSRFIndicator(text) || internalURLRe.MatchString(text) ||
+		(callbackURLRe.MatchString(text) && !strings.Contains(text, "!entity")) {
 		classes = append(classes, "ssrf")
 	}
 	// XXE requires an actual entity/doctype-injection attempt: a harmless
@@ -1665,7 +1643,8 @@ func vulnClassesIn(text string, shellCommand bool) []string {
 	// Cloud posture: cloud-service inspection against the target.
 	if strings.Contains(text, "s3api") || strings.Contains(text, "aws s3") ||
 		strings.Contains(text, "gcloud") || strings.Contains(text, "kubectl") ||
-		strings.Contains(text, "imds") || strings.Contains(text, "cloud metadata") {
+		strings.Contains(text, "imds") || strings.Contains(text, "cloud metadata") ||
+		strings.Contains(text, "169.254.169.254") {
 		classes = append(classes, "cloud-config")
 	}
 	if strings.Contains(text, "s3.amazonaws.com") || strings.Contains(text, "storage.googleapis.com") ||
@@ -1706,14 +1685,12 @@ func containsAccessControlIndicator(text string) bool {
 	// URL-only tokens ("/admin" in a normal GET) and parameter names alone
 	// ("role=" in a request) are NOT access-control coverage — visiting an
 	// admin URL proves nothing about authorization. Coverage needs a
-	// boundary-crossing signal: a method override, a rewrite header, a
-	// state-changing method swap, or the classic cross-object probes
-	// (/user/1 vs /user/2, id substitution).
-	if strings.Contains(text, "/user/1") || strings.Contains(text, "/user/2") ||
-		strings.Contains(text, "id=1") || strings.Contains(text, "id=2") ||
-		strings.Contains(text, "x-original-url") ||
+	// boundary-crossing signal: a method override, a rewrite header, or a
+	// state-changing method swap. Requests for a second object are recognized
+	// by creditObjectAccess; one request with id=1 is no test.
+	if strings.Contains(text, "x-original-url") ||
 		strings.Contains(text, "x-http-method-override") || strings.Contains(text, "x-rewrite-url") ||
-		strings.Contains(text, "-x options") || strings.Contains(text, "-x put") ||
+		strings.Contains(text, "-x put") ||
 		strings.Contains(text, "-x patch") || strings.Contains(text, "-x delete") {
 		return true
 	}
@@ -1867,17 +1844,21 @@ func endpointFromToolArgs(args map[string]string) string {
 	return ""
 }
 
+// joinedToolArgs is everything a call sends. Result hooks get the answer in the
+// same map; it is not part of the request.
 func joinedToolArgs(args map[string]string) string {
 	var values []string
 	for key, value := range args {
-		if key != "tool_name" && key != "tool" {
+		if key != "tool_name" && key != "tool" && key != "output" && key != "error" {
 			values = append(values, value)
 		}
 	}
 	return strings.Join(values, " ")
 }
 
-func recordVerifierCoverage(state *ScanState, endpoint, toolName string, args map[string]string) {
+// verifierClassOf returns the class a deterministic verifier tests, "" for
+// every other tool.
+func verifierClassOf(toolName string, args map[string]string) string {
 	class := ""
 	switch toolName {
 	case "verify_sqli":
@@ -1908,7 +1889,7 @@ func recordVerifierCoverage(state *ScanState, endpoint, toolName string, args ma
 	case "verify_timing":
 		class = CanonicalVulnClassID(args["vuln_class"])
 	}
-	markEndpointClassCoverage(state, endpoint, class)
+	return class
 }
 
 // verifierClassForTool maps a deterministic verifier tool to its canonical
