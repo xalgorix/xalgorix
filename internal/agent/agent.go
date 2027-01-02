@@ -234,6 +234,7 @@ type Agent struct {
 	ctx                        context.Context
 	cancel                     context.CancelFunc
 	lastActivity               time.Time
+	queueWait                  atomic.Int64 // nanoseconds the current model request was queued
 	activityMu                 sync.Mutex
 	scanStart                  time.Time // when Run() was called
 	discoveryMode              bool      // When true, allow finish at any iteration (for Phase 1 enumeration)
@@ -2033,6 +2034,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 		var response string
 		var usage *llm.TokenUsage
 		var err error
+		requestEnded := a.trackModelRequest()
 		if a.nativeToolCalling {
 			// Repair assistant/tool pairing at the boundary so pruning or an
 			// early exit on a previous iteration cannot make the history
@@ -2044,6 +2046,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 			// writes into structured calls, so read those too.
 			response, apiToolCalls, usage, err = a.client.ChatWithUsageToolCalls(msgsSnapshot, nil)
 		}
+		requestTook := requestEnded(err)
 		a.recordTokenAttribution(usage, msgsSnapshot, iter, category, 0)
 		if usage != nil && usage.TotalTokens > 0 && a.state != nil {
 			a.state.FinishRecoveryPending = false
@@ -2060,7 +2063,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 		}
 
 		if err != nil {
-			if a.handleModelError(err) {
+			if a.handleModelError(err, requestTook) {
 				return
 			}
 			continue
@@ -2234,7 +2237,7 @@ func (a *Agent) SendMessage(message string) (string, error) {
 	a.msgMu.Lock()
 	a.messages = append(a.messages, llm.Message{
 		Role:    "user",
-		Content: "[USER MESSAGE DURING SCAN]: " + message,
+		Content: operatorMessagePrefix + message,
 	})
 	a.msgMu.Unlock()
 

@@ -86,9 +86,9 @@ func (a *Agent) configureState(targets []string) {
 	a.resetPassiveReconGuardForRun()
 }
 
-// handleModelError deals with a failed model request: it waits before the next
-// attempt, or reports that the scan must stop.
-func (a *Agent) handleModelError(err error) (stop bool) {
+// handleModelError deals with a model request that failed after took: it waits
+// before the next attempt, or reports that the scan must stop.
+func (a *Agent) handleModelError(err error, took time.Duration) (stop bool) {
 	// A configuration error (no provider configured, missing base
 	// URL, refused endpoint, unknown profile) comes from the
 	// resolver before any request is sent, so it fails the same way
@@ -119,6 +119,18 @@ func (a *Agent) handleModelError(err error) (stop bool) {
 		return a.waitForProvider(err, "provider_rate_limited", 0)
 	case llm.ErrorClassOverloaded:
 		return a.waitForProvider(err, "provider_overloaded", 0)
+	case llm.ErrorClassUnavailable:
+		// An outage pauses the scan with the same reason as an overload, so
+		// whatever resumes those scans resumes this one too. Unlike an overload
+		// it can also be a wrong address in the settings, so the scan's log names
+		// the error once.
+		if a.state.ConsecutiveRateLimits == 0 {
+			a.emit(Event{Type: "error", Content: fmt.Sprintf("LLM error, waiting for the provider: %s", errStr), TotalTokens: a.syncBudgetTokens()})
+		}
+		// A refusal comes at once, but a provider that hangs takes minutes to
+		// fail. That time is part of the wait.
+		a.state.CumulativeRateLimitWait += took
+		return a.waitForProvider(err, "provider_overloaded", 0)
 	case llm.ErrorClassQuotaExhausted:
 		return a.waitForProvider(err, "provider_quota_exhausted", 30*time.Second)
 	}
@@ -138,7 +150,7 @@ func (a *Agent) handleModelError(err error) (stop bool) {
 	return a.waitOrStop(backoff) || a.stopped.Load()
 }
 
-// waitForProvider deals with a rate limited, overloaded or exhausted provider:
+// waitForProvider deals with a rate limited, overloaded, unavailable or exhausted provider:
 // back off in progressive increments and keep retrying until the upstream provider recovers or the window refreshes.
 //
 // CRITICAL:

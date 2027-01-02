@@ -210,31 +210,22 @@ func TestClearQueueState_RemovesPendingScanFile(t *testing.T) {
 }
 
 // Regression: a PENDING scan must NOT be marked "stopped by user" merely
-// because the global stopReq flag is true. Before the fix, stopReq was a
-// shared flag whose lifetime was decoupled from any one scan (set true by
-// Stop All / SIGTERM, cleared only when some OTHER scan started). The
-// admission loop read it directly and killed pending scans that observed a
-// stale-true value — producing "stopped by user" with no user action against
-// that scan. The fix made stop signaling per-instance: the admission/target
-// loops now consult instanceInterrupted / instance.Status only, never the
-// global flag. This test pins that contract: a stale stopReq MUST NOT
-// interrupt a pending instance; only the instance's own status change does.
-func TestStopReqGlobalFlagDoesNotInterruptPendingScan(t *testing.T) {
+// because an earlier Stop All stopped other scans. Stop signaling is
+// per-instance: the admission/target loops consult instanceInterrupted /
+// instance.Status only. This test pins that contract: only the instance's own
+// status change interrupts it.
+func TestEarlierStopAllDoesNotInterruptPendingScan(t *testing.T) {
 	s := newTestServer(t, nil)
+	stopAll(s)
 
 	inst := &ScanInstance{ID: "pend-1", Status: "pending"}
 	s.instancesMu.Lock()
 	s.instances["pend-1"] = inst
 	s.instancesMu.Unlock()
 
-	// Simulate the exact cause of the bug: a stale/Stop-All/SIGTERM global
-	// stopReq left true while this scan is parked pending.
-	s.stopReq.Store(true)
-
-	// instanceInterrupted is what the loops now consult. A pending scan must
-	// NOT be considered interrupted just because stopReq is true.
+	// instanceInterrupted is what the loops consult.
 	if s.instanceInterrupted("pend-1") {
-		t.Error("a pending scan must NOT be interrupted by a stale global stopReq (per-instance signal only)")
+		t.Error("a pending scan must NOT be interrupted by an earlier Stop All (per-instance signal only)")
 	}
 
 	// And the instance's status must be untouched.
@@ -245,7 +236,7 @@ func TestStopReqGlobalFlagDoesNotInterruptPendingScan(t *testing.T) {
 	inst.mu.RUnlock()
 
 	// The correct stop channel: flip the instance's OWN status. Now it IS
-	// interrupted, and stopReq is irrelevant.
+	// interrupted.
 	inst.mu.Lock()
 	inst.Status = "stopped"
 	inst.mu.Unlock()
@@ -369,8 +360,9 @@ func TestSingleTargetScanInterruptedOnShutdown_PreservesQueueStateAndResumesOnRe
 	}
 	s.saveScanRecordTo(initialRec, scanDir)
 
-	// Simulate server shutdown: signal handler stops instance and sets stopReq
-	s.stopReq.Store(true)
+	// Simulate server shutdown: signal handler closes shutdownChan and stops
+	// the instance
+	close(s.shutdownChan)
 	inst.mu.Lock()
 	inst.Status = "stopped"
 	inst.StopReason = "signal_terminated"
@@ -378,8 +370,8 @@ func TestSingleTargetScanInterruptedOnShutdown_PreservesQueueStateAndResumesOnRe
 	inst.mu.Unlock()
 
 	// Verify shouldAdvanceQueueAfterTarget returns false
-	if shouldAdvanceQueueAfterTarget(s.stopReq.Load(), inst.Status) {
-		t.Error("shouldAdvanceQueueAfterTarget must return false when stopReq is true")
+	if shouldAdvanceQueueAfterTarget(s.serverShuttingDown(), inst.Status) {
+		t.Error("shouldAdvanceQueueAfterTarget must return false during a server shutdown")
 	}
 
 	// Verify shouldPreserveQueueStateOnExit returns true
@@ -427,8 +419,8 @@ func TestSingleTargetScanInterruptedOnShutdown_PreservesQueueStateAndResumesOnRe
 		t.Errorf("queue state CurrentIdx = %d, want 0", foundEntry.state.CurrentIdx)
 	}
 
-	// Now simulate server restart: wipe memory instances, reset stopReq, call rebuildInstancesFromDisk
-	s.stopReq.Store(false)
+	// Now simulate server restart: wipe memory instances, call rebuildInstancesFromDisk
+	s.shutdownChan = make(chan struct{})
 	s.instancesMu.Lock()
 	delete(s.instances, instID)
 	s.instancesMu.Unlock()

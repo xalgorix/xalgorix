@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"net/http"
 	"strings"
 )
 
@@ -17,6 +18,9 @@ const (
 
 	// ErrorClassOverloaded represents provider-side capacity overload (e.g. Anthropic HTTP 529).
 	ErrorClassOverloaded ErrorClass = "overloaded"
+
+	// ErrorClassUnavailable represents a provider outage: a server error, or no answer at all.
+	ErrorClassUnavailable ErrorClass = "unavailable"
 
 	// ErrorClassContextWindow represents prompt length / token limit exceeding context window.
 	ErrorClassContextWindow ErrorClass = "context_window"
@@ -70,6 +74,12 @@ func ClassifyErrorString(rawErr string) ClassifiedError {
 			Class:   ErrorClassOverloaded,
 			Message: "LLM provider is temporarily overloaded (upstream capacity saturated)",
 		}
+	case "invalid_api_key", "unauthenticated", "permission_denied":
+		// Some gateways wrap a refused key in a 500. It does not clear by waiting.
+		return ClassifiedError{
+			Class:   ErrorClassAuth,
+			Message: "LLM provider authentication or permission error",
+		}
 	}
 
 	// 2. Quota / Credit Exhaustion
@@ -114,7 +124,16 @@ func ClassifyErrorString(rawErr string) ClassifiedError {
 		}
 	}
 
-	// 5. Auth / Permission errors
+	// 5. Outage. Checked before the permanent errors, because a request that timed
+	// out reads like one that was canceled.
+	if isUnavailableError(errStr) {
+		return ClassifiedError{
+			Class:   ErrorClassUnavailable,
+			Message: "LLM provider is unavailable (server error, or no answer)",
+		}
+	}
+
+	// 6. Auth / Permission errors
 	if isNonRetryableLLMError(errStr) {
 		return ClassifiedError{
 			Class:   ErrorClassAuth,
@@ -126,4 +145,27 @@ func ClassifyErrorString(rawErr string) ClassifiedError {
 		Class:   ErrorClassGeneric,
 		Message: rawErr,
 	}
+}
+
+// isUnavailableError reports whether a lowercase error text says that the
+// provider failed to answer: a server error, a connection that could not be made
+// or broke, or a request that timed out.
+func isUnavailableError(errStr string) bool {
+	if status := responseErrorStatus(errStr); status != 0 {
+		return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
+	}
+	for _, permanent := range []string{
+		"context canceled", // the scan was stopped
+		"x509:", "unsupported protocol scheme", "http response to https client", "invalid header field",
+	} {
+		if strings.Contains(errStr, permanent) {
+			return false
+		}
+	}
+	// These are the texts the client puts around a transport failure, whatever
+	// its cause, and the one for a connection that was never made.
+	return strings.Contains(errStr, `request failed: post "`) ||
+		strings.Contains(errStr, "failed to read response body:") ||
+		strings.Contains(errStr, "error reading responses stream:") ||
+		strings.Contains(errStr, "dial tcp")
 }

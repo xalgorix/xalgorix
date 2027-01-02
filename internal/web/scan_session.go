@@ -263,6 +263,7 @@ func (s *Server) executeScanSession(sess *scanSession) {
 		sess.agent.Stop()
 		return
 	}
+	s.reportLostSecrets(sess)
 	s.runSessionAgent(sess)
 
 	if status, stopReason := s.instanceRunStatus(sess.instanceID); isInterruptedInstanceStatus(status) {
@@ -438,6 +439,9 @@ func (s *Server) runSessionAgent(sess *scanSession) {
 	instruction := sess.instruction
 	if len(sess.severityFilter) > 0 {
 		instruction = buildSeverityPrefix(sess.severityFilter) + "\n\n" + instruction
+	}
+	if note := lostLoginInstruction(sess.lostSecrets); note != "" {
+		instruction += "\n\n" + note
 	}
 	// Recheck the parent after record setup; a stop racing this point either
 	// makes this check fail or observes the registered agent and sets its
@@ -804,7 +808,7 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 	}
 	status, stopReason := s.instanceRunStatus(sess.instanceID)
 	interrupted := isInterruptedInstanceStatus(status)
-	if !interrupted && (s.stopReq.Load() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil)) {
+	if !interrupted && (s.serverShuttingDown() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil)) {
 		status, stopReason, interrupted = "stopped", "server_shutdown", true
 	}
 	if interrupted {

@@ -1,5 +1,7 @@
 package reporting
 
+import "slices"
+
 // severityRank maps severity strings to numeric levels for comparison.
 var severityRank = map[string]int{
 	"none": 0, "info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4,
@@ -29,17 +31,24 @@ type severityCap struct {
 	unless condition // evidence that allows a higher severity; nil when none can
 	proven string    // the cap with that evidence; empty for none
 	reason string
+
+	// judges names the classes this cap also holds for when the report proves
+	// one of them (see provenBug): it is about that class, or about something
+	// the same proof shows. For other proven bugs the words are a side remark.
+	judges []string
 }
 
-// classifySeverity enforces maximum severity caps based on vulnerability type.
+// capSeverity enforces maximum severity caps based on vulnerability type.
 // Returns the (possibly capped) severity and a reason if it was changed.
-func classifySeverity(title, description, severity, proof string) (string, string) {
-	rank := severityRank[severity]
+func capSeverity(c claim) (string, string) {
+	severity, rank := c.severity, severityRank[c.severity]
 	if rank <= severityRank["low"] {
 		return severity, "" // info/low/unknown — no need to cap further
 	}
-	c := newClaim(title, description, "", severity, proof)
 	for _, limit := range severityCaps {
+		if c.bug != "" && !slices.Contains(limit.judges, c.bug) {
+			continue
+		}
 		if rank > severityRank[limit.max] && limit.claims(c) && (limit.unless == nil || !limit.unless(c)) {
 			return limit.max, limit.reason
 		}
@@ -49,7 +58,10 @@ func classifySeverity(title, description, severity, proof string) (string, strin
 	// finding "Contact Injection" instead of "Stored XSS"), apply caps based on
 	// the canonical vuln type extracted from title + description. This ensures
 	// consistent classification regardless of LLM title framing.
-	vulnType := extractVulnType(title, description)
+	vulnType := c.bug
+	if vulnType == "" {
+		vulnType = extractVulnType(c.title, c.text)
+	}
 	if vulnType == "xss" && c.says("stored", "persistent", "stores", "persist", "permanent", "saved in") {
 		vulnType = "stored_xss"
 	}
@@ -71,9 +83,9 @@ func classifySeverity(title, description, severity, proof string) (string, strin
 // lowest caps first.
 //
 // They match a word anywhere in the report, so they also meet reports that only
-// mention a kind of finding in passing. The words in their exceptions are
-// therefore broad; a report that is of the kind still has to pass
-// severityCapsByType.
+// mention a kind of finding in passing. A report that proves another bug is left
+// alone (see judges). The words in their exceptions are broad for the others; a
+// report that is of the kind still has to pass severityCapsByType.
 var severityCaps = []severityCap{
 	// ── Informational only ──
 	{
@@ -98,6 +110,7 @@ var severityCaps = []severityCap{
 		claims: says("self-xss", "self xss"),
 		max:    "info",
 		reason: "Self-XSS only affects the user's own session — not exploitable against others",
+		judges: []string{"xss"},
 	},
 	{
 		claims: says("debug mode", "debug enabled", "stack trace exposed", "verbose error"),
@@ -118,6 +131,7 @@ var severityCaps = []severityCap{
 		claims: says("email disclosure", "email address found", "email harvesting"),
 		max:    "info",
 		reason: "Email disclosure is informational",
+		judges: append([]string{"info_disclosure"}, accessClasses...),
 	},
 	{
 		claims: says("dns zone transfer", "zone transfer"),
@@ -128,16 +142,19 @@ var severityCaps = []severityCap{
 		claims: says("writekey", "write_key", "write key", "analytics key", "segment key", "analytics api key"),
 		max:    "info",
 		reason: "Analytics writeKeys are public client-side tokens — not a security vulnerability",
+		judges: []string{"info_disclosure"},
 	},
 	{
 		claims: says("sentry dsn", "ingest.sentry.io", "sentry.io/api"),
 		max:    "info",
 		reason: "Sentry DSN is a public client-side key — not a vulnerability",
+		judges: []string{"info_disclosure"},
 	},
 	{
 		claims: says("public_env", "next_public_", "react_app_", "window.__singletons"),
 		max:    "info",
 		reason: "Client-side environment variables (PUBLIC_ENV, NEXT_PUBLIC_*) are public by design",
+		judges: []string{"info_disclosure"},
 	},
 
 	// ── Low at most ──
@@ -194,24 +211,28 @@ var severityCaps = []severityCap{
 		max:    "medium",
 		unless: anyOf(proves("account takeover", "session hijack", "cookie stolen", "admin access", "document.cookie"), provesXSSImpact),
 		reason: "Reflected XSS is medium (CVSS 4.0-6.9) per HackerOne — needs proven session hijack for high",
+		judges: []string{"xss"},
 	},
 	{
 		claims: says("dom xss", "dom-based xss"),
 		max:    "medium",
 		unless: anyOf(proves("account takeover", "session hijack", "cookie stolen", "admin access"), provesXSSImpact),
 		reason: "DOM XSS is medium (CVSS 4.0-6.9) per HackerOne — needs proven session hijack for high",
+		judges: []string{"xss"},
 	},
 	{
 		claims: says("csrf", "cross-site request forgery"),
 		max:    "medium",
 		unless: anyOf(provesOrSays("password", "admin", "delete account", "transfer", "payment", "email change", "role change"), provesCSRFImpact),
 		reason: "CSRF is medium (CVSS 4.0-6.9) per HackerOne — needs critical action impact (password change, payment) for high",
+		judges: []string{"csrf"},
 	},
 	{
 		claims: says("information disclosure", "info disclosure", "sensitive data exposure"),
 		max:    "medium",
 		unless: anyOf(proves("password", "credential", "api key", "secret", "token", "pii", "ssn", "credit card"), provesDisclosureImpact),
 		reason: "Information disclosure is medium (CVSS 4.0-6.9) per HackerOne — needs PII/credential exposure for high",
+		judges: []string{"info_disclosure"},
 	},
 
 	// ── High at most ──
@@ -220,30 +241,35 @@ var severityCaps = []severityCap{
 		max:    "high",
 		unless: anyOf(proves("admin", "rce", "mass", "worm", "all users", "account takeover"), provesStoredXSSImpact),
 		reason: "Stored XSS is high (CVSS 7.0-8.9) per HackerOne — needs admin access/mass ATO/RCE chain for critical",
+		judges: []string{"xss"},
 	},
 	{
 		claims: says("ssrf", "server-side request forgery", "server side request forgery"),
 		max:    "high",
 		unless: anyOf(proves("aws", "metadata", "169.254", "cloud", "credentials", "rce", "internal network", "full access"), provesSSRFImpact),
 		reason: "SSRF is high (CVSS 7.0-8.9) per HackerOne — needs cloud metadata/credential exposure or RCE for critical",
+		judges: []string{"ssrf"},
 	},
 	{
 		claims: says("idor", "insecure direct object"),
 		max:    "high",
 		unless: anyOf(proves("all users", "mass", "database dump", "admin access", "full", "account takeover"), provesIDORImpact),
 		reason: "IDOR is high (CVSS 7.0-8.9) per HackerOne — needs mass data dump or admin access for critical",
+		judges: []string{"idor", accountControl},
 	},
 	{
 		claims: says("file inclusion", "lfi", "local file inclusion", "path traversal", "directory traversal"),
 		max:    "high",
 		unless: anyOf(proves("rce", "remote code", "shell", "/etc/shadow", "proc/self", "command execution"), provesLFIImpact),
 		reason: "File inclusion is high (CVSS 7.0-8.9) per HackerOne — needs RCE or shadow file access for critical",
+		judges: []string{"lfi"},
 	},
 	{
 		claims: says("authentication bypass", "auth bypass", "login bypass"),
 		max:    "high",
 		unless: anyOf(proves("admin", "root", "superuser", "full access", "all accounts"), provesAuthBypassImpact),
 		reason: "Auth bypass is high (CVSS 7.0-8.9) per HackerOne — needs admin/root access for critical",
+		judges: []string{"auth_bypass", accountControl},
 	},
 }
 

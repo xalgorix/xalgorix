@@ -11,10 +11,9 @@ import (
 )
 
 // reservedTopLevelNames are direct children of Data_Dir that hold system
-// state, not scan output. The data-dir delete endpoint and the startup sweep
-// never remove them, and the retention sweeper and DELETE /api/scans/{id}
-// never remove anything inside them except saved scans under _saved (see
-// safeToDeleteScanDir). This is the
+// state, not scan output. The data-dir delete endpoint never removes them, and
+// the retention sweeper and DELETE /api/scans/{id} never remove anything inside
+// them except saved scans under _saved (see safeToDeleteScanDir). This is the
 // single source of truth those destructive paths consult so they cannot
 // diverge on what is protected.
 var reservedTopLevelNames = map[string]struct{}{
@@ -136,8 +135,9 @@ func scanReferenceTime(rec ScanRecord) (time.Time, bool) {
 }
 
 // runningInstanceIDs returns the set of instance IDs whose scan is actually in
-// flight (Status "running"/"paused"). Retention uses it so it never deletes a
-// live scan's directory.
+// flight (Status "running"/"paused") or still waiting to start ("pending").
+// Retention uses it so it never deletes a live scan's directory, nor that of a
+// scan a restart interrupted: the first sweep runs before those are resumed.
 //
 // It reads each instance's Status under inst.mu (the lock its writers hold).
 // The previous snapshot treated EVERY non-nil instance as running, but
@@ -154,7 +154,7 @@ func (s *Server) runningInstanceIDs() map[string]bool {
 			continue
 		}
 		inst.mu.RLock()
-		active := instanceIsActive(inst.Status)
+		active := instanceIsActive(inst.Status) || strings.EqualFold(inst.Status, "pending")
 		inst.mu.RUnlock()
 		if active {
 			running[id] = true

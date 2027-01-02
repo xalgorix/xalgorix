@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/xalgord/xalgorix/v4/internal/agent"
 )
 
 // saveQueueState records best-effort progress updates after acceptance. The
@@ -62,6 +64,7 @@ func (s *Server) saveQueueStateDurable(idx int, req ScanRequest, progress ...que
 		MachineOrigin:  req.MachineOrigin,
 	}
 	state.ExcludeSubdomains = append([]string(nil), req.ExcludeSubdomains...)
+	state.saveInputs(req)
 	if len(progress) > 0 {
 		p := progress[0]
 		state.ActiveTarget = p.ActiveTarget
@@ -334,7 +337,7 @@ func scanRequestFromQueueState(state *QueueState, sourcePath string) ScanRequest
 		return ScanRequest{}
 	}
 	currentIdx := clampInt(state.CurrentIdx, 0, len(state.Targets))
-	return ScanRequest{
+	req := ScanRequest{
 		Targets:              append([]string(nil), state.Targets[currentIdx:]...),
 		Instruction:          state.Instruction,
 		ScanMode:             state.ScanMode,
@@ -364,6 +367,8 @@ func scanRequestFromQueueState(state *QueueState, sourcePath string) ScanRequest
 		ResumeTotalTokens:    state.TotalTokens,
 		ResumeToolCalls:      state.ToolCalls,
 	}
+	state.restoreInputs(&req)
+	return req
 }
 
 func autoResumeQueueEntries(entries []queueStateEntry) []queueStateEntry {
@@ -425,6 +430,30 @@ func fillResumeRequestDefaults(req *ScanRequest, defaults ScanRequest) {
 	if req.DiscordWebhook == "" {
 		req.DiscordWebhook = defaults.DiscordWebhook
 	}
+	// Within one process the instance still has the secrets, which the saved
+	// queue state only marks, so its values win over the saved ones.
+	if defaults.TargetAuth != "" {
+		req.TargetAuth = defaults.TargetAuth
+	}
+	if defaults.TargetAuthSecondary != "" {
+		req.TargetAuthSecondary = defaults.TargetAuthSecondary
+	}
+	if defaults.SourceRepo != "" {
+		req.SourceRepo = defaults.SourceRepo
+	}
+	if defaults.ScanContext != "" {
+		req.ScanContext = defaults.ScanContext
+	}
+	if defaults.modelChoice() != (scanModelChoice{}) {
+		req.setModelChoice(defaults.modelChoice())
+	}
+	if req.codeScanMode == agent.CodeScanNone {
+		req.codeScanMode = defaults.codeScanMode
+	}
+	if len(req.allowLoopbackPorts) == 0 {
+		req.allowLoopbackPorts = append([]int(nil), defaults.allowLoopbackPorts...)
+	}
+	req.hadSecrets = req.hadSecrets.or(defaults.hadSecrets)
 	// Either record marking the scan machine-started is enough: never resume
 	// a machine-started scan with the operator's global defaults.
 	if defaults.MachineOrigin {
@@ -452,7 +481,16 @@ func (s *Server) scanRequestForPausedInstance(instanceID string, inst *ScanInsta
 		LogoPath:       inst.LogoPath,
 		MachineOrigin:  inst.machineOrigin,
 		IsResume:       true,
+
+		TargetAuth:          inst.TargetAuth,
+		TargetAuthSecondary: inst.TargetAuthSecondary,
+		SourceRepo:          inst.SourceRepo,
+		ScanContext:         inst.ScanContext,
+		codeScanMode:        inst.codeScanMode,
+		allowLoopbackPorts:  inst.allowLoopbackPorts,
+		hadSecrets:          inst.hadSecrets,
 	}
+	defaultReq.setModelChoice(inst.modelChoice)
 	scanDir := inst.scanDir
 	inst.mu.RUnlock()
 

@@ -33,8 +33,9 @@ type intake struct {
 	// What the caller gave, without what the engine added.
 	statedMethod, statedProof string
 
-	engineProven bool   // a verify_* check of the engine proved it on this route
-	engineProof  string // what that check recorded; empty for browser-confirmed XSS
+	engineProven bool     // a verify_* check of the engine proved it on this route
+	engineProved []string // the classes such a check has recorded proof of
+	engineProof  string   // what that check recorded; empty for browser-confirmed XSS
 
 	verifierRan         bool
 	verifierConfirmed   bool
@@ -203,7 +204,7 @@ func (r *intake) validate() *tools.Result {
 	if reason := r.checkSSRFCallback(); reason != "" {
 		return rejected(reason)
 	}
-	if reason := checkFalsePositiveCWE(r.title, r.args["description"], r.args["cwe_id"], r.severity, r.proof); reason != "" {
+	if reason := checkFalsePositiveClaim(r.claim()); reason != "" {
 		// Recorded so the word lists can be tuned if a real finding is bounced.
 		log.Printf("[reporting] false-positive gate rejected finding: severity=%s title=%q", r.severity, r.title)
 		return rejected(reason)
@@ -218,6 +219,11 @@ func (r *intake) validate() *tools.Result {
 		return rejected(reason)
 	}
 	return r.duplicate()
+}
+
+// claim is the report as the false-positive rules and the severity caps read it.
+func (r *intake) claim() claim {
+	return newClaim(r.title, r.args["description"], r.args["cwe_id"], r.severity, r.proof, r.engineProved...)
 }
 
 // duplicate returns the answer for a report of a finding that is already saved.
@@ -255,6 +261,7 @@ func (r *intake) addBrowserProof() {
 		return
 	}
 	r.engineProven = true
+	r.engineProved = append(r.engineProved, "xss")
 	if !strings.Contains(r.proof, match.Proof) {
 		r.setProof(r.proof + "\n" + match.Proof)
 	}
@@ -292,19 +299,21 @@ func (r *intake) addCheckProof() {
 		return
 	}
 	r.engineProven = true
+	r.engineProved = append(r.engineProved, r.class)
 	r.engineProof = recorded
 	if !strings.Contains(strings.ToLower(r.proof), strings.ToLower(recorded)) {
 		r.setProof(r.proof + "\n" + recorded)
 	}
 }
 
-// fillProof uses another field as the proof when that field shows an impact.
+// fillProof uses another field as the proof when that field names an impact.
+// Whether it also proves one is for settleProof to say.
 func (r *intake) fillProof() {
 	if r.proof != "" {
 		return
 	}
 	for _, field := range []string{"description", "technical_analysis", "poc_description"} {
-		if text := strings.TrimSpace(r.args[field]); len(text) >= 20 && HasConcreteImpact(text) {
+		if text := strings.TrimSpace(r.args[field]); len(text) >= 20 && namesImpact(text) {
 			r.setProof(text)
 			r.statedProof = text
 			return
@@ -383,7 +392,12 @@ func (r *intake) checkSSRFCallback() string {
 		!usesSSRFOOBEvidence(token, r.method, r.statedProof, description) {
 		return ""
 	}
-	return validateSSRFOOBProof(token, r.statedProof)
+	reason := validateSSRFOOBProof(token, r.statedProof)
+	if reason == "" {
+		// The callback server has the request of the target on record.
+		r.engineProved = append(r.engineProved, "ssrf")
+	}
+	return reason
 }
 
 // reconcileCVSS drops CVSS impact the proof does not support and takes score
@@ -473,14 +487,13 @@ var defaultCVSS = map[string]float64{"critical": 9.5, "high": 8.0, "medium": 5.5
 // settleSeverity brings severity and CVSS in line with each other and with what
 // this kind of finding can be.
 func (r *intake) settleSeverity() {
-	description := r.args["description"]
 	severityCap := func() string {
-		capped, _ := classifySeverity(r.title, description, r.severity, r.proof)
+		capped, _ := capSeverity(r.claim())
 		return capped
 	}
 	r.setSeverity(severityCap())
 
-	if lower := oneLevelLower[r.severity]; lower != "" && r.originalSeverity == "" && !hasStrongEvidence(r.severity, r.proof, description) {
+	if lower := oneLevelLower[r.severity]; lower != "" && r.originalSeverity == "" && !hasStrongEvidence(r.severity, r.proof, r.args["description"]) {
 		r.setSeverity(lower)
 	}
 
