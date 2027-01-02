@@ -2226,7 +2226,7 @@ func (a *Agent) SendMessage(message string) (string, error) {
 	a.msgMu.Lock()
 	a.messages = append(a.messages, llm.Message{
 		Role:    "user",
-		Content: "[USER MESSAGE DURING SCAN]: " + message,
+		Content: operatorMessagePrefix + message,
 	})
 	a.msgMu.Unlock()
 
