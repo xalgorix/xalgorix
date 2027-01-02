@@ -2636,419 +2636,438 @@ func (s *Server) resolveInstanceForAction(id string) (*ScanInstance, bool) {
 	return nil, false
 }
 
+// handleInstanceAction serves /api/instances/{id} and /api/instances/{id}/{action}.
 func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	// Path: /api/instances/{id}/stop or /api/instances/{id}
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/instances/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
+	instanceID, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/instances/"), "/")
+	action, _, _ = strings.Cut(action, "/")
+	if instanceID == "" {
 		http.Error(w, "instance ID required", http.StatusBadRequest)
 		return
 	}
-	instanceID := parts[0]
+	route := r.Method + " " + action
 
-	// GET /api/instances/{id}/snapshot is the authoritative coordinator API.
-	// It resolves only the exact external instance ID and returns status,
-	// findings, wildcard counters, and events under one lock / one persisted
-	// record read. This gives callers independent identity proof and prevents a
-	// terminal summary from being paired with another run's bare event array.
-	if r.Method == http.MethodGet && len(parts) >= 2 && parts[1] == "snapshot" {
-		s.instancesMu.RLock()
-		exact := s.instances[instanceID]
-		s.instancesMu.RUnlock()
-		if exact != nil {
-			exact.mu.RLock()
-			terminalFinalizing := isTerminalScanStatus(exact.Status) && exact.snapshotFinalizing
-			ready := exact.snapshotReady
-			exact.mu.RUnlock()
-			if terminalFinalizing {
-				if !ready {
-					http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
-					return
-				}
-				if err := s.retryReadyExactSnapshot(exact); err != nil {
-					log.Printf("[scan] GET exact snapshot retry failed for %s: %v", instanceID, err)
-					http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
-					return
-				}
-			}
-			s.hydrateTerminalIntegrity(exact)
-			exact.mu.RLock()
-			events := append([]WSEvent(nil), exact.events...)
-			response := instanceResponseLocked(exact)
-			response.InstanceID = exact.ID
-			response.Events = &events
-			_ = json.NewEncoder(w).Encode(response)
-			exact.mu.RUnlock()
-			return
-		}
-
-		// An evicted or post-restart terminal run remains readable only when its
-		// persisted immutable InstanceID exactly equals the requested value.
-		// Active persisted records without a live instance are uncertainty.
-		rec := s.findScanByInstanceID(instanceID)
-		if rec == nil || !isTerminalScanStatus(rec.Status) {
-			http.Error(w, "instance not found", http.StatusNotFound)
-			return
-		}
-		s.reconcileTerminalStopReason(rec)
-		s.attachWildcardSubScans(rec)
-		finalizeScanRecordForResponse(rec)
-		_ = json.NewEncoder(w).Encode(rec)
+	// These two look the instance up themselves.
+	switch {
+	case route == "GET snapshot":
+		s.serveInstanceSnapshot(w, instanceID)
 		return
-	}
-
-	// Exact control-plane stop must resolve under the same dispatch lock used by
-	// delayed POST registration and work admission. A map lookup performed
-	// before that lock can go stale and tombstone an ID while its live instance
-	// continues running.
-	if r.Header.Get("X-Xalgorix-Exact-Instance") == "1" &&
-		len(parts) >= 2 && parts[1] == "stop" && r.Method == http.MethodPost {
-		rec, notifyListeners, err := s.cancelExactDispatch(instanceID)
-		if err != nil {
-			if errors.Is(err, errDispatchSnapshotNotFound) {
-				http.Error(w, "instance not found", http.StatusNotFound)
-			} else {
-				http.Error(w, "could not durably stop exact instance", http.StatusInternalServerError)
-			}
-			return
-		}
-		if notifyListeners {
-			for _, event := range rec.Events {
-				if event.Type == "stopped" && event.Content == exactStopEventContent {
-					s.notifyInstanceListeners(instanceID, event)
-					break
-				}
-			}
-		}
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-		if strings.EqualFold(rec.Status, "stopping") {
-			http.Error(w, "instance stop is still finalizing", http.StatusConflict)
-			return
-		}
-		// The stop is durable in the dispatch snapshot. A paused or rebuilt
-		// instance has no session left to write scan.json, so record the stop
-		// there too; restart recovery rebuilds instances from scan.json.
-		s.instancesMu.RLock()
-		stoppedInst := s.instances[instanceID]
-		s.instancesMu.RUnlock()
-		s.persistIdleInstanceStop(stoppedInst)
-		if err := s.clearQueueStateDurable(instanceID); err != nil {
-			log.Printf("[queue] exact stop persisted for %s but queue deletion failed: %v", instanceID, err)
-			http.Error(w, "instance stopped but queue cleanup was not durable", http.StatusInternalServerError)
-			return
-		}
-		// A successful exact stop is the same coherent durable aggregate served
-		// by the snapshot endpoint, including final events and findings.
-		finalizeScanRecordForResponse(rec)
-		_ = json.NewEncoder(w).Encode(rec)
+	case route == "POST stop" && r.Header.Get("X-Xalgorix-Exact-Instance") == "1":
+		s.stopExactInstance(w, instanceID)
 		return
 	}
 
 	inst, ok := s.resolveInstanceForAction(instanceID)
-
-	// GET /api/instances/{id} — return instance details.
-	if r.Method == http.MethodGet && (len(parts) == 1 || parts[1] == "") {
-		if ok {
-			// A stop/failure path can mark the instance terminal before the
-			// active session has drained and persisted its final
-			// events/findings. Do not expose that partial terminal snapshot;
-			// callers retry and receive the coherent snapshot after the
-			// runMultiScan defer clears the live session pointers.
-			inst.mu.RLock()
-			if isTerminalScanStatus(inst.Status) && inst.snapshotFinalizing {
-				inst.mu.RUnlock()
-				http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(inst)
-			inst.mu.RUnlock()
-			return
-		}
-
-		// No live in-memory instance — serve only an exact persisted terminal
-		// record. The payload keeps its immutable IDs unchanged so callers can
-		// verify either the canonical record ID or external instance ID; unknown
-		// short aliases remain 404/no-news.
-		_, rec := s.findScanByID(instanceID)
-		if rec == nil {
-			http.Error(w, "instance not found", http.StatusNotFound)
-			return
-		}
-		// Only serve terminal records. If the persisted record is somehow
-		// non-terminal, do not expose it — return 404 so the SaaS treats it
-		// as uncertainty and waits for the live instance to appear.
-		if !isTerminalScanStatus(rec.Status) {
-			http.Error(w, "instance not found", http.StatusNotFound)
-			return
-		}
-		s.applyInstanceSnapshot(rec, false)
-		s.attachWildcardSubScans(rec)
-		finalizeScanRecordForResponse(rec)
-		_ = json.NewEncoder(w).Encode(rec)
+	if route == "GET " {
+		s.serveInstance(w, instanceID, inst)
 		return
 	}
-
 	if !ok {
 		http.Error(w, "instance not found", http.StatusNotFound)
 		return
 	}
+	switch route {
+	case "POST stop":
+		s.stopInstance(w, instanceID, inst)
+	case "POST restart":
+		s.restartInstance(w, r, inst)
+	case "POST start":
+		s.startInstance(w, r, instanceID, inst)
+	case "POST pause":
+		s.pauseInstance(w, instanceID, inst)
+	case "POST resume":
+		s.resumeInstance(w, r, inst)
+	case "GET events":
+		s.serveInstanceEvents(w, inst)
+	default:
+		http.Error(w, "not found", http.StatusNotFound)
+	}
+}
 
-	// POST /api/instances/{id}/stop — stop specific instance
-	if len(parts) >= 2 && parts[1] == "stop" && r.Method == http.MethodPost {
-		inst.mu.Lock()
-		// Queued scans are stoppable too, even before they acquire resources.
-		if inst.Status == "running" || inst.Status == "pending" || inst.Status == "paused" {
-			inst.Status = "stopped"
-			inst.StopReason = "user_stopped"
-			inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
-			normalizeTerminalWildcardInstanceLocked(inst)
-			if inst.cancel != nil {
-				inst.cancel()
+// serveInstanceSnapshot is the authoritative coordinator API. It resolves only
+// the exact external instance ID and returns status, findings, wildcard
+// counters, and events under one lock / one persisted record read. This gives
+// callers independent identity proof and prevents a terminal summary from being
+// paired with another run's bare event array.
+func (s *Server) serveInstanceSnapshot(w http.ResponseWriter, instanceID string) {
+	s.instancesMu.RLock()
+	exact := s.instances[instanceID]
+	s.instancesMu.RUnlock()
+	if exact != nil {
+		exact.mu.RLock()
+		terminalFinalizing := isTerminalScanStatus(exact.Status) && exact.snapshotFinalizing
+		ready := exact.snapshotReady
+		exact.mu.RUnlock()
+		if terminalFinalizing {
+			if !ready {
+				http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
+				return
 			}
-			if inst.agent != nil {
-				inst.agent.Stop()
+			if err := s.retryReadyExactSnapshot(exact); err != nil {
+				log.Printf("[scan] GET exact snapshot retry failed for %s: %v", instanceID, err)
+				http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
+				return
 			}
 		}
-		inst.mu.Unlock()
-
-		// Drop the persisted resume file now so the dashboard's queue counter
-		// clears immediately and the startup auto-resume never replays it. A
-		// user stop is terminal (non-resumable); the runMultiScan defer also
-		// clears it on exit, so this is just the prompt path (issue #239).
-		s.clearQueueState(instanceID)
-		// A paused or rebuilt instance has no session left to write its
-		// scan.json; without this a restart rebuilds it as paused.
-		s.persistIdleInstanceStop(inst)
-
-		// Broadcast stop to clients watching this instance
-		s.broadcastToInstance(instanceID, WSEvent{Type: "stopped", Content: "Instance stopped by user"})
-		// Broadcast update to dashboard clients
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-
-		inst.mu.RLock()
-		stopResponse := struct {
-			InstanceID  string           `json:"instance_id"`
-			Status      string           `json:"status"`
-			SubScans    []SubScanSummary `json:"sub_scans"`
-			WorkStarted bool             `json:"work_started"`
-		}{
-			InstanceID:  inst.ID,
-			Status:      inst.Status,
-			SubScans:    cloneSubScanSummaries(inst.SubScans),
-			WorkStarted: inst.WorkStarted,
-		}
-		inst.mu.RUnlock()
-		_ = json.NewEncoder(w).Encode(stopResponse)
+		s.hydrateTerminalIntegrity(exact)
+		exact.mu.RLock()
+		events := append([]WSEvent(nil), exact.events...)
+		response := instanceResponseLocked(exact)
+		response.InstanceID = exact.ID
+		response.Events = &events
+		_ = json.NewEncoder(w).Encode(response)
+		exact.mu.RUnlock()
 		return
 	}
 
-	// POST /api/instances/{id}/restart — restart scan with same config
-	if len(parts) >= 2 && parts[1] == "restart" && r.Method == http.MethodPost {
-		// Avoid creating a duplicate scan against the same targets while this
-		// instance is still active.
+	// An evicted or post-restart terminal run remains readable only when its
+	// persisted immutable InstanceID exactly equals the requested value.
+	// Active persisted records without a live instance are uncertainty.
+	rec := s.findScanByInstanceID(instanceID)
+	if rec == nil || !isTerminalScanStatus(rec.Status) {
+		http.Error(w, "instance not found", http.StatusNotFound)
+		return
+	}
+	s.reconcileTerminalStopReason(rec)
+	s.attachWildcardSubScans(rec)
+	finalizeScanRecordForResponse(rec)
+	_ = json.NewEncoder(w).Encode(rec)
+}
+
+// stopExactInstance is the exact control-plane stop. It must resolve under the
+// same dispatch lock used by delayed POST registration and work admission. A map
+// lookup performed before that lock can go stale and tombstone an ID while its
+// live instance continues running.
+func (s *Server) stopExactInstance(w http.ResponseWriter, instanceID string) {
+	rec, notifyListeners, err := s.cancelExactDispatch(instanceID)
+	if err != nil {
+		if errors.Is(err, errDispatchSnapshotNotFound) {
+			http.Error(w, "instance not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "could not durably stop exact instance", http.StatusInternalServerError)
+		}
+		return
+	}
+	if notifyListeners {
+		for _, event := range rec.Events {
+			if event.Type == "stopped" && event.Content == exactStopEventContent {
+				s.notifyInstanceListeners(instanceID, event)
+				break
+			}
+		}
+	}
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
+	if strings.EqualFold(rec.Status, "stopping") {
+		http.Error(w, "instance stop is still finalizing", http.StatusConflict)
+		return
+	}
+	// The stop is durable in the dispatch snapshot. A paused or rebuilt
+	// instance has no session left to write scan.json, so record the stop
+	// there too; restart recovery rebuilds instances from scan.json.
+	s.instancesMu.RLock()
+	stoppedInst := s.instances[instanceID]
+	s.instancesMu.RUnlock()
+	s.persistIdleInstanceStop(stoppedInst)
+	if err := s.clearQueueStateDurable(instanceID); err != nil {
+		log.Printf("[queue] exact stop persisted for %s but queue deletion failed: %v", instanceID, err)
+		http.Error(w, "instance stopped but queue cleanup was not durable", http.StatusInternalServerError)
+		return
+	}
+	// A successful exact stop is the same coherent durable aggregate served
+	// by the snapshot endpoint, including final events and findings.
+	finalizeScanRecordForResponse(rec)
+	_ = json.NewEncoder(w).Encode(rec)
+}
+
+// serveInstance returns the details of one instance; inst is nil when it is not
+// in memory.
+func (s *Server) serveInstance(w http.ResponseWriter, instanceID string, inst *ScanInstance) {
+	if inst != nil {
+		// A stop/failure path can mark the instance terminal before the
+		// active session has drained and persisted its final
+		// events/findings. Do not expose that partial terminal snapshot;
+		// callers retry and receive the coherent snapshot after the
+		// runMultiScan defer clears the live session pointers.
 		inst.mu.RLock()
-		currentStatus := inst.Status
-		inst.mu.RUnlock()
-		if currentStatus == "running" || currentStatus == "pending" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot restart: instance is still " + currentStatus,
-			})
+		if isTerminalScanStatus(inst.Status) && inst.snapshotFinalizing {
+			inst.mu.RUnlock()
+			http.Error(w, "terminal instance snapshot is still finalizing", http.StatusConflict)
 			return
 		}
-
-		// Build a new ScanRequest from stored config
-		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
-
-		scanCfg := *s.cfg // shallow copy
-		go s.runMultiScan(req, &scanCfg)
-
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "restarted"})
+		_ = json.NewEncoder(w).Encode(inst)
+		inst.mu.RUnlock()
 		return
 	}
 
-	// POST /api/instances/{id}/start — start a saved scan, or start a new
-	// run from an existing finished/stopped/failed scan's saved config.
-	if len(parts) >= 2 && parts[1] == "start" && r.Method == http.MethodPost {
-		inst.mu.RLock()
-		currentStatus := strings.ToLower(strings.TrimSpace(inst.Status))
-		inst.mu.RUnlock()
-		if !canStartInstanceStatus(currentStatus) {
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot start: instance is " + currentStatus,
-			})
-			return
-		}
-
-		req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
-
-		if currentStatus == "saved" {
-			// Remove the saved placeholder — runMultiScan creates a new
-			// pending/running instance. Finished scans are kept so their
-			// reports remain available while the new run starts separately.
-			s.instancesMu.Lock()
-			delete(s.instances, instanceID)
-			s.instancesMu.Unlock()
-
-			savedDir := filepath.Join(s.dataDir, "_saved", instanceID)
-			_ = os.RemoveAll(savedDir)
-		}
-
-		scanCfg := *s.cfg
-		newID := randomSlug()
-		go s.runMultiScan(req, &scanCfg, newID)
-
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "started", "instance_id": newID})
+	// No live in-memory instance — serve only an exact persisted terminal
+	// record. The payload keeps its immutable IDs unchanged so callers can
+	// verify either the canonical record ID or external instance ID; unknown
+	// short aliases remain 404/no-news.
+	_, rec := s.findScanByID(instanceID)
+	if rec == nil {
+		http.Error(w, "instance not found", http.StatusNotFound)
 		return
 	}
+	// Only serve terminal records. If the persisted record is somehow
+	// non-terminal, do not expose it — return 404 so the SaaS treats it
+	// as uncertainty and waits for the live instance to appear.
+	if !isTerminalScanStatus(rec.Status) {
+		http.Error(w, "instance not found", http.StatusNotFound)
+		return
+	}
+	s.applyInstanceSnapshot(rec, false)
+	s.attachWildcardSubScans(rec)
+	finalizeScanRecordForResponse(rec)
+	_ = json.NewEncoder(w).Encode(rec)
+}
 
-	// POST /api/instances/{id}/pause — gracefully pause a running scan
-	if len(parts) >= 2 && parts[1] == "pause" && r.Method == http.MethodPost {
-		inst.mu.Lock()
-		if inst.Status != "running" {
-			inst.mu.Unlock()
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot pause: instance is " + inst.Status,
-			})
-			return
-		}
-		inst.Status = "paused"
-		inst.StopReason = "user_paused"
+// stopInstance stops one instance.
+func (s *Server) stopInstance(w http.ResponseWriter, instanceID string, inst *ScanInstance) {
+	inst.mu.Lock()
+	// Queued scans are stoppable too, even before they acquire resources.
+	if inst.Status == "running" || inst.Status == "pending" || inst.Status == "paused" {
+		inst.Status = "stopped"
+		inst.StopReason = "user_stopped"
+		inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
+		normalizeTerminalWildcardInstanceLocked(inst)
 		if inst.cancel != nil {
 			inst.cancel()
 		}
 		if inst.agent != nil {
 			inst.agent.Stop()
 		}
+	}
+	inst.mu.Unlock()
+
+	// Drop the persisted resume file now so the dashboard's queue counter
+	// clears immediately and the startup auto-resume never replays it. A
+	// user stop is terminal (non-resumable); the runMultiScan defer also
+	// clears it on exit, so this is just the prompt path (issue #239).
+	s.clearQueueState(instanceID)
+	// A paused or rebuilt instance has no session left to write its
+	// scan.json; without this a restart rebuilds it as paused.
+	s.persistIdleInstanceStop(inst)
+
+	// Broadcast stop to clients watching this instance
+	s.broadcastToInstance(instanceID, WSEvent{Type: "stopped", Content: "Instance stopped by user"})
+	// Broadcast update to dashboard clients
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
+
+	inst.mu.RLock()
+	stopResponse := struct {
+		InstanceID  string           `json:"instance_id"`
+		Status      string           `json:"status"`
+		SubScans    []SubScanSummary `json:"sub_scans"`
+		WorkStarted bool             `json:"work_started"`
+	}{
+		InstanceID:  inst.ID,
+		Status:      inst.Status,
+		SubScans:    cloneSubScanSummaries(inst.SubScans),
+		WorkStarted: inst.WorkStarted,
+	}
+	inst.mu.RUnlock()
+	_ = json.NewEncoder(w).Encode(stopResponse)
+}
+
+// restartInstance runs a scan again with the same config.
+func (s *Server) restartInstance(w http.ResponseWriter, r *http.Request, inst *ScanInstance) {
+	// Avoid creating a duplicate scan against the same targets while this
+	// instance is still active.
+	inst.mu.RLock()
+	currentStatus := inst.Status
+	inst.mu.RUnlock()
+	if currentStatus == "running" || currentStatus == "pending" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot restart: instance is still " + currentStatus,
+		})
+		return
+	}
+
+	// Build a new ScanRequest from stored config
+	req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
+
+	scanCfg := *s.cfg // shallow copy
+	go s.runMultiScan(req, &scanCfg)
+
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "restarted"})
+}
+
+// startInstance starts a saved scan, or a new run from the saved config of a
+// finished, stopped or failed scan.
+func (s *Server) startInstance(w http.ResponseWriter, r *http.Request, instanceID string, inst *ScanInstance) {
+	inst.mu.RLock()
+	currentStatus := strings.ToLower(strings.TrimSpace(inst.Status))
+	inst.mu.RUnlock()
+	if !canStartInstanceStatus(currentStatus) {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot start: instance is " + currentStatus,
+		})
+		return
+	}
+
+	req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
+
+	if currentStatus == "saved" {
+		// Remove the saved placeholder — runMultiScan creates a new
+		// pending/running instance. Finished scans are kept so their
+		// reports remain available while the new run starts separately.
+		s.instancesMu.Lock()
+		delete(s.instances, instanceID)
+		s.instancesMu.Unlock()
+
+		savedDir := filepath.Join(s.dataDir, "_saved", instanceID)
+		_ = os.RemoveAll(savedDir)
+	}
+
+	scanCfg := *s.cfg
+	newID := randomSlug()
+	go s.runMultiScan(req, &scanCfg, newID)
+
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "started", "instance_id": newID})
+}
+
+// pauseInstance gracefully pauses a running scan.
+func (s *Server) pauseInstance(w http.ResponseWriter, instanceID string, inst *ScanInstance) {
+	inst.mu.Lock()
+	if inst.Status != "running" {
 		inst.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot pause: instance is " + inst.Status,
+		})
+		return
+	}
+	inst.Status = "paused"
+	inst.StopReason = "user_paused"
+	if inst.cancel != nil {
+		inst.cancel()
+	}
+	if inst.agent != nil {
+		inst.agent.Stop()
+	}
+	inst.mu.Unlock()
 
-		s.broadcastToInstance(instanceID, WSEvent{Type: "paused", Content: "Scan paused by user"})
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-		s.notifyAdmissionWake()
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "paused", "instance_id": instanceID})
+	s.broadcastToInstance(instanceID, WSEvent{Type: "paused", Content: "Scan paused by user"})
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
+	s.notifyAdmissionWake()
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "paused", "instance_id": instanceID})
+}
+
+// resumeInstance resumes a paused scan.
+func (s *Server) resumeInstance(w http.ResponseWriter, r *http.Request, inst *ScanInstance) {
+	inst.mu.RLock()
+	currentStatus := inst.Status
+	inst.mu.RUnlock()
+	if currentStatus != "paused" {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot resume: instance is " + currentStatus + ", expected paused",
+		})
 		return
 	}
 
-	// POST /api/instances/{id}/resume — resume a paused scan
-	if len(parts) >= 2 && parts[1] == "resume" && r.Method == http.MethodPost {
+	// The paused run holds its queue lock until it has fully exited. Take
+	// the lock before reading the saved queue state, which that run may
+	// still be writing, and so that a resume (with new_id too) never runs
+	// beside it on the same scan dir.
+	ownership, owned, err := s.acquireQueueOwnershipWithin(r.Context(), inst.ID, queueOwnershipWait)
+	if err != nil {
+		log.Printf("[scan] resume %s: could not lock the scan queue: %v", inst.ID, err)
+		http.Error(w, "cannot resume: could not lock the scan queue", http.StatusInternalServerError)
+		return
+	}
+	if !owned {
+		message := "cannot resume: the paused run is still shutting down; retry shortly"
+		s.instancesMu.RLock()
+		stillRegistered := s.instances[inst.ID] == inst
+		s.instancesMu.RUnlock()
 		inst.mu.RLock()
-		currentStatus := inst.Status
+		stillPaused := inst.Status == "paused"
 		inst.mu.RUnlock()
-		if currentStatus != "paused" {
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot resume: instance is " + currentStatus + ", expected paused",
-			})
-			return
+		if !stillRegistered || !stillPaused {
+			// Another resume replaced it, or it was stopped, and the
+			// lock belongs to that run now.
+			message = "cannot resume: " + errPausedInstanceGone.Error()
 		}
-
-		// The paused run holds its queue lock until it has fully exited. Take
-		// the lock before reading the saved queue state, which that run may
-		// still be writing, and so that a resume (with new_id too) never runs
-		// beside it on the same scan dir.
-		ownership, owned, err := s.acquireQueueOwnershipWithin(r.Context(), inst.ID, queueOwnershipWait)
-		if err != nil {
-			log.Printf("[scan] resume %s: could not lock the scan queue: %v", inst.ID, err)
-			http.Error(w, "cannot resume: could not lock the scan queue", http.StatusInternalServerError)
-			return
-		}
-		if !owned {
-			message := "cannot resume: the paused run is still shutting down; retry shortly"
-			s.instancesMu.RLock()
-			stillRegistered := s.instances[inst.ID] == inst
-			s.instancesMu.RUnlock()
-			inst.mu.RLock()
-			stillPaused := inst.Status == "paused"
-			inst.mu.RUnlock()
-			if !stillRegistered || !stillPaused {
-				// Another resume replaced it, or it was stopped, and the
-				// lock belongs to that run now.
-				message = "cannot resume: " + errPausedInstanceGone.Error()
-			}
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
-			return
-		}
-
-		// Key everything on the resolved instance, not the URL id, which may
-		// be a record id that resolveInstanceForAction mapped to it.
-		req, ok, reason := s.scanRequestForPausedInstance(inst.ID, inst)
-		if isMachineCaller(r.Context()) {
-			// See rerunRequestFromInstance: a token-driven resume never runs
-			// with the operator's global defaults.
-			req.MachineOrigin = true
-		}
-		if !ok {
-			ownership.release()
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot resume: " + reason,
-			})
-			return
-		}
-
-		targetID := inst.ID
-		if r.URL.Query().Get("new_id") == "true" {
-			targetID = randomSlug()
-		} else {
-			// The new run keeps the lock for its whole lifetime.
-			req.queueOwnership = ownership
-		}
-		// Register the replacement now, in the step that removes the paused
-		// instance, rather than in the scan goroutine: a refusal (a durable
-		// exact stop, a concurrent resume) then answers this request and
-		// leaves the paused instance in place instead of dropping it after a
-		// 200, so that later resumes got 404.
-		req.resumeReplaces = inst
-		run, err := s.registerMultiScan(req, targetID)
-		if targetID != inst.ID {
-			// The paused run has exited; the new run owns its own ID's lock.
-			ownership.release()
-		}
-		if err != nil {
-			var tombstoned *tombstonedDispatchError
-			if errors.As(err, &tombstoned) {
-				// The durable snapshot says this scan was stopped; stop
-				// presenting it as paused and resumable.
-				s.settlePausedInstanceTombstone(inst, tombstoned.snapshot)
-				s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: inst.ID})
-			}
-			code := http.StatusConflict
-			if !errors.As(err, &tombstoned) && !errors.Is(err, errPausedInstanceGone) &&
-				!errors.Is(err, errInstanceIDInUse) && !errors.Is(err, errQueueOwnedElsewhere) {
-				code = http.StatusInternalServerError
-			}
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "cannot resume: " + err.Error(),
-			})
-			return
-		}
-
-		scanCfg := *s.cfg
-		go s.runRegisteredMultiScan(run, &scanCfg)
-
-		s.broadcastToInstance(inst.ID, WSEvent{Type: "resumed", Content: "Scan resumed"})
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: inst.ID})
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "resumed", "instance_id": targetID})
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 		return
 	}
 
-	// GET /api/instances/{id}/events — return buffered event history
-	if len(parts) >= 2 && parts[1] == "events" && r.Method == http.MethodGet {
-		inst.mu.RLock()
-		events := make([]WSEvent, len(inst.events))
-		copy(events, inst.events)
-		inst.mu.RUnlock()
-		_ = json.NewEncoder(w).Encode(events)
+	// Key everything on the resolved instance, not the URL id, which may
+	// be a record id that resolveInstanceForAction mapped to it.
+	req, ok, reason := s.scanRequestForPausedInstance(inst.ID, inst)
+	if isMachineCaller(r.Context()) {
+		// See rerunRequestFromInstance: a token-driven resume never runs
+		// with the operator's global defaults.
+		req.MachineOrigin = true
+	}
+	if !ok {
+		ownership.release()
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot resume: " + reason,
+		})
 		return
 	}
 
-	http.Error(w, "not found", http.StatusNotFound)
+	targetID := inst.ID
+	if r.URL.Query().Get("new_id") == "true" {
+		targetID = randomSlug()
+	} else {
+		// The new run keeps the lock for its whole lifetime.
+		req.queueOwnership = ownership
+	}
+	// Register the replacement now, in the step that removes the paused
+	// instance, rather than in the scan goroutine: a refusal (a durable
+	// exact stop, a concurrent resume) then answers this request and
+	// leaves the paused instance in place instead of dropping it after a
+	// 200, so that later resumes got 404.
+	req.resumeReplaces = inst
+	run, err := s.registerMultiScan(req, targetID)
+	if targetID != inst.ID {
+		// The paused run has exited; the new run owns its own ID's lock.
+		ownership.release()
+	}
+	if err != nil {
+		var tombstoned *tombstonedDispatchError
+		if errors.As(err, &tombstoned) {
+			// The durable snapshot says this scan was stopped; stop
+			// presenting it as paused and resumable.
+			s.settlePausedInstanceTombstone(inst, tombstoned.snapshot)
+			s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: inst.ID})
+		}
+		code := http.StatusConflict
+		if !errors.As(err, &tombstoned) && !errors.Is(err, errPausedInstanceGone) &&
+			!errors.Is(err, errInstanceIDInUse) && !errors.Is(err, errQueueOwnedElsewhere) {
+			code = http.StatusInternalServerError
+		}
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "cannot resume: " + err.Error(),
+		})
+		return
+	}
+
+	scanCfg := *s.cfg
+	go s.runRegisteredMultiScan(run, &scanCfg)
+
+	s.broadcastToInstance(inst.ID, WSEvent{Type: "resumed", Content: "Scan resumed"})
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: inst.ID})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "resumed", "instance_id": targetID})
+}
+
+// serveInstanceEvents returns the buffered event history.
+func (s *Server) serveInstanceEvents(w http.ResponseWriter, inst *ScanInstance) {
+	inst.mu.RLock()
+	events := make([]WSEvent, len(inst.events))
+	copy(events, inst.events)
+	inst.mu.RUnlock()
+	_ = json.NewEncoder(w).Encode(events)
 }
 
 // ────────────────────────────────────────────────────────
