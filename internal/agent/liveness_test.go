@@ -142,7 +142,7 @@ func TestRunInterruptsAndResumesPlanBeforeBoundingBlockedRequest(t *testing.T) {
 
 func TestAlternatingPlanErrorsCannotEvadeRecovery(t *testing.T) {
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"/users"}, nil)
+	state.Plan = AutoPlan([]string{"/users"})
 	a := &Agent{state: state}
 	hooks := NewHookRegistry()
 	RegisterDefaultHooks(hooks)

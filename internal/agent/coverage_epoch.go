@@ -28,6 +28,9 @@ package agent
 //     next baseline (epoch N+1) and REOPENS the class tasks the new endpoints
 //     leave uncovered (reconcilePlan only upgrades pending→completed, never the
 //     reverse, so the reopen is explicit here).
+//   - Checks judged not applicable are treated the same way: a judgment that
+//     new surface contradicts waits for the end of the round and is then
+//     reopened once (reopenOutdatedSkips).
 //   - When an epoch's obligations are met with NO new surface, the scan has
 //     converged: the baseline equals the full discovered surface and every
 //     applicable (endpoint × class) pair is covered — identical coverage to the
@@ -173,6 +176,7 @@ func advanceCoverageEpoch(state *ScanState) bool {
 	}
 	state.CoverageBaseline = append([]string(nil), state.DiscoveredEndpoints...)
 	state.CoverageEpoch++
+	reopenOutdatedSkips(state)
 	if state.Plan != nil {
 		for _, t := range state.Plan.Tasks {
 			if t.Status != TaskCompleted {

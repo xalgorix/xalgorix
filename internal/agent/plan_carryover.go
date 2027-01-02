@@ -168,7 +168,10 @@ func carryTaskStatus(state *ScanState, old, nt *Task) bool {
 		candidate.Disposition = old.Disposition
 		candidate.DispositionSurface = old.DispositionSurface
 		if !skipDispositionStillValid(state, &candidate) {
-			return false
+			if !skipCanWait(state, &candidate) {
+				return false
+			}
+			candidate.Recheck = true
 		}
 		if planSkipRejection(state, &candidate, old.Disposition, old.Notes) != "" {
 			return false

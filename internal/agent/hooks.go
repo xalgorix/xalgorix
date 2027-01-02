@@ -197,6 +197,11 @@ type ScanState struct {
 	// CompletionStopReason is the typed reason an "incomplete" assessment
 	// carries to the scan record (finish_gate_exhausted, untested_at_finish).
 	CompletionStopReason string
+	// UnreachableClaimRefuted is set once a check was to be closed as
+	// blocked_unreachable while the target answered (unreachableClaimRejection).
+	UnreachableClaimRefuted bool
+	// PassiveScan is set when the scan may send no active test.
+	PassiveScan bool
 
 	// Coverage counters — track UNIQUE endpoints per test category.
 	// A single tested endpoint must not
@@ -1311,6 +1316,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 		// Aggregate class booleans alone are insufficient: SQLi on /login must
 		// not make /search appear SQLi-tested.
 		recordCommandClassCoverage(state, endpoint, cmd)
+		recordAbuseCoverage(state, endpoint, sentCommandText(cmd), isWriteMethod(methodFromCurlCmd(rawCmd)))
 
 		if strings.Contains(cmd, "ffuf") || strings.Contains(cmd, "gobuster") ||
 			strings.Contains(cmd, "dirsearch") || strings.Contains(cmd, "feroxbuster") {
@@ -1359,6 +1365,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 			})
 		}
 		recordCommandClassCoverage(state, endpoint, code)
+		recordAbuseCoverage(state, endpoint, code, scriptWriteRe.MatchString(code))
 	}
 
 	// Native HTTP tools and deterministic verifiers do not pass through the
@@ -1381,6 +1388,7 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 		}
 		requestText := joinedToolArgs(args)
 		recordDetectedClassCoverage(state, endpoint, requestText)
+		recordAbuseCoverage(state, endpoint, strings.ToLower(requestText), isWriteMethod(args["method"]))
 		if (toolName == "http_request" || toolName == "send_request") &&
 			containsAccessControlIndicator(requestText) {
 			markEndpointClassCoverage(state, endpoint, "idor")
@@ -1884,6 +1892,8 @@ func recordVerifierCoverage(state *ScanState, endpoint, toolName string, args ma
 		class = "xxe"
 	case "verify_csrf":
 		class = "csrf"
+	case "verify_authbypass":
+		class = "auth-bypass"
 	case "authz_matrix":
 		class = "idor"
 	case "browser_action":
@@ -1917,6 +1927,8 @@ func verifierClassForTool(toolName string, args map[string]string) string {
 		return "xxe"
 	case "verify_csrf":
 		return "csrf"
+	case "verify_authbypass":
+		return "auth-bypass"
 	case "authz_matrix":
 		return "idor"
 	case "verify_oob":
@@ -1938,10 +1950,18 @@ func verifierClassForTool(toolName string, args map[string]string) string {
 // itself (no duplicated negative work), while raw request-level child probes
 // still never cross agents: one shallow probe cannot close a class.
 func hookVerifierEvidenceBridge(state *ScanState, args map[string]string) HookResult {
-	if state == nil || state.ScanContextID == "" {
+	if state == nil {
 		return HookResult{}
 	}
 	toolName := args["tool_name"]
+	if toolName == "authz_matrix" {
+		for _, class := range authzMatrixClasses(args["output"]) {
+			markEndpointClassCoverage(state, endpointFromToolArgs(args), class)
+		}
+	}
+	if state.ScanContextID == "" {
+		return HookResult{}
+	}
 	class := verifierClassForTool(toolName, args)
 	if class == "" {
 		return HookResult{}
@@ -1997,8 +2017,24 @@ func extractEndpointFromCmd(cmd string) string {
 			}
 		}
 	}
+	// A script names the URL inside a call, requests.post('https://...'), which
+	// no token starts with.
+	for _, m := range urlInCallRe.FindAllStringSubmatch(cmd, -1) {
+		if isScanArtifactURL(m[1]) {
+			continue
+		}
+		if parsed, err := url.Parse(m[1]); err == nil && parsed.Host != "" {
+			if parsed.Path == "" {
+				return parsed.Host + "/"
+			}
+			return parsed.Host + parsed.Path
+		}
+	}
 	return ""
 }
+
+// urlInCallRe matches a quoted URL that is the argument of a call.
+var urlInCallRe = regexp.MustCompile(`\(\s*[rbfRBF]?["'](https?://[^"'\s]+)["']`)
 
 // extractHostFromCmd extracts the target host from a command for dirbusting tracking.
 func extractHostFromCmd(cmd string) string {
@@ -4200,6 +4236,12 @@ func reconcilePlan(state *ScanState) {
 				t.Status = TaskCompleted
 			}
 		}
+	}
+	// Every check with a measurable result is settled: the round is over. Open
+	// the next one if the surface grew, and look again at the N/A judgments the
+	// new surface contradicts.
+	if epochActive(state) && measurableObligationsMet(state) && !advanceCoverageEpoch(state) {
+		reopenOutdatedSkips(state)
 	}
 	// Convergence reconcile (flag-gated): once every measurable obligation is
 	// terminal and the iteration floor is past, close the remaining class-less

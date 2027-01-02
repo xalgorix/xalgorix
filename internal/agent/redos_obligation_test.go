@@ -6,7 +6,7 @@ import (
 )
 
 func TestAutoPlanRequiresReDoSLast(t *testing.T) {
-	plan := AutoPlan([]string{"/widget"}, nil)
+	plan := AutoPlan([]string{"/widget"})
 	redos := plan.Get("test-redos")
 	if redos == nil || redos.VulnClass != "redos" || !redos.WholeTarget || redos.Status != TaskPending {
 		t.Fatalf("automatic plan lacks a pending final ReDoS obligation: %+v", redos)

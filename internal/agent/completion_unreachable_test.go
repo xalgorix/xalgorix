@@ -123,6 +123,41 @@ func TestUnreachableScanStaysPartialWithFindings(t *testing.T) {
 	}
 }
 
+// Checks given up as refused without one test sent say as little about the
+// target as unreachable ones. A passive scan may send none, so there it is the
+// expected outcome.
+func TestMostlyRefusedScanIsNotFullCoverage(t *testing.T) {
+	cases := []struct {
+		name                      string
+		unreachable, refused, ran int
+		tested, passive           bool
+		want, stop                string
+	}{
+		{name: "nothing ran", refused: 5, want: CompletionStatusIncomplete, stop: StopReasonUntestedAtFinish},
+		{name: "together the majority", unreachable: 3, refused: 3, ran: 5, want: CompletionStatusIncomplete, stop: StopReasonUntestedAtFinish},
+		{name: "mostly unreachable", unreachable: 6, refused: 3, ran: 5, want: CompletionStatusIncomplete, stop: StopReasonTargetUnreachable},
+		{name: "as many ran", refused: 5, ran: 5, want: CompletionStatusCompletedWithBlocked},
+		{name: "tested, then refused", refused: 5, tested: true, want: CompletionStatusCompletedWithBlocked},
+		{name: "passive scan", refused: 5, passive: true, want: CompletionStatusCompletedWithBlocked},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, st := newTestCtxState(t)
+			st.Plan = planWithReachability(c.unreachable, c.ran)
+			for i := range c.refused {
+				st.Plan.Tasks = append(st.Plan.Tasks, &Task{ID: fmt.Sprintf("refused-%d", i), VulnClass: "ssrf", Phase: 8, Status: TaskSkipped, Disposition: DispositionBlockedPolicy})
+			}
+			st.VulnClassesTested = map[string]bool{"ssrf": c.tested}
+			st.PassiveScan = c.passive
+			status, reasons := settleCompletion(st)
+			if status != c.want || st.CompletionStopReason != c.stop {
+				t.Fatalf("completion = %s/%q (%v), want %s/%q", status, st.CompletionStopReason, reasons, c.want, c.stop)
+			}
+			assertNoJargon(t, formatIncompleteSummary(scanCompletionAssessment(st)))
+		})
+	}
+}
+
 func TestCoverageNote_UnreachableTargetIsPlain(t *testing.T) {
 	_, st := newTestCtxState(t)
 	st.Plan = planWithReachability(6, 2)

@@ -104,7 +104,7 @@ func TestDirectives_SuppressedNudgeStaysEligible(t *testing.T) {
 // first-non-empty race suppressed the brief forever.
 func TestDirectives_LastPlanBriefRecordsOnlyOnDelivery(t *testing.T) {
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"/api/login"}, nil)
+	state.Plan = AutoPlan([]string{"/api/login"})
 	state.ReconDone = true
 	state.DiscoveredEndpoints = []string{"/api/login"}
 	state.Iteration = 20
@@ -132,7 +132,7 @@ func TestDirectives_LastPlanBriefRecordsOnlyOnDelivery(t *testing.T) {
 	// The dedupe-drop case: a duplicate planner-brief directive must NOT
 	// overwrite delivery bookkeeping (first delivered wins).
 	state2 := NewScanState()
-	state2.Plan = AutoPlan([]string{"/api/login"}, nil)
+	state2.Plan = AutoPlan([]string{"/api/login"})
 	state2.ReconDone = true
 	state2.DiscoveredEndpoints = []string{"/api/login"}
 	state2.Iteration = 20

@@ -186,6 +186,8 @@ func closeSoftTasksForFinish(state *ScanState) int {
 		return 0
 	}
 	closed := 0
+	// Judgments still waiting for a recheck are untested work too.
+	reopenOutdatedSkips(state)
 	for _, t := range state.Plan.Tasks {
 		if t.Status != TaskPending && t.Status != TaskActive {
 			continue

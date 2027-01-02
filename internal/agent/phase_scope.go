@@ -392,6 +392,30 @@ func richDynamicSurface(state *ScanState) bool {
 	return dynamic >= 3
 }
 
+// prototypePollutionSurface reports whether the target runs JavaScript that
+// could merge untrusted objects: a Node.js backend, a client application whose
+// routes were read from its scripts, or a route that is sent JSON while no
+// other backend language is known.
+func prototypePollutionSurface(state *ScanState) bool {
+	if state == nil {
+		return false
+	}
+	if state.DetectedTechs["nodejs"] || state.ClientRoutesDiscovered {
+		return true
+	}
+	for _, backend := range []string{"php", "java", "python", "ruby", "aspnet"} {
+		if state.DetectedTechs[backend] {
+			return false
+		}
+	}
+	for _, ep := range state.DiscoveredEndpoints {
+		if se := buildSurfaceEndpoint(state, ep); se.stateChanging() && se.HasFeature("json") {
+			return true
+		}
+	}
+	return false
+}
+
 // targetObligationClasses returns the whole-target classes whose surface
 // evidence exists, filtered by the phase scope. Order is deterministic.
 func targetObligationClasses(state *ScanState, scope phaseScope) []string {
@@ -413,6 +437,7 @@ func targetObligationClasses(state *ScanState, scope phaseScope) []string {
 		{"broken-link-hijacking", externalReferenceEvidence(state)},
 		{"content-spoofing", state.FormsObserved || webSurfaceObserved(state) && surfaceHasParameterizedEndpoints(state)},
 		{"novel-testing", richDynamicSurface(state)},
+		{"prototype-pollution", prototypePollutionSurface(state)},
 	}
 	var out []string
 	for _, s := range signals {
@@ -496,6 +521,8 @@ func targetObligationTitle(class string) string {
 		return "Content spoofing (Phase 19) — user-controlled content in trusted rendering contexts"
 	case "novel-testing":
 		return "Bounded novel vulnerability discovery (Phase 21) — application-specific anomaly pass"
+	case "prototype-pollution":
+		return "Prototype pollution (Phase 6) — untrusted keys merged into JavaScript objects"
 	}
 	return "Test " + class
 }
@@ -523,6 +550,8 @@ func targetObligationNotes(class string) string {
 		return "For trusted in-scope pages referencing external resources: check whether referenced hosts/resources are dead or unclaimable, and verify the in-scope trust/reference weakness without probing unrelated third-party infrastructure beyond a single reachability check. A hijack claim requires the dangling reference plus a demonstrated claim/registration path."
 	case "content-spoofing":
 		return "Test user-controlled content rendered in trusted contexts: profile fields, message bodies, embedded/link previews, error pages. A finding requires demonstrated spoofed-content rendering a victim would trust — reflection alone is not proof."
+	case "prototype-pollution":
+		return "Send __proto__ and constructor.prototype keys where the application merges objects: JSON bodies of state-changing routes for a JavaScript backend, query string and fragment for client code. A finding needs an effect on another object or response, not just a reflected key."
 	case "novel-testing":
 		return "Bounded application-specific anomaly pass AFTER the ordinary applicable lanes settle: boundary/type confusion, unexpected sequencing, cross-feature chaining, parser and method/content-type differentials, cache/proxy inconsistencies, state-machine edge cases, creative parameter combinations. Do NOT duplicate completed Phase 12 work. Stopping rule: one focused pass over the highest-value flows — stop when a full pass yields no new anomaly; record the outcome either way (finding, or a concrete not_applicable/blocked disposition with what was covered)."
 	}

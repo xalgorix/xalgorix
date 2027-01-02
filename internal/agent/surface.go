@@ -702,6 +702,15 @@ func methodFromCurlCmd(cmd string) string {
 	return ""
 }
 
+// isWriteMethod reports a method that sends data to change something.
+func isWriteMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "POST", "PUT", "PATCH":
+		return true
+	}
+	return false
+}
+
 // contentTypeHdrRe matches a Content-Type header value in a command or headers
 // argument.
 var contentTypeHdrRe = regexp.MustCompile(`(?i)content-type["']?\s*[:=]\s*["']?([a-z0-9/+.-]+)`)

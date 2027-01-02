@@ -69,7 +69,7 @@ func (a *Agent) registerPlanTools(reg *tools.Registry) {
 			"engine-owned coverage tasks.",
 		Parameters: []tools.Parameter{
 			{Name: "task_id", Description: "The task id from build_plan. If omitted, the single currently-active task is updated (or, when marking one active, the next pending task).", Required: false},
-			{Name: "status", Description: "One of: active, completed, skipped, or a typed disposition: not_applicable, blocked_missing_auth, blocked_missing_second_identity, blocked_unreachable, blocked_policy, exhausted, superseded. Typed dispositions require a concrete reason note and are validated against the observed surface.", Required: false},
+			{Name: "status", Description: "One of: active, completed, skipped, or a typed disposition: not_applicable, blocked_missing_auth, blocked_missing_second_identity, blocked_unreachable, blocked_policy, exhausted, superseded. Typed dispositions require a concrete reason note and are validated against the observed surface; blocked_unreachable is refused while the target still answers.", Required: false},
 			{Name: "notes", Description: "Concrete rationale / finding reference. For typed dispositions state the surface fact (e.g. 'no XML input surface exists', 'horizontal proof requires a second account that was not supplied'). For the recon task, N/A dimensions use lines like 'service_discovery: raw IP target, no port surface beyond HTTP'.", Required: false},
 		},
 		Execute: a.updatePlanTool,
@@ -144,7 +144,7 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 		}
 	}
 	var floorClasses []string
-	for _, class := range defaultVulnClasses(a.state.DetectedTechs) {
+	for _, class := range defaultVulnClasses() {
 		if a.state.DelegatedAgent && !a.state.LaneScoped {
 			continue
 		}
@@ -161,6 +161,12 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 			t.ID += "-coverage"
 		}
 		if plan.add(t) {
+			floorClasses = append(floorClasses, class)
+		}
+	}
+	if class := "prototype-pollution"; !a.state.DelegatedAgent && !represented[class] &&
+		classAllowedForState(a.state, class) && prototypePollutionSurface(a.state) {
+		if t := wholeTargetTask(class); t != nil && plan.add(t) {
 			floorClasses = append(floorClasses, class)
 		}
 	}
@@ -285,9 +291,19 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 		if reason := planCompletionRejection(a.state, t, notes); reason != "" {
 			return tools.Result{Error: reason}, nil
 		}
+		// Completed on a note: record the routes it covers, so that routes found
+		// later reopen the task and these do not.
+		if t.Origin == "auto" && businessLogicJudgedByNote(a.state, t, notes) {
+			for _, route := range ApplicableEndpointsForClass(a.state, "business-logic") {
+				markEndpointClassCoverage(a.state, route, "business-logic")
+			}
+		}
 	}
 	if st == TaskSkipped {
 		if reason := planSkipRejection(a.state, t, disposition, notes); reason != "" {
+			return tools.Result{Error: reason}, nil
+		}
+		if reason := a.unreachableClaimRejection(t, disposition); reason != "" {
 			return tools.Result{Error: reason}, nil
 		}
 	}
@@ -309,7 +325,7 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 	}
 	t.Status = st
 	t.Disposition = disposition
-	t.DispositionSurface = ""
+	t.DispositionSurface, t.Recheck = "", false
 	if st == TaskSkipped && disposition == DispositionNotApplicable && t.Origin == "auto" && t.VulnClass != "" {
 		t.DispositionSurface = dispositionSurfaceSignature(a.state, t)
 	}
@@ -354,10 +370,14 @@ func planCompletionRejection(state *ScanState, t *Task, notes string) string {
 	exploratorySettled := t.WholeTarget && VulnClassExploratory(t.VulnClass) &&
 		!isVagueDispositionReason(notes) && len(notes) >= 40
 	if t.Origin == "auto" && t.VulnClass != "" && !authLaneSettled && !exploratorySettled &&
-		!taskCoverageComplete(state, t) {
+		!businessLogicJudgedByNote(state, t, notes) && !taskCoverageComplete(state, t) {
+		requirement := taskCoverageRequirement(state, t)
+		if hint := evidenceHints[CanonicalVulnClassID(t.VulnClass)]; hint != "" {
+			requirement += " " + hint
+		}
 		return fmt.Sprintf(
 			"task %q (%s) needs coverage evidence before completion. %s Continue testing those inputs, or use status 'not_applicable' with a concrete absent-surface reason if the class does not apply. Notes alone cannot mark untested work completed.",
-			t.ID, t.VulnClass, taskCoverageRequirement(state, t))
+			t.ID, t.VulnClass, requirement)
 	}
 	return ""
 }

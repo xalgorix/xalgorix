@@ -74,7 +74,7 @@ func TestSingleAgent_NoSpawnNudgeWhenDelegationDisabled(t *testing.T) {
 	state.Iteration = 8
 	state.ReconDone = true
 	state.EndpointInventorySaved = true
-	state.Plan = AutoPlan([]string{"/api/users"}, nil)
+	state.Plan = AutoPlan([]string{"/api/users"})
 	state.PlanBuilt = true
 	state.LedgerSeeded = true
 
@@ -184,7 +184,7 @@ func TestSingleAgent_SingleCommandDoesNotCompleteReconTask(t *testing.T) {
 	} {
 		state := NewScanState()
 		state.DiscoveredEndpoints = []string{"/api/users", "/admin/dashboard"}
-		state.Plan = AutoPlan(state.DiscoveredEndpoints, nil)
+		state.Plan = AutoPlan(state.DiscoveredEndpoints)
 		fireExec(state, cmd, "HTTP/1.1 200 OK")
 		reconcilePlan(state)
 		if state.Plan.Get("recon").Status == TaskCompleted {
@@ -201,7 +201,7 @@ func TestSingleAgent_SingleCommandDoesNotCompleteReconTask(t *testing.T) {
 func TestSingleAgent_ReconTaskCompletesOnlyUnderComprehensivePredicate(t *testing.T) {
 	state := NewScanState()
 	state.DiscoveredEndpoints = []string{"/", "/about"}
-	state.Plan = AutoPlan(state.DiscoveredEndpoints, nil)
+	state.Plan = AutoPlan(state.DiscoveredEndpoints)
 	state.ReconDone = true
 	reconcilePlan(state)
 	if state.Plan.Get("recon").Status == TaskCompleted {

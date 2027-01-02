@@ -149,7 +149,7 @@ func TestTokenAttributionAndAggregation(t *testing.T) {
 func TestAccidentalDuplicateSuppression(t *testing.T) {
 	t.Run("HookPlannerSuppressesConsecutiveIdenticalBrief", func(t *testing.T) {
 		state := NewScanState()
-		state.Plan = AutoPlan([]string{"/api/login", "/api/user"}, map[string]bool{"php": true})
+		state.Plan = AutoPlan([]string{"/api/login", "/api/user"})
 		state.ReconDone = true
 		state.DiscoveredEndpoints = []string{"/api/login", "/api/user"}
 
@@ -347,7 +347,7 @@ func TestDeterministicByteReduction(t *testing.T) {
 
 	// Compare bytes of repeated plan brief
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"/api/v1/auth", "/api/v1/users", "/api/v1/billing", "/api/v1/admin"}, map[string]bool{"python": true, "django": true, "postgresql": true})
+	state.Plan = AutoPlan([]string{"/api/v1/auth", "/api/v1/users", "/api/v1/billing", "/api/v1/admin"})
 	gaps := CoverageGaps(state, []string{"/api/v1/auth", "/api/v1/users", "/api/v1/billing", "/api/v1/admin"})
 	planBrief := FormatPlan(state.Plan, gaps)
 
