@@ -428,10 +428,7 @@ func TestWorkDirPrefersScanContext(t *testing.T) {
 	}()
 
 	sc.Terminal.SetWorkDir("/tmp/from-scanctx")
-	store := getTermStoreByID(sc.ID)
-	store.mu.Lock()
-	store.workDir = "/tmp/from-terminal-store"
-	store.mu.Unlock()
+	termStateByID(sc.ID).SetWorkDir("/tmp/from-terminal-store")
 
 	if got := GetWorkDirForContext(sc.ID); got != "/tmp/from-scanctx" {
 		t.Fatalf("GetWorkDirForContext = %q", got)

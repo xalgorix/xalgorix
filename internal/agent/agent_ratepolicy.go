@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
@@ -56,8 +55,8 @@ func buildRequestRatePolicySection(policy scanctx.RequestRatePolicy) string {
 	if !policy.Enabled() {
 		return ""
 	}
-	rate := formatRatePolicyValue(policy.MaxRPS)
-	delay := formatRatePolicyDelay(policy)
+	rate := policy.RateText()
+	delay := policy.DelayText()
 	threads := policy.CommandRPS()
 	return fmt.Sprintf(`### Request Rate Policy
 - Effective outbound target-touching request budget: **max %s requests/second** (%s).
@@ -79,26 +78,8 @@ func rateLimitedChecklist(checklist string, policy scanctx.RequestRatePolicy) st
 		policy = scanctx.RequestRatePolicy{MaxRPS: 1, Source: "safe fallback"}
 	}
 	rate := strconv.Itoa(policy.CommandRPS())
-	delay := formatRatePolicyDelay(policy)
+	delay := policy.DelayText()
 	checklist = strings.ReplaceAll(checklist, "RATE_LIMIT", rate)
 	checklist = strings.ReplaceAll(checklist, "RATE_DELAY", delay)
 	return checklist
-}
-
-func formatRatePolicyValue(value float64) string {
-	if value == float64(int64(value)) {
-		return strconv.FormatInt(int64(value), 10)
-	}
-	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(value, 'f', 3, 64), "0"), ".")
-}
-
-func formatRatePolicyDelay(policy scanctx.RequestRatePolicy) string {
-	delay := policy.Delay()
-	if delay <= 0 {
-		return "0ms"
-	}
-	if delay%time.Second == 0 {
-		return strconv.Itoa(int(delay/time.Second)) + "s"
-	}
-	return strconv.Itoa(int(delay/time.Millisecond)) + "ms"
 }

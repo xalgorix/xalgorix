@@ -167,7 +167,7 @@ When polling, HTTP interactions are labeled as scanner-origin, origin-unassessed
 				}
 			}
 			if strings.TrimSpace(h.Body) != "" {
-				sb.WriteString(fmt.Sprintf("    body: %s\n", truncate(h.Body, 500)))
+				sb.WriteString(fmt.Sprintf("    body: %s\n", tools.Clip(h.Body, 500)))
 			}
 		}
 		if nonScannerHTTPCount > 0 {
@@ -205,11 +205,4 @@ func queryStr(q string) string {
 		return ""
 	}
 	return "?" + q
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
-	}
-	return s
 }

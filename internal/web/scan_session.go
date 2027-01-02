@@ -13,6 +13,7 @@ import (
 
 	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/llm"
+	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
@@ -279,7 +280,7 @@ func (s *Server) executeScanSession(sess *scanSession) {
 	}, agentOpts...)
 	agnt.SetPhaseRestrictions(sess.phases)
 	agnt.SetActivityPolicy(sess.reconMode, sess.scanIntensity, []string{sess.target, sess.parentTarget})
-	if sess.discoveryMode || isReconReportOnlyPhaseSelection(sess.phases) {
+	if sess.discoveryMode || methodology.IsReconReportOnlySelection(sess.phases) {
 		agnt.SetDiscoveryMode(true)
 	}
 	// A single-target scan is that host only; wildcard scans discover and
@@ -930,18 +931,6 @@ func phaseAllowed(phases []int, phase int) bool {
 	return false
 }
 
-func isReconReportOnlyPhaseSelection(phases []int) bool {
-	if len(phases) == 0 {
-		return false
-	}
-	for _, phase := range phases {
-		if phase != 1 && phase != 22 {
-			return false
-		}
-	}
-	return true
-}
-
 var phaseMentionRe = regexp.MustCompile(`(?i)\bphase\s+([0-9]{1,2})\b`)
 
 func inferCurrentPhase(evt WSEvent, allowed []int) int {
@@ -1159,13 +1148,6 @@ func formatResumeBriefing(rec *ScanRecord, contextID string) string {
 
 	sb.WriteString("\nCONTINUE ASSESSMENT: Resume deep penetration testing from where you left off. Do not re-run basic recon steps already documented above. Target new endpoints or unverified attack vectors now.")
 	return sb.String()
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func isProviderPauseReason(reason string) bool {

@@ -56,7 +56,7 @@ func RestoreContext(contextID, dir string, legacy []Vulnerability) error {
 	if err := storage.EnsureSecureDir(dir); err != nil {
 		return err
 	}
-	store := getStoreForContext(contextID)
+	store := getStoreByID(contextID)
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.persistPath = filepath.Join(dir, "findings.json")

@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +70,26 @@ func (p RequestRatePolicy) Delay() time.Duration {
 		ms = 1
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// RateText writes MaxRPS for a prompt or a message, without trailing zeros.
+func (p RequestRatePolicy) RateText() string {
+	if p.MaxRPS == float64(int64(p.MaxRPS)) {
+		return strconv.FormatInt(int64(p.MaxRPS), 10)
+	}
+	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(p.MaxRPS, 'f', 3, 64), "0"), ".")
+}
+
+// DelayText writes Delay the way command-line scanners take it: "2s", "250ms".
+func (p RequestRatePolicy) DelayText() string {
+	delay := p.Delay()
+	if delay <= 0 {
+		return "0ms"
+	}
+	if delay%time.Second == 0 {
+		return strconv.Itoa(int(delay/time.Second)) + "s"
+	}
+	return strconv.Itoa(int(delay/time.Millisecond)) + "ms"
 }
 
 // ScanContext holds all mutable state for a single scan session.
@@ -280,6 +301,15 @@ func Get(id string) *ScanContext {
 	activeMu.RLock()
 	defer activeMu.RUnlock()
 	return activeCtxs[id]
+}
+
+// CancelContext returns the context that is canceled when the scan with this
+// ID stops, or a background context when there is no such scan.
+func CancelContext(id string) context.Context {
+	if sc := Get(id); sc != nil && sc.Ctx != nil {
+		return sc.Ctx
+	}
+	return context.Background()
 }
 
 // Default returns the default (CLI-mode) ScanContext.

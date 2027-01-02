@@ -51,7 +51,7 @@ func (a *Agent) probeBodyContractTool(args map[string]string) (tools.Result, err
 	if l == nil {
 		return tools.Result{Error: "ledger unavailable in this context"}, nil
 	}
-	if normalizeActivityMode(a.scanIntensity) == activityModePassive {
+	if NormalizeActivityMode(a.scanIntensity) == ActivityModePassive {
 		return tools.Result{Error: "probe_body_contract issues live requests and is disabled in passive scan mode."}, nil
 	}
 

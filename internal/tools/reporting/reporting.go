@@ -280,24 +280,6 @@ func getStore() *vulnStore {
 	return getStoreByID(scanctx.Default().ID)
 }
 
-// getStoreForContext returns the vulnerability store for a specific context ID.
-func getStoreForContext(contextID string) *vulnStore {
-	storesMu.RLock()
-	s, ok := stores[contextID]
-	storesMu.RUnlock()
-	if ok {
-		return s
-	}
-	storesMu.Lock()
-	defer storesMu.Unlock()
-	if s, ok := stores[contextID]; ok {
-		return s
-	}
-	s = &vulnStore{}
-	stores[contextID] = s
-	return s
-}
-
 // Register adds reporting tools without an agent-local verifier. It is kept for
 // CLI/tests and falls back to the legacy scan-context verifier lookup.
 func Register(r *tools.Registry) {
@@ -3664,7 +3646,7 @@ func GetVulnerabilities() []Vulnerability {
 
 // GetVulnerabilitiesForContext returns vulns for a specific context ID.
 func GetVulnerabilitiesForContext(contextID string) []Vulnerability {
-	store := getStoreForContext(contextID)
+	store := getStoreByID(contextID)
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	result := make([]Vulnerability, len(store.vulns))
@@ -3674,7 +3656,7 @@ func GetVulnerabilitiesForContext(contextID string) []Vulnerability {
 
 // ResetVulnerabilitiesForContext clears vulns for a specific context ID.
 func ResetVulnerabilitiesForContext(contextID string) {
-	store := getStoreForContext(contextID)
+	store := getStoreByID(contextID)
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.vulns = nil
@@ -3766,7 +3748,7 @@ func MergeVulnsToContext(srcContextID, dstContextID string) int {
 	}
 
 	// Read source vulns
-	srcStore := getStoreForContext(srcContextID)
+	srcStore := getStoreByID(srcContextID)
 	srcStore.mu.RLock()
 	srcVulns := make([]Vulnerability, len(srcStore.vulns))
 	copy(srcVulns, srcStore.vulns)
@@ -3777,7 +3759,7 @@ func MergeVulnsToContext(srcContextID, dstContextID string) int {
 	}
 
 	// Merge into destination, skipping duplicates
-	dstStore := getStoreForContext(dstContextID)
+	dstStore := getStoreByID(dstContextID)
 	dstStore.mu.Lock()
 	defer dstStore.mu.Unlock()
 
@@ -3818,7 +3800,7 @@ func SeedVulnsForContext(contextID string, vulns []Vulnerability) int {
 	if contextID == "" || len(vulns) == 0 {
 		return 0
 	}
-	dstStore := getStoreForContext(contextID)
+	dstStore := getStoreByID(contextID)
 	dstStore.mu.Lock()
 	defer dstStore.mu.Unlock()
 

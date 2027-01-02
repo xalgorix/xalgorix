@@ -72,7 +72,7 @@ func (a *Agent) verifySQLiTool(args map[string]string) (tools.Result, error) {
 	if l == nil {
 		return tools.Result{Error: "ledger unavailable in this context"}, nil
 	}
-	if normalizeActivityMode(a.scanIntensity) == activityModePassive {
+	if NormalizeActivityMode(a.scanIntensity) == ActivityModePassive {
 		return tools.Result{Error: "verify_sqli issues live injection requests and is disabled in passive scan mode."}, nil
 	}
 
@@ -370,11 +370,7 @@ func baseURLOf(u *url.URL) string {
 	return u.Scheme + "://" + u.Host
 }
 
-// boundedText trims text to max runes with an ellipsis, for compact ledger proof.
-func boundedText(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > max {
-		return s[:max] + "…"
-	}
-	return s
+// boundedText trims text to at most limit bytes, for compact ledger proof.
+func boundedText(s string, limit int) string {
+	return tools.Clip(strings.TrimSpace(s), limit)
 }

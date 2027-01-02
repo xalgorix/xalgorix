@@ -63,7 +63,7 @@ func (a *Agent) verifySSTITool(args map[string]string) (tools.Result, error) {
 	if l == nil {
 		return tools.Result{Error: "ledger unavailable in this context"}, nil
 	}
-	if normalizeActivityMode(a.scanIntensity) == activityModePassive {
+	if NormalizeActivityMode(a.scanIntensity) == ActivityModePassive {
 		return tools.Result{Error: "verify_ssti issues live injection requests and is disabled in passive scan mode."}, nil
 	}
 

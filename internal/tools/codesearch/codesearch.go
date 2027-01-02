@@ -106,15 +106,7 @@ func executeWithContext(contextID string, args map[string]string) (tools.Result,
 		return tools.Result{Output: "❌ Provide either 'query' (regex) or 'sinks' (a vuln class)."}, nil
 	}
 
-	max := 60
-	if s := strings.TrimSpace(args["max"]); s != "" {
-		if n, err := parseIntSafe(s); err == nil && n > 0 {
-			max = n
-		}
-	}
-	if max > 200 {
-		max = 200
-	}
+	max := tools.LimitArg(args, "max", 60, 200)
 
 	// Scope the search dir, staying strictly within the source root.
 	searchDir := root
@@ -305,16 +297,7 @@ func parseGrepLine(root, line string) (SinkMatch, bool) {
 	if rel, err := filepath.Rel(root, file); err == nil && !strings.HasPrefix(rel, "..") {
 		file = rel
 	}
-	return SinkMatch{File: file, Line: ln, Text: boundText(parts[2], 200)}, true
-}
-
-// boundText trims and length-bounds a matched source line for compact display.
-func boundText(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > max {
-		return s[:max] + "…"
-	}
-	return s
+	return SinkMatch{File: file, Line: ln, Text: tools.Clip(strings.TrimSpace(parts[2]), 200)}, true
 }
 
 // RouteMatch is one HTTP route declaration located in the target's source: the
@@ -498,12 +481,6 @@ func normalizeMethod(raw string) string {
 	}
 }
 
-func parseIntSafe(s string) (int, error) {
-	n := 0
-	_, err := fmt.Sscanf(s, "%d", &n)
-	return n, err
-}
-
 // ResolveSource turns an operator-supplied repo reference into a local source
 // directory. A pre-existing local path is used in place; a Git URL is
 // shallow-cloned into destDir. Returns the resolved absolute path.
@@ -565,7 +542,7 @@ func ResolveSourceWith(repo, destDir string, opts CloneOptions) (string, error) 
 // content too, and a link to a path on this machine would let the source
 // tools read the host's files through the clone.
 func cloneUntrusted(repo, destDir, proxyURL string) (string, error) {
-	if !isHTTPGitURL(repo) {
+	if !IsHTTPGitURL(repo) {
 		return "", errUntrustedSourceURL
 	}
 	if strings.TrimSpace(proxyURL) == "" {
@@ -589,9 +566,9 @@ func cloneUntrusted(repo, destDir, proxyURL string) (string, error) {
 	return runClone(cmd, destDir)
 }
 
-// isHTTPGitURL reports whether repo is an http:// or https:// URL with a host
+// IsHTTPGitURL reports whether repo is an http:// or https:// URL with a host
 // (schemes are matched case-sensitively, as the rest of the clone path does).
-func isHTTPGitURL(repo string) bool {
+func IsHTTPGitURL(repo string) bool {
 	if !strings.HasPrefix(repo, "https://") && !strings.HasPrefix(repo, "http://") {
 		return false
 	}
@@ -671,7 +648,7 @@ func runClone(cmd *exec.Cmd, destDir string) (string, error) {
 		return "", fmt.Errorf("git clone timed out after 3m")
 	}
 	if err != nil {
-		return "", fmt.Errorf("git clone failed: %w: %s", err, truncate(string(out), 300))
+		return "", fmt.Errorf("git clone failed: %w: %s", err, tools.Clip(string(out), 300))
 	}
 	abs, _ := filepath.Abs(destDir)
 	return abs, nil
@@ -681,11 +658,4 @@ func looksLikeGitURL(s string) bool {
 	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") ||
 		strings.HasPrefix(s, "git@") || strings.HasPrefix(s, "ssh://") ||
 		strings.HasSuffix(s, ".git")
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
-	}
-	return s
 }

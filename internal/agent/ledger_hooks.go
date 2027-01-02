@@ -182,7 +182,7 @@ Do not delegate three generic scans or duplicate your own work.`)
 		contextParts = append(contextParts, "detected stack: "+strings.Join(techs, ", "))
 	}
 	if len(state.DiscoveredEndpoints) > 0 {
-		end := minInt(4, len(state.DiscoveredEndpoints))
+		end := min(4, len(state.DiscoveredEndpoints))
 		contextParts = append(contextParts, "representative surface: "+strings.Join(state.DiscoveredEndpoints[:end], ", "))
 	}
 	if len(contextParts) > 0 {
@@ -651,8 +651,8 @@ func rankedAdvisoryRoutes(blob string, limit int) []string {
 				candidate.score -= 5
 			}
 		}
-		start := maxInt(0, match[2]-240)
-		end := minInt(len(blob), match[3]+240)
+		start := max(0, match[2]-240)
+		end := min(len(blob), match[3]+240)
 		window := strings.ToLower(blob[start:end])
 		for _, signal := range []string{"post ", "payload", "exploit", "trigger", "vulnerable", "code execution", "command execution", "request body"} {
 			if strings.Contains(window, signal) {

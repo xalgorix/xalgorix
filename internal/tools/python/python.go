@@ -90,7 +90,7 @@ func executePythonForContext(contextID string, args map[string]string) (tools.Re
 		}
 	}
 
-	waitCtx := pythonWaitContext(contextID)
+	waitCtx := scanctx.CancelContext(contextID)
 	lease, err := resources.AcquireToolLeaseContext(waitCtx, false, "python_action")
 	if err != nil {
 		if errors.Is(err, resources.ErrToolLeaseWaitTimeout) {
@@ -206,13 +206,6 @@ func executePythonForContext(contextID string, args map[string]string) (tools.Re
 	}
 
 	return tools.Result{Output: b.String()}, nil
-}
-
-func pythonWaitContext(contextID string) context.Context {
-	if sc := scanctx.Get(contextID); sc != nil && sc.Ctx != nil {
-		return sc.Ctx
-	}
-	return context.Background()
 }
 
 // preparePythonWorkspace creates the .tmp/.cache/.config/.local/share scratch

@@ -41,7 +41,7 @@ const (
 //
 // Credential fields (APIKey, AccessToken, RefreshToken) are PLAINTEXT
 // in this struct. Masking happens at the HTTP boundary in
-// internal/web (Wave E task 5.2, see maskAuthCredential in masks.go).
+// internal/web (Wave E task 5.2, see maskSecret in masks.go).
 // Callers inside the process tree (the LLM client resolver, the
 // OAuth drivers) consume the plaintext values directly.
 //

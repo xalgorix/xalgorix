@@ -579,3 +579,22 @@ func attrEscape(s string) string {
 	// xml.EscapeText handles attribute-safe escaping for &, <, >, " and '.
 	return textEscape(s)
 }
+
+// Clip shortens s to n bytes and marks the cut with an ellipsis.
+func Clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// LimitArg reads a positive whole number from args[key]. It returns def when
+// the argument is missing or not a positive number, and never more than most.
+func LimitArg(args map[string]string, key string, def, most int) int {
+	limit := def
+	var n int
+	if _, err := fmt.Sscanf(strings.TrimSpace(args[key]), "%d", &n); err == nil && n > 0 {
+		limit = n
+	}
+	return min(limit, most)
+}

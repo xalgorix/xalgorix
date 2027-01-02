@@ -241,7 +241,7 @@ func (s *Server) loadSchedulesFromDisk() {
 			log.Printf("[SCHEDULER] Error decoding schedule %s: %v", path, err)
 			continue
 		}
-		normalizeScheduleActivity(&sch)
+		normalizeActivity(&sch.ReconMode, &sch.ScanIntensity)
 		if err := normalizeScheduleTiming(&sch); err != nil {
 			// Keep the schedule: calculateNextRun tolerates the bad value, so
 			// losing the whole entry over it would be worse.

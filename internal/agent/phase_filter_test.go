@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/xalgord/xalgorix/v4/internal/methodology"
 )
 
 // richTestState builds a state carrying a realistic structured black-box
@@ -174,7 +176,7 @@ func TestPhaseFilter_APIAndBusinessLogicSelection(t *testing.T) {
 func TestPhaseFilter_ReconOnlySelectionPreserved(t *testing.T) {
 	state := richTestState()
 	state.AllowedPhases = []int{1, 22}
-	if !isReconReportOnlyPhaseSelection(state.AllowedPhases) {
+	if !methodology.IsReconReportOnlySelection(state.AllowedPhases) {
 		t.Fatal("[1,22] must classify as the recon/report-only selection")
 	}
 	p := AutoPlanFromState(state)

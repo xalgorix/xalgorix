@@ -63,7 +63,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		if req.Interval == "" {
 			req.Interval = "daily"
 		}
-		normalizeScheduleActivity(&req)
+		normalizeActivity(&req.ReconMode, &req.ScanIntensity)
 		if err := normalizeScheduleTiming(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -174,7 +174,7 @@ func (s *Server) handleScheduleDetail(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		normalizeScheduleActivity(&req)
+		normalizeActivity(&req.ReconMode, &req.ScanIntensity)
 		if err := normalizeScheduleTiming(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

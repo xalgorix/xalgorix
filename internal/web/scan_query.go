@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	pdfreport "github.com/xalgord/xalgorix/v4/internal/reporting"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
@@ -702,7 +703,7 @@ func normalizeTerminalSubScans(children []SubScanSummary, parentStatus, finished
 				children[i].FinishedAt = finishedAt
 			}
 		}
-		if isFinishedSubScanStatus(children[i].Status) {
+		if isTerminalScanStatus(children[i].Status) {
 			completed++
 		}
 	}
@@ -762,15 +763,6 @@ func normalizeScanTarget(target string) string {
 	target = strings.TrimPrefix(target, "http://")
 	target = strings.TrimRight(target, "/")
 	return target
-}
-
-func isFinishedSubScanStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "finished", "completed", "stopped", "failed":
-		return true
-	default:
-		return false
-	}
 }
 
 func isCompletedScanStatus(status string) bool {
@@ -1062,7 +1054,7 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 			if summary.FinishedAt != "" {
 				existing.FinishedAt = summary.FinishedAt
 			}
-			if summary.Status != "" && (!isFinishedSubScanStatus(existing.Status) || !strings.EqualFold(summary.Status, "running")) {
+			if summary.Status != "" && (!isTerminalScanStatus(existing.Status) || !strings.EqualFold(summary.Status, "running")) {
 				existing.Status = summary.Status
 			}
 			if summary.VulnCount > 0 {
@@ -1248,7 +1240,7 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 	completed := 0
 	running := 0
 	for _, child := range summaries {
-		if isFinishedSubScanStatus(child.Status) {
+		if isTerminalScanStatus(child.Status) {
 			completed++
 		} else if strings.EqualFold(child.Status, "running") {
 			running++
@@ -1509,8 +1501,8 @@ func (s *Server) rebuildInstancesFromDisk() {
 		if inst.CurrentPhase == 0 {
 			inst.CurrentPhase = firstSelectedPhase(inst.Phases)
 		}
-		inst.ReconMode = normalizeActivityMode(inst.ReconMode)
-		inst.ScanIntensity = normalizeActivityMode(inst.ScanIntensity)
+		inst.ReconMode = agent.NormalizeActivityMode(inst.ReconMode)
+		inst.ScanIntensity = agent.NormalizeActivityMode(inst.ScanIntensity)
 		chatCfg := *s.cfg
 		inst.chatCfg = &chatCfg
 		s.instances[instID] = inst

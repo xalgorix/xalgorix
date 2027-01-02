@@ -119,16 +119,16 @@ func split(entry string) (name, value string, ok bool) {
 	}
 	name = strings.TrimSpace(entry[:idx])
 	value = strings.TrimSpace(entry[idx+1:])
-	if name == "" || value == "" || !isHeaderName(name) {
+	if name == "" || value == "" || !IsHeaderName(name) {
 		return "", "", false
 	}
 	return name, value, true
 }
 
-// isHeaderName reports whether tok is a valid RFC 7230 header field-name (token
+// IsHeaderName reports whether tok is a valid RFC 7230 header field-name (token
 // characters only), so a value or a stray word is never mistaken for a header
 // name.
-func isHeaderName(tok string) bool {
+func IsHeaderName(tok string) bool {
 	if tok == "" {
 		return false
 	}

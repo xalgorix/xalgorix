@@ -1142,10 +1142,10 @@ func (c *Client) usesOllamaAPI(endpoint string) bool {
 	if strings.EqualFold(profileProvider, "ollama") {
 		return true
 	}
-	return hasOllamaPort(c.cfg.APIBase) || hasOllamaPort(endpoint)
+	return HasOllamaPort(c.cfg.APIBase) || HasOllamaPort(endpoint)
 }
 
-func hasOllamaPort(rawURL string) bool {
+func HasOllamaPort(rawURL string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	return err == nil && parsed.Port() == "11434"
 }

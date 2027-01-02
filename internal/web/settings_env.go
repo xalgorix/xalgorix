@@ -16,6 +16,7 @@ import (
 
 	"github.com/xalgord/xalgorix/v4/internal/auth"
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/llm"
 )
 
 type envSettingDefinition struct {
@@ -315,10 +316,10 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 		if req.OllamaCompatible != nil {
 			updates["XALGORIX_OLLAMA_COMPATIBLE"] = strconv.FormatBool(*req.OllamaCompatible)
 		}
-		if !isMaskedSettingValue(req.APIKey) {
+		if !isMaskedSecret(req.APIKey) {
 			updates["XALGORIX_API_KEY"] = strings.TrimSpace(req.APIKey)
 		}
-		if !isMaskedSettingValue(req.GeminiAPIKey) {
+		if !isMaskedSecret(req.GeminiAPIKey) {
 			updates["GEMINI_API_KEY"] = strings.TrimSpace(req.GeminiAPIKey)
 		}
 		if _, err := s.applyEnvironmentUpdates(updates); err != nil {
@@ -392,7 +393,7 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 			return fmt.Errorf("profile store not initialized")
 		}
 		typedKey := strings.TrimSpace(req.APIKey)
-		hasTypedKey := typedKey != "" && !isMaskedSettingValue(req.APIKey)
+		hasTypedKey := typedKey != "" && !isMaskedSecret(req.APIKey)
 		if hasTypedKey {
 			// New key supplied: create/update the profile for this provider.
 			baseOverride := strings.TrimSpace(req.APIBaseOverride)
@@ -514,17 +515,17 @@ func (s *Server) applyCatalogLLMSettings(ctx context.Context, req llmSettingsReq
 			}
 		}
 		ollamaCompatible := req.OllamaCompatible != nil && *req.OllamaCompatible
-		if authMethod == "none" || ollamaCompatible || hasOllamaPort(base) {
+		if authMethod == "none" || ollamaCompatible || llm.HasOllamaPort(base) {
 			base = containerReachableLocalBase(base)
 		}
 		if base != "" {
 			updates["XALGORIX_API_BASE"] = base
 		}
 	}
-	if !isMaskedSettingValue(req.APIKey) && strings.TrimSpace(req.APIKey) != "" {
+	if !isMaskedSecret(req.APIKey) && strings.TrimSpace(req.APIKey) != "" {
 		updates["XALGORIX_API_KEY"] = strings.TrimSpace(req.APIKey)
 	}
-	if !isMaskedSettingValue(req.GeminiAPIKey) {
+	if !isMaskedSecret(req.GeminiAPIKey) {
 		updates["GEMINI_API_KEY"] = strings.TrimSpace(req.GeminiAPIKey)
 	}
 	// Numeric settings still come through both shapes.
@@ -570,11 +571,6 @@ func containerReachableLocalBase(raw string) string {
 		u.Host += ":" + port
 	}
 	return u.String()
-}
-
-func hasOllamaPort(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && u.Port() == "11434"
 }
 
 func (s *Server) handleEnvironmentSettings(w http.ResponseWriter, r *http.Request) {
@@ -755,7 +751,7 @@ func (s *Server) applyEnvironmentUpdates(values map[string]string) (bool, error)
 		if !ok {
 			return false, fmt.Errorf("unsupported environment variable %q", key)
 		}
-		if def.Sensitive && isMaskedSettingValue(value) {
+		if def.Sensitive && isMaskedSecret(value) {
 			continue
 		}
 		value = strings.TrimSpace(value)
@@ -1185,11 +1181,6 @@ func maskedKeyPoolList(keys []string) []string {
 		out = append(out, maskSecretValue(k))
 	}
 	return out
-}
-
-func isMaskedSettingValue(value string) bool {
-	value = strings.TrimSpace(value)
-	return strings.HasPrefix(value, "****") || strings.Contains(value, "••••")
 }
 
 func parseIntSetting(value string, fallback int) int {

@@ -21,6 +21,7 @@ import (
 	"github.com/go-pdf/fpdf"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
 // pdfText is one string drawn on a report page. x, y and w are millimeters
@@ -291,7 +292,7 @@ func TestReportOWASPCoverageCountsFindings(t *testing.T) {
 	)
 	want := map[string]string{"A01": "1", "A03": "3", "A05": "1"}
 	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
-		for _, cat := range owaspCategories {
+		for _, cat := range reporting.OWASPCategories {
 			row := pdfRow(texts, findPDFText(t, texts, cat.Name))
 			count, status := "0", "CLEAR"
 			if n := want[cat.ID]; n != "" {

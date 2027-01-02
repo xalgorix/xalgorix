@@ -141,93 +141,7 @@ func main() {
 	}
 
 	if args.update {
-		fmt.Println("Updating xalgorix to latest version...")
-
-		// Fetch latest release info from GitHub
-		latestVer, downloadURL := fetchLatestRelease()
-		if latestVer == "" {
-			fmt.Fprintf(os.Stderr, "❌ Failed to fetch latest version from GitHub\n")
-			fmt.Fprintf(os.Stderr, "   This is usually caused by GitHub API rate limiting (60 req/hour for unauthenticated users).\n")
-			fmt.Fprintf(os.Stderr, "   Try again in a few minutes, or update manually:\n")
-			fmt.Fprintf(os.Stderr, "   wget -O $(which xalgorix) https://github.com/xalgorix/xalgorix/releases/latest/download/xalgorix-linux-amd64\n")
-			os.Exit(1)
-		}
-
-		if latestVer == version {
-			fmt.Printf("✅ Already on latest version v%s\n", version)
-			os.Exit(0)
-		}
-
-		fmt.Printf("Latest version: v%s\n", latestVer)
-
-		// Determine install path
-		installPath := resolveInstallPath()
-
-		// Primary: download pre-built binary from GitHub release
-		if downloadURL != "" {
-			fmt.Printf("Downloading binary from GitHub release...\n")
-			if err := installBinary(downloadURL, installPath); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠️  Binary download failed: %v\n", err)
-				fmt.Println("Falling back to go install...")
-				goto goInstallFallback
-			}
-			fmt.Println("✅ Updated successfully!")
-			verCmd := exec.Command(installPath, "--version")
-			verCmd.Stdout = os.Stdout
-			_ = verCmd.Run()
-			os.Exit(0)
-		}
-
-	goInstallFallback:
-		// Fallback: use go install with explicit version
-		fmt.Printf("Installing v%s via go install...\n", latestVer)
-		cmd := exec.Command("go", "install", "-v", "-ldflags", "-X main.version="+latestVer, "github.com/xalgord/xalgorix/v4/cmd/xalgorix@v"+latestVer)
-		// GOPRIVATE makes the toolchain skip the public proxy and checksum DB
-		// for our module path; GOSUMDB=off avoids hitting sum.golang.org for
-		// this private module. (GONOSUMCHECK / GONOSUMDB are not real env vars.)
-		cmd.Env = append(os.Environ(),
-			"GOPROXY=direct",
-			"GOPRIVATE=github.com/xalgord/*",
-			"GOSUMDB=off",
-		)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "❌ Update failed: %v\n", err)
-			fmt.Fprintf(os.Stderr, "\nManual install:\n")
-			fmt.Fprintf(os.Stderr, "  GOPROXY=direct GOPRIVATE=github.com/xalgord/* GOSUMDB=off go install -v github.com/xalgord/xalgorix/v4/cmd/xalgorix@v%s\n", latestVer)
-			os.Exit(1)
-		}
-
-		// go install puts the binary in $GOPATH/bin — copy it to the actual
-		// install path if they differ (e.g. /usr/local/bin vs ~/go/bin).
-		goPath := os.Getenv("GOPATH")
-		if goPath == "" {
-			goPath = filepath.Join(os.Getenv("HOME"), "go")
-		}
-		goBinPath := filepath.Join(goPath, "bin", "xalgorix")
-		if goBinPath != installPath {
-			if _, err := os.Stat(goBinPath); err == nil {
-				// On Linux, you can't overwrite a running binary ("text file busy").
-				// Remove the old binary first, then move the new one in place.
-				_ = os.Remove(installPath) // ignore error if not exists
-				mvCmd := exec.Command("mv", goBinPath, installPath)
-				if mvErr := mvCmd.Run(); mvErr != nil {
-					// Fall back to sudo
-					cpCmd := exec.Command("sudo", "sh", "-c", fmt.Sprintf("rm -f %s && mv %s %s", installPath, goBinPath, installPath))
-					if sudoErr := cpCmd.Run(); sudoErr != nil {
-						fmt.Fprintf(os.Stderr, "⚠️  Could not copy binary to %s: %v\n", installPath, sudoErr)
-						fmt.Fprintf(os.Stderr, "   New binary is at: %s\n", goBinPath)
-					}
-				}
-				_ = os.Chmod(installPath, 0755) //nolint:gosec // G302: installed binary must be executable
-			}
-		}
-
-		fmt.Println("✅ Updated successfully!")
-		verCmd := exec.Command(installPath, "--version")
-		verCmd.Stdout = os.Stdout
-		_ = verCmd.Run()
+		runUpdate()
 		os.Exit(0)
 	}
 
@@ -914,6 +828,98 @@ func touchAutoUpdateMarker() {
 	_ = os.Chtimes(path, now, now)
 }
 
+// runUpdate handles --update: it installs the newest release and exits with an
+// error code when it can't.
+func runUpdate() {
+	fmt.Println("Updating xalgorix to latest version...")
+
+	latestVer, downloadURL := fetchLatestRelease()
+	if latestVer == "" {
+		fmt.Fprintf(os.Stderr, "❌ Failed to fetch latest version from GitHub\n")
+		fmt.Fprintf(os.Stderr, "   This is usually caused by GitHub API rate limiting (60 req/hour for unauthenticated users).\n")
+		fmt.Fprintf(os.Stderr, "   Try again in a few minutes, or update manually:\n")
+		fmt.Fprintf(os.Stderr, "   wget -O $(which xalgorix) https://github.com/xalgorix/xalgorix/releases/latest/download/xalgorix-linux-amd64\n")
+		os.Exit(1)
+	}
+	if latestVer == version {
+		fmt.Printf("✅ Already on latest version v%s\n", version)
+		return
+	}
+	fmt.Printf("Latest version: v%s\n", latestVer)
+
+	installPath := resolveInstallPath()
+	installed := false
+	// Primary: download the pre-built binary from the GitHub release.
+	if downloadURL != "" {
+		fmt.Printf("Downloading binary from GitHub release...\n")
+		if err := installBinary(downloadURL, installPath); err != nil {
+			fmt.Fprintf(os.Stderr, "⚠️  Binary download failed: %v\n", err)
+			fmt.Println("Falling back to go install...")
+		} else {
+			installed = true
+		}
+	}
+	if !installed {
+		fmt.Printf("Installing v%s via go install...\n", latestVer)
+		if err := goInstallRelease(latestVer); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Update failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "\nManual install:\n")
+			fmt.Fprintf(os.Stderr, "  GOPROXY=direct GOPRIVATE=github.com/xalgord/* GOSUMDB=off go install -v github.com/xalgord/xalgorix/v4/cmd/xalgorix@v%s\n", latestVer)
+			os.Exit(1)
+		}
+		moveInstalledBinary(installPath, "")
+	}
+
+	fmt.Println("✅ Updated successfully!")
+	verCmd := exec.Command(installPath, "--version")
+	verCmd.Stdout = os.Stdout
+	_ = verCmd.Run()
+}
+
+// goInstallRelease builds and installs release v<ver> with the Go toolchain.
+func goInstallRelease(ver string) error {
+	cmd := exec.Command("go", "install", "-v", "-ldflags", "-X main.version="+ver, "github.com/xalgord/xalgorix/v4/cmd/xalgorix@v"+ver)
+	// GOPRIVATE makes the toolchain skip the public proxy and checksum DB
+	// for our module path; GOSUMDB=off avoids hitting sum.golang.org for
+	// this private module. (GONOSUMCHECK / GONOSUMDB are not real env vars.)
+	cmd.Env = append(os.Environ(),
+		"GOPROXY=direct",
+		"GOPRIVATE=github.com/xalgord/*",
+		"GOSUMDB=off",
+	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+// moveInstalledBinary puts the binary that "go install" left in $GOPATH/bin at
+// installPath when the two differ (/usr/local/bin, say), with sudo if it must.
+// indent starts each line it prints.
+func moveInstalledBinary(installPath, indent string) {
+	goPath := os.Getenv("GOPATH")
+	if goPath == "" {
+		goPath = filepath.Join(os.Getenv("HOME"), "go")
+	}
+	goBinPath := filepath.Join(goPath, "bin", "xalgorix")
+	if goBinPath == installPath {
+		return
+	}
+	if _, err := os.Stat(goBinPath); err != nil {
+		return
+	}
+	// On Linux a running binary can't be overwritten ("text file busy"), so
+	// remove the old one first and then move the new one in place.
+	_ = os.Remove(installPath) // ignore error if not exists
+	if err := exec.Command("mv", goBinPath, installPath).Run(); err != nil {
+		sudo := exec.Command("sudo", "sh", "-c", fmt.Sprintf("rm -f %s && mv %s %s", installPath, goBinPath, installPath))
+		if sudoErr := sudo.Run(); sudoErr != nil {
+			fmt.Fprintf(os.Stderr, "%s⚠️  Could not copy binary to %s: %v\n", indent, installPath, sudoErr)
+			fmt.Fprintf(os.Stderr, "%s   New binary is at: %s\n", indent, goBinPath)
+		}
+	}
+	_ = os.Chmod(installPath, 0755) //nolint:gosec // G302: installed binary must be executable
+}
+
 // autoUpdate checks GitHub for a newer release and self-updates if found.
 func autoUpdate() {
 	// Opt-out for immutable/managed deployments (containers, packaged installs).
@@ -951,39 +957,11 @@ func autoUpdate() {
 	} else {
 		// Fallback to go install
 		fmt.Println("   Installing update via go install...")
-		cmd := exec.Command("go", "install", "-v", "-ldflags", "-X main.version="+latestVer, "github.com/xalgord/xalgorix/v4/cmd/xalgorix@v"+latestVer)
-		cmd.Env = append(os.Environ(),
-			"GOPROXY=direct",
-			"GOPRIVATE=github.com/xalgord/*",
-			"GOSUMDB=off",
-		)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
+		if err := goInstallRelease(latestVer); err != nil {
 			fmt.Printf("   ⚠️  Auto-update failed: %v (run 'xalgorix --update' manually)\n", err)
 			return
 		}
-
-		// go install puts the binary in $GOPATH/bin — copy to actual install path
-		goPath := os.Getenv("GOPATH")
-		if goPath == "" {
-			goPath = filepath.Join(os.Getenv("HOME"), "go")
-		}
-		goBinPath := filepath.Join(goPath, "bin", "xalgorix")
-		if goBinPath != installPath {
-			if _, statErr := os.Stat(goBinPath); statErr == nil {
-				_ = os.Remove(installPath)
-				mvCmd := exec.Command("mv", goBinPath, installPath)
-				if mvErr := mvCmd.Run(); mvErr != nil {
-					cpCmd := exec.Command("sudo", "sh", "-c", fmt.Sprintf("rm -f %s && mv %s %s", installPath, goBinPath, installPath))
-					if sudoErr := cpCmd.Run(); sudoErr != nil {
-						fmt.Fprintf(os.Stderr, "   ⚠️  Could not copy binary to %s: %v\n", installPath, sudoErr)
-						fmt.Fprintf(os.Stderr, "      New binary is at: %s\n", goBinPath)
-					}
-				}
-				_ = os.Chmod(installPath, 0755) //nolint:gosec // G302: installed binary must be executable
-			}
-		}
+		moveInstalledBinary(installPath, "   ")
 	}
 
 	fmt.Printf("   ✅ Updated to v%s! Restarting...\n\n", latestVer)

@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// TerminalState provides per-session terminal process tracking,
-// replacing the global processGroup and workDir in terminal.go.
+// TerminalState tracks one session's terminal processes and working directory.
 type TerminalState struct {
 	mu            sync.RWMutex
 	processGroup  map[*exec.Cmd]context.CancelFunc
@@ -87,6 +86,9 @@ func (ts *TerminalState) GetActiveCommand() (string, time.Duration) {
 func (ts *TerminalState) KillAll() {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
+	if len(ts.processGroup) > 0 {
+		log.Printf("[termstate] Killing all processes for session")
+	}
 	for cmd, cancel := range ts.processGroup {
 		killTrackedProcess(cmd)
 		if cancel != nil {
@@ -95,7 +97,6 @@ func (ts *TerminalState) KillAll() {
 	}
 	ts.processGroup = make(map[*exec.Cmd]context.CancelFunc)
 	ts.activeCommand = ""
-	log.Printf("[termstate] Killed all processes for session")
 }
 
 // ReapDead removes exited processes from tracking.

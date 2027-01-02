@@ -1,19 +1,19 @@
-package web
+package reporting
 
 import (
 	"testing"
 )
 
-func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
+func TestCollectReconSummary_DNSRecords(t *testing.T) {
 	tests := []struct {
 		name      string
-		events    []WSEvent
+		events    []Event
 		wantDNS   []string
 		wantNoDNS bool
 	}{
 		{
 			name: "real dig output",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "example.com.\t\t300\tIN\tA\t93.184.216.34\nexample.com.\t\t3600\tIN\tMX\t10 mail.example.com.",
 			}},
@@ -24,7 +24,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "lowercase dns output",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "sub.example.com 300 in a 10.0.0.1",
 			}},
@@ -32,7 +32,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "FQDN with trailing dot",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "example.com. IN AAAA 2001:db8::1",
 			}},
@@ -40,7 +40,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "CNAME record",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "www.example.com.\t300\tIN\tCNAME\texample.com.",
 			}},
@@ -48,7 +48,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "TXT record with quotes",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "example.com.\t3600\tIN\tTXT\t\"v=spf1 include:_spf.google.com ~all\"",
 			}},
@@ -56,7 +56,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "NS record",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "example.com.\t86400\tIN\tNS\tns1.example.com.",
 			}},
@@ -64,7 +64,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "SOA record",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:   "tool_result",
 				Output: "example.com.\t86400\tIN\tSOA\tns1.example.com. admin.example.com. 2024010101 3600 900 604800 86400",
 			}},
@@ -72,32 +72,32 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name:      "agent prose does not match",
-			events:    []WSEvent{{Type: "agent", Content: "The target has a vulnerability in the A record configuration"}},
+			events:    []Event{{Type: "agent", Content: "The target has a vulnerability in the A record configuration"}},
 			wantNoDNS: true,
 		},
 		{
 			name:      "agent thought does not match",
-			events:    []WSEvent{{Type: "thought", Content: "I should check the CNAME records for subdomain takeover"}},
+			events:    []Event{{Type: "thought", Content: "I should check the CNAME records for subdomain takeover"}},
 			wantNoDNS: true,
 		},
 		{
 			name:      "natural language in prose does not match",
-			events:    []WSEvent{{Type: "agent", Content: "found a CNAME pointing to dangling cloud resource"}},
+			events:    []Event{{Type: "agent", Content: "found a CNAME pointing to dangling cloud resource"}},
 			wantNoDNS: true,
 		},
 		{
 			name:      "bare hostname without dot does not match",
-			events:    []WSEvent{{Type: "tool_result", Output: "localhost A 127.0.0.1"}},
+			events:    []Event{{Type: "tool_result", Output: "localhost A 127.0.0.1"}},
 			wantNoDNS: true,
 		},
 		{
 			name:      "command template does not match",
-			events:    []WSEvent{{Type: "tool_call", ToolName: "terminal", ToolArgs: map[string]string{"command": "dnsx -silent -a -resp -threads 50"}}},
+			events:    []Event{{Type: "tool_call", ToolName: "terminal", ToolArgs: map[string]string{"command": "dnsx -silent -a -resp -threads 50"}}},
 			wantNoDNS: true,
 		},
 		{
 			name: "tool_call with real DNS in command output",
-			events: []WSEvent{{
+			events: []Event{{
 				Type:     "tool_call",
 				ToolName: "terminal",
 				ToolArgs: map[string]string{"command": "dig example.com ANY +noall +answer"},
@@ -110,7 +110,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 		},
 		{
 			name: "mixed events - agent prose skipped, tool output parsed",
-			events: []WSEvent{
+			events: []Event{
 				{Type: "agent", Content: "The site uses WordPress and has a CNAME record"},
 				{Type: "tool_result", Output: "www.example.com.\t300\tIN\tCNAME\texample.com."},
 				{Type: "thought", Content: "I found an A record pointing to 10.0.0.1"},
@@ -121,7 +121,7 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			summary := collectReconReportSummary(tt.events)
+			summary := CollectReconSummary(tt.events)
 			if tt.wantNoDNS {
 				if len(summary.DNSRecords) != 0 {
 					t.Errorf("expected no DNS records, got: %v", summary.DNSRecords)
@@ -140,36 +140,36 @@ func TestCollectReconReportSummary_DNSRecords(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_IPAddresses(t *testing.T) {
+func TestCollectReconSummary_IPAddresses(t *testing.T) {
 	tests := []struct {
 		name    string
-		events  []WSEvent
+		events  []Event
 		wantIPs []string
 	}{
 		{
 			name:    "IP from tool output",
-			events:  []WSEvent{{Type: "tool_result", Output: "Target resolved to 93.184.216.34"}},
+			events:  []Event{{Type: "tool_result", Output: "Target resolved to 93.184.216.34"}},
 			wantIPs: []string{"93.184.216.34"},
 		},
 		{
 			name:    "IP from tool args",
-			events:  []WSEvent{{Type: "tool_call", ToolArgs: map[string]string{"command": "nmap 10.0.0.1"}}},
+			events:  []Event{{Type: "tool_call", ToolArgs: map[string]string{"command": "nmap 10.0.0.1"}}},
 			wantIPs: []string{"10.0.0.1"},
 		},
 		{
 			name:    "IP in agent prose is skipped (agent events are filtered)",
-			events:  []WSEvent{{Type: "agent", Content: "The server at 192.168.1.1 returned 200"}},
+			events:  []Event{{Type: "agent", Content: "The server at 192.168.1.1 returned 200"}},
 			wantIPs: nil,
 		},
 		{
 			name:   "invalid octet rejected",
-			events: []WSEvent{{Type: "tool_result", Output: "999.999.999.999 is not valid"}},
+			events: []Event{{Type: "tool_result", Output: "999.999.999.999 is not valid"}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			summary := collectReconReportSummary(tt.events)
+			summary := CollectReconSummary(tt.events)
 			if len(summary.IPAddresses) != len(tt.wantIPs) {
 				t.Fatalf("IP count = %d, want %d\ngot: %v", len(summary.IPAddresses), len(tt.wantIPs), summary.IPAddresses)
 			}
@@ -182,12 +182,12 @@ func TestCollectReconReportSummary_IPAddresses(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_OpenPorts(t *testing.T) {
-	events := []WSEvent{{
+func TestCollectReconSummary_OpenPorts(t *testing.T) {
+	events := []Event{{
 		Type:   "tool_result",
 		Output: "22/tcp   open  ssh     OpenSSH 8.9\n80/tcp   open  http    nginx 1.18\n443/tcp  open  https   Apache 2.4",
 	}}
-	summary := collectReconReportSummary(events)
+	summary := CollectReconSummary(events)
 	if len(summary.Ports) != 3 {
 		t.Fatalf("port count = %d, want 3\ngot: %v", len(summary.Ports), summary.Ports)
 	}
@@ -204,37 +204,37 @@ func TestCollectReconReportSummary_OpenPorts(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_Technologies(t *testing.T) {
+func TestCollectReconSummary_Technologies(t *testing.T) {
 	tests := []struct {
 		name     string
-		events   []WSEvent
+		events   []Event
 		wantTech []string
 	}{
 		{
 			name:     "tech from tool output",
-			events:   []WSEvent{{Type: "tool_result", Output: "Server: nginx/1.18.0\nX-Powered-By: PHP/8.1"}},
+			events:   []Event{{Type: "tool_result", Output: "Server: nginx/1.18.0\nX-Powered-By: PHP/8.1"}},
 			wantTech: []string{"Nginx", "PHP"},
 		},
 		{
 			name:     "tech from headers",
-			events:   []WSEvent{{Type: "tool_result", Output: "x-powered-by: Express\nSet-Cookie: JSESSIONID=abc123"}},
+			events:   []Event{{Type: "tool_result", Output: "x-powered-by: Express\nSet-Cookie: JSESSIONID=abc123"}},
 			wantTech: []string{"Node.js", "Spring"},
 		},
 		{
 			name:     "agent prose skipped for tech detection",
-			events:   []WSEvent{{Type: "agent", Content: "The site uses WordPress and React"}},
+			events:   []Event{{Type: "agent", Content: "The site uses WordPress and React"}},
 			wantTech: nil,
 		},
 		{
 			name:     "tech from tool_call output only",
-			events:   []WSEvent{{Type: "tool_call", ToolName: "terminal", Output: "Server: cloudflare\nCF-Ray: abc123"}},
+			events:   []Event{{Type: "tool_call", ToolName: "terminal", Output: "Server: cloudflare\nCF-Ray: abc123"}},
 			wantTech: []string{"Cloudflare"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			summary := collectReconReportSummary(tt.events)
+			summary := CollectReconSummary(tt.events)
 			if len(summary.Technologies) != len(tt.wantTech) {
 				t.Fatalf("tech count = %d, want %d\ngot: %v", len(summary.Technologies), len(tt.wantTech), summary.Technologies)
 			}
@@ -247,22 +247,22 @@ func TestCollectReconReportSummary_Technologies(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_URLs(t *testing.T) {
-	events := []WSEvent{{
+func TestCollectReconSummary_URLs(t *testing.T) {
+	events := []Event{{
 		Type:   "tool_result",
 		Output: "Found: https://example.com/login\nFound: https://example.com/api/v1/users",
 	}}
-	summary := collectReconReportSummary(events)
+	summary := CollectReconSummary(events)
 	if len(summary.URLs) != 2 {
 		t.Fatalf("URL count = %d, want 2\ngot: %v", len(summary.URLs), summary.URLs)
 	}
 }
 
-func TestCollectReconReportSummary_AgentProseExcluded(t *testing.T) {
+func TestCollectReconSummary_AgentProseExcluded(t *testing.T) {
 	// This is the core regression test for the false positive fix.
 	// Agent messages containing natural language should NOT produce
 	// DNS records, technologies, or other recon findings.
-	events := []WSEvent{
+	events := []Event{
 		{Type: "agent", Content: "The target has a vulnerability. Found a CNAME pointing to a dangling S3 bucket. The site uses WordPress and React. Let me check the MX records next."},
 		{Type: "thought", Content: "I should verify if the A record resolves to an internal IP. The SPF record is missing which allows email spoofing."},
 		{Type: "decision", Content: "Moving to phase 2 after finding DNS misconfiguration."},
@@ -270,7 +270,7 @@ func TestCollectReconReportSummary_AgentProseExcluded(t *testing.T) {
 		{Type: "llm", Content: "Based on the dig output, example.com A 93.184.216.34 is the primary record."},
 	}
 
-	summary := collectReconReportSummary(events)
+	summary := CollectReconSummary(events)
 
 	// None of these agent prose events should produce DNS records
 	if len(summary.DNSRecords) != 0 {
@@ -283,14 +283,14 @@ func TestCollectReconReportSummary_AgentProseExcluded(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_Deduplication(t *testing.T) {
-	events := []WSEvent{
+func TestCollectReconSummary_Deduplication(t *testing.T) {
+	events := []Event{
 		{Type: "tool_result", Output: "example.com.\t300\tIN\tA\t93.184.216.34"},
 		{Type: "tool_result", Output: "example.com.\t300\tIN\tA\t93.184.216.34"}, // duplicate
 		{Type: "tool_result", Output: "93.184.216.34 is alive"},
 	}
 
-	summary := collectReconReportSummary(events)
+	summary := CollectReconSummary(events)
 
 	if len(summary.DNSRecords) != 1 {
 		t.Errorf("expected 1 DNS record after dedup, got %d: %v", len(summary.DNSRecords), summary.DNSRecords)
@@ -300,14 +300,14 @@ func TestCollectReconReportSummary_Deduplication(t *testing.T) {
 	}
 }
 
-func TestCollectReconReportSummary_EmptyEvents(t *testing.T) {
-	summary := collectReconReportSummary(nil)
-	if summary.hasData() {
+func TestCollectReconSummary_EmptyEvents(t *testing.T) {
+	summary := CollectReconSummary(nil)
+	if summary.HasData() {
 		t.Error("empty events should produce empty summary")
 	}
 
-	summary = collectReconReportSummary([]WSEvent{})
-	if summary.hasData() {
+	summary = CollectReconSummary([]Event{})
+	if summary.HasData() {
 		t.Error("nil events should produce empty summary")
 	}
 }

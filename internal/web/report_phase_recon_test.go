@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
 func TestReportPhaseReasonsAreReadable(t *testing.T) {
@@ -75,8 +76,8 @@ func TestReportReconListsAreStable(t *testing.T) {
 		base := fmt.Sprintf("https://shop.acme.example/%02d", i)
 		args[fmt.Sprintf("arg%02d", i)] = strings.Join([]string{base, base + "/b", base + "/c", base + "/d", base + "/e"}, " ")
 	}
-	collect := func() reconReportSummary {
-		return collectReconReportSummary([]WSEvent{{Type: "tool_call", ToolArgs: maps.Clone(args)}})
+	collect := func() reporting.ReconSummary {
+		return reporting.CollectReconSummary([]reporting.Event{{Type: "tool_call", ToolArgs: maps.Clone(args)}})
 	}
 	first := collect()
 	if len(first.URLs) != 50 {

@@ -43,6 +43,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/auth"
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/llm"
+	"github.com/xalgord/xalgorix/v4/internal/tools/codesearch"
 )
 
 // errAPIBaseNeedsKey is returned when a scan request moves LLM traffic to a
@@ -88,7 +89,7 @@ func (s *Server) checkMachineScanSources(req ScanRequest) error {
 	if p := strings.TrimSpace(req.ScanContext); p != "" && !s.isUploadPath("context", p) {
 		return errMachineScanContextPath
 	}
-	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !isMachineSourceRepoURL(repo) {
+	if repo := strings.TrimSpace(req.SourceRepo); repo != "" && !codesearch.IsHTTPGitURL(repo) {
 		return errMachineSourceRepoPath
 	}
 	return nil
@@ -114,21 +115,6 @@ func (s *Server) isUploadPath(folder, p string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// isMachineSourceRepoURL reports whether repo is a source_repo a machine API
-// token may name: an http:// or https:// URL with a host. codesearch opens an
-// existing local directory in place and clones local "*.git" paths, which a
-// machine client must not be able to reach, and an ssh:// or scp-like remote
-// would authenticate with the operator's SSH keys. Schemes are matched
-// case-sensitively, as the clone path matches them, and a host starting with
-// "-" is refused so it can never be read as an option.
-func isMachineSourceRepoURL(repo string) bool {
-	if !strings.HasPrefix(repo, "https://") && !strings.HasPrefix(repo, "http://") {
-		return false
-	}
-	u, err := url.Parse(repo)
-	return err == nil && u.Hostname() != "" && !strings.HasPrefix(u.Hostname(), "-")
 }
 
 // scanConfigForRun is the config a registered scan run uses: cfg itself for

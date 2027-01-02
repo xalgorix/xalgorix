@@ -21,6 +21,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/attacksurface"
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/llm"
+	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/safe"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
@@ -1369,8 +1370,8 @@ func (a *Agent) SetPhaseRestrictions(phases []int) {
 }
 
 const (
-	activityModeActive  = "active"
-	activityModePassive = "passive"
+	ActivityModeActive  = "active"
+	ActivityModePassive = "passive"
 
 	passiveReconMinLookups      = 2
 	passiveReconMinSourceKinds  = 2
@@ -1379,10 +1380,10 @@ const (
 
 // SetActivityPolicy configures passive/active access controls for recon and testing.
 func (a *Agent) SetActivityPolicy(reconMode, scanIntensity string, targets []string) {
-	a.reconMode = normalizeActivityMode(reconMode)
-	a.scanIntensity = normalizeActivityMode(scanIntensity)
-	if a.scanIntensity == activityModePassive {
-		a.reconMode = activityModePassive
+	a.reconMode = NormalizeActivityMode(reconMode)
+	a.scanIntensity = NormalizeActivityMode(scanIntensity)
+	if a.scanIntensity == ActivityModePassive {
+		a.reconMode = ActivityModePassive
 	}
 	a.activityHosts = normalizeActivityHosts(targets)
 	a.refreshPassiveReconGuard()
@@ -1918,7 +1919,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 	} else {
 		a.state.ScanDepth = "standard"
 	}
-	a.state.ReconOnlyMode = isReconReportOnlyPhaseSelection(a.allowedPhases)
+	a.state.ReconOnlyMode = methodology.IsReconReportOnlySelection(a.allowedPhases)
 	if a.state.ReconOnlyMode {
 		a.state.DiscoveryMode = true
 	}
@@ -1928,7 +1929,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 	// Deep-mode recon obligations are a function of depth + intensity ONLY —
 	// never of specialist availability. Single-agent scans owe the same
 	// deep reconnaissance as wave-enabled scans.
-	a.state.DeepReconRequired = a.isDeepMode() && a.scanIntensity == activityModeActive
+	a.state.DeepReconRequired = a.isDeepMode() && a.scanIntensity == ActivityModeActive
 	// Epoch-based coverage convergence is derived once from config so the
 	// coverage predicates read a single ScanState flag (never the global cfg).
 	a.state.EpochCoverage = a.cfg != nil && a.cfg.EpochCoverage

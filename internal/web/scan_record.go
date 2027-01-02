@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
 
@@ -52,8 +53,8 @@ func (s *Server) freshScanRecordForSession(sess *scanSession, startedAt string) 
 		DiscordWebhookConfigured: sess.discordWebhook != "" || s.discordWebhook != "",
 		MachineOrigin:            sess.machineOrigin,
 		TelegramConfigured:       s.telegramConfigured(),
-		ReconMode:                normalizeActivityMode(sess.reconMode),
-		ScanIntensity:            normalizeActivityMode(sess.scanIntensity),
+		ReconMode:                agent.NormalizeActivityMode(sess.reconMode),
+		ScanIntensity:            agent.NormalizeActivityMode(sess.scanIntensity),
 		StartedAt:                startedAt,
 		Status:                   "running",
 		Events:                   []WSEvent{},
@@ -86,8 +87,8 @@ func (s *Server) refreshResumedScanRecord(rec *ScanRecord, sess *scanSession, fa
 	rec.DiscordWebhook = sess.discordWebhook
 	rec.DiscordWebhookConfigured = sess.discordWebhook != "" || s.discordWebhook != ""
 	rec.TelegramConfigured = s.telegramConfigured()
-	rec.ReconMode = normalizeActivityMode(sess.reconMode)
-	rec.ScanIntensity = normalizeActivityMode(sess.scanIntensity)
+	rec.ReconMode = agent.NormalizeActivityMode(sess.reconMode)
+	rec.ScanIntensity = agent.NormalizeActivityMode(sess.scanIntensity)
 	if rec.StartedAt == "" {
 		rec.StartedAt = fallbackStartedAt
 	}

@@ -29,7 +29,7 @@ func (s *Server) saveQueueState(idx int, req ScanRequest, progress ...queueProgr
 // Callers on the HTTP acceptance path must check the error: an accepted
 // dispatch without this request would be stranded after a process crash.
 func (s *Server) saveQueueStateDurable(idx int, req ScanRequest, progress ...queueProgress) error {
-	normalizeScanRequestActivity(&req)
+	normalizeActivity(&req.ReconMode, &req.ScanIntensity)
 	state := QueueState{
 		InstanceID:     req.InstanceID,
 		Targets:        req.Targets,

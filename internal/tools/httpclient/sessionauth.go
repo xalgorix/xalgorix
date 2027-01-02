@@ -3,6 +3,8 @@ package httpclient
 import (
 	"strings"
 	"sync"
+
+	"github.com/xalgord/xalgorix/v4/internal/scanheaders"
 )
 
 // Session authentication: operator-supplied credentials for the target so the
@@ -170,23 +172,8 @@ func splitHeaderSpec(s string) (name, value string, ok bool) {
 		return "", "", false
 	}
 	candidate := strings.TrimSpace(s[:idx])
-	if candidate == "" || !isHeaderName(candidate) {
+	if candidate == "" || !scanheaders.IsHeaderName(candidate) {
 		return "", "", false
 	}
 	return candidate, strings.TrimSpace(s[idx+1:]), true
-}
-
-// isHeaderName reports whether tok is a valid RFC 7230 header field-name
-// (token chars only). Notably '=' and space are excluded, so cookie pairs and
-// values are never mistaken for a header name.
-func isHeaderName(tok string) bool {
-	for _, r := range tok {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case strings.ContainsRune("!#$%&'*+-.^_`|~", r):
-		default:
-			return false
-		}
-	}
-	return true
 }

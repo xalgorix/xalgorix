@@ -708,7 +708,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	leaseAcquired := false
 	var lease *resources.ToolLease
 	if bs == nil || bs.Lease() == nil {
-		l, err := resources.AcquireToolLeaseContext(browserWaitContext(ctxID), false, "browser_action")
+		l, err := resources.AcquireToolLeaseContext(scanctx.CancelContext(ctxID), false, "browser_action")
 		if err != nil {
 			return fmt.Errorf("browser launch canceled while waiting for resource capacity: %w", err)
 		}
@@ -754,7 +754,7 @@ func ensureBrowser(ctxID, proxy string) error {
 		log.Printf("[browser] Cannot set the OOM score: launcher reported pid=0")
 	}
 
-	browserCtx := browserWaitContext(ctxID)
+	browserCtx := scanctx.CancelContext(ctxID)
 	client, err := cdp.StartWithURL(browserCtx, u, nil)
 	if err != nil {
 		ln.Kill()
@@ -810,13 +810,6 @@ func ensureBrowser(ctxID, proxy string) error {
 
 // profilePrefix starts the name of each browser's temporary profile folder.
 const profilePrefix = "browser-profile-"
-
-func browserWaitContext(ctxID string) context.Context {
-	if sc := scanctx.Get(ctxID); sc != nil && sc.Ctx != nil {
-		return sc.Ctx
-	}
-	return context.Background()
-}
 
 // setupDialogHandler auto-dismisses JavaScript dialogs (alert/confirm/prompt)
 // on a page — without this, calling alert() in headless Chrome blocks

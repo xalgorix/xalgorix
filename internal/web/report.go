@@ -8,156 +8,16 @@ import (
 	_ "image/png"  // register PNG decoder for image.Decode on uploaded logos
 	"io"
 	"math"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/go-pdf/fpdf"
 
-	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
-type reportPalette struct {
-	bg       [3]int
-	card     [3]int
-	muted    [3]int
-	border   [3]int
-	fg       [3]int
-	subtle   [3]int
-	accent   [3]int
-	critical [3]int
-	high     [3]int
-	medium   [3]int
-	low      [3]int
-	info     [3]int
-	code     [3]int
-}
-
-func themeReportPalette() reportPalette {
-	return reportPalette{
-		bg:       [3]int{5, 5, 5},       // #050505
-		card:     [3]int{10, 10, 10},    // #0a0a0a
-		muted:    [3]int{17, 17, 17},    // #111111
-		border:   [3]int{38, 38, 38},    // #262626
-		fg:       [3]int{250, 250, 250}, // #fafafa
-		subtle:   [3]int{161, 161, 170}, // #a1a1aa
-		accent:   [3]int{16, 185, 129},  // #10b981
-		critical: [3]int{220, 38, 38},   // #dc2626
-		high:     [3]int{234, 88, 12},   // #ea580c
-		medium:   [3]int{202, 138, 4},   // #ca8a04
-		low:      [3]int{37, 99, 235},   // #2563eb
-		info:     [3]int{82, 82, 82},    // #525252
-		code:     [3]int{23, 23, 23},    // #171717
-	}
-}
-
-// owaspCategories defines the OWASP Top 10 (2021) categories in order.
-// Package-level to avoid re-allocation per report generation.
-var owaspCategories = []struct {
-	ID   string
-	Name string
-}{
-	{"A01", "Broken Access Control"},
-	{"A02", "Cryptographic Failures"},
-	{"A03", "Injection"},
-	{"A04", "Insecure Design"},
-	{"A05", "Security Misconfiguration"},
-	{"A06", "Vulnerable and Outdated Components"},
-	{"A07", "Identification and Authentication Failures"},
-	{"A08", "Software and Data Integrity Failures"},
-	{"A09", "Security Logging and Monitoring Failures"},
-	{"A10", "Server-Side Request Forgery (SSRF)"},
-}
-
-func parseReportTime(value string) time.Time {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return time.Time{}
-	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, value); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
-}
-
-func formatReportDate(t time.Time) string {
-	if t.IsZero() {
-		return "Not recorded"
-	}
-	return t.Format("January 2, 2006")
-}
-
-func formatReportTimestamp(t time.Time) string {
-	if t.IsZero() {
-		return "Not recorded"
-	}
-	return t.Format("2006-01-02 15:04:05 MST")
-}
-
-func formatReportDuration(startTime, endTime time.Time) string {
-	if startTime.IsZero() || endTime.IsZero() || endTime.Before(startTime) {
-		return "In progress"
-	}
-	d := endTime.Sub(startTime).Round(time.Second)
-	if d.Hours() >= 1 {
-		return fmt.Sprintf("%dh %dm %ds", int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60)
-	}
-	if d.Minutes() >= 1 {
-		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
-	}
-	return fmt.Sprintf("%ds", int(d.Seconds()))
-}
-
-func reportDisplayText(value string, fallback string, max int) string {
-	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-	if value == "" {
-		value = fallback
-	}
-	if max > 0 && len([]rune(value)) > max {
-		runes := []rune(value)
-		return string(runes[:max-3]) + "..."
-	}
-	return value
-}
-
-func reportHostLabel(target string) string {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return "Target"
-	}
-	parsed, err := url.Parse(target)
-	if err == nil && parsed.Hostname() != "" {
-		return parsed.Hostname()
-	}
-	if !strings.Contains(target, "://") {
-		if parsed, err := url.Parse("https://" + target); err == nil && parsed.Hostname() != "" {
-			return parsed.Hostname()
-		}
-	}
-	return strings.Trim(target, "/")
-}
-
-func reportBrandName(scan *ScanRecord) string {
-	if scan == nil {
-		return "Target"
-	}
-	for _, candidate := range []string{scan.CompanyName, scan.Name, reportHostLabel(scan.Target), scan.Target} {
-		candidate = strings.TrimSpace(candidate)
-		if candidate != "" {
-			return candidate
-		}
-	}
-	return "Target"
-}
-
+// reportInitials returns up to two letters to draw where a report has no logo.
 func reportInitials(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -185,43 +45,6 @@ func reportInitials(value string) string {
 		return "XT"
 	}
 	return initials
-}
-
-func prepareReportCodeBlock(content string, maxLines, maxCols int) string {
-	content = strings.TrimRight(content, "\n")
-	if content == "" {
-		return ""
-	}
-	var out []string
-	truncated := false
-	for _, line := range strings.Split(content, "\n") {
-		runes := []rune(line)
-		if len(runes) == 0 {
-			out = append(out, "")
-		}
-		for len(runes) > 0 {
-			if len(out) >= maxLines {
-				truncated = true
-				break
-			}
-			take := maxCols
-			if len(runes) < take {
-				take = len(runes)
-			}
-			out = append(out, string(runes[:take]))
-			runes = runes[take:]
-		}
-		if truncated {
-			break
-		}
-	}
-	if truncated || len(out) > maxLines {
-		if len(out) >= maxLines {
-			out = out[:maxLines]
-		}
-		out = append(out, "... (truncated)")
-	}
-	return strings.Join(out, "\n")
 }
 
 func supportedReportLogoExt(path string) bool {
@@ -284,267 +107,9 @@ func (s *Server) loadReportLogo(logoPath string) ([]byte, string) {
 	return data, format
 }
 
-// riskScore computes a weighted overall risk score (0-10) from vulnerabilities.
-// Formula: weighted average of top-5 CVSS scores + severity count penalty.
-func riskScore(vulns []VulnSummary) float64 {
-	if len(vulns) == 0 {
-		return 0
-	}
-	// Collect CVSS values, fallback to severity-based defaults
-	scores := make([]float64, 0, len(vulns))
-	for _, v := range vulns {
-		cvss := v.CVSS
-		if cvss <= 0 {
-			switch strings.ToLower(v.Severity) {
-			case "critical":
-				cvss = 9.5
-			case "high":
-				cvss = 7.5
-			case "medium":
-				cvss = 5.0
-			case "low":
-				cvss = 2.5
-			default:
-				cvss = 1.0
-			}
-		}
-		scores = append(scores, cvss)
-	}
-	sort.Float64s(scores)
-	// Take top-5 (or fewer) weighted average
-	n := len(scores)
-	top := 5
-	if n < top {
-		top = n
-	}
-	sum := 0.0
-	for i := 0; i < top; i++ {
-		sum += scores[n-1-i]
-	}
-	avg := sum / float64(top)
-	// Severity count penalty: more criticals/highs push score up
-	crit, high := 0, 0
-	for _, v := range vulns {
-		switch strings.ToLower(v.Severity) {
-		case "critical":
-			crit++
-		case "high":
-			high++
-		}
-	}
-	penalty := math.Min(float64(crit)*0.15+float64(high)*0.05, 1.5)
-	return math.Min(avg+penalty, 10.0)
-}
-
-// riskLabel returns a human-readable risk rating from a score.
-func riskLabel(score float64) string {
-	switch {
-	case score >= 9.0:
-		return "CRITICAL"
-	case score >= 7.0:
-		return "HIGH"
-	case score >= 4.0:
-		return "MEDIUM"
-	case score >= 1.0:
-		return "LOW"
-	default:
-		return "INFORMATIONAL"
-	}
-}
-
-type reconReportSummary struct {
-	DNSRecords   []string
-	IPAddresses  []string
-	Ports        []string
-	Technologies []string
-	URLs         []string
-}
-
-func (s reconReportSummary) hasData() bool {
-	return len(s.DNSRecords)+len(s.IPAddresses)+len(s.Ports)+len(s.Technologies)+len(s.URLs) > 0
-}
-
-var (
-	ipv4Re     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	openPortRe = regexp.MustCompile(`(?im)\b([0-9]{1,5})/(tcp|udp)\s+open\s+([^\s]+)?([^\r\n]{0,100})`)
-)
-
-// agentProseTypes are event types that contain natural language from the agent
-// rather than structured tool output. These are skipped during recon extraction
-// to avoid false positives (e.g., "the site uses WordPress" matching as a tech
-// detection, or "check the A record" matching as a DNS record).
-var agentProseTypes = map[string]bool{
-	"agent":    true,
-	"thought":  true,
-	"decision": true,
-	"message":  true,
-	"llm":      true,
-	"phase":    true,
-}
-
-func collectReconReportSummary(events []WSEvent) reconReportSummary {
-	var summary reconReportSummary
-	seenDNS := map[string]bool{}
-	seenIP := map[string]bool{}
-	seenPort := map[string]bool{}
-	seenTech := map[string]bool{}
-	seenURL := map[string]bool{}
-
-	techSignals := map[string][]string{
-		"Cloudflare": {"cloudflare", "cf-ray"},
-		"Nginx":      {"nginx"},
-		"Apache":     {"apache"},
-		"IIS":        {"microsoft-iis", "iis/"},
-		"WordPress":  {"wordpress", "wp-content"},
-		"Laravel":    {"laravel"},
-		"PHP":        {"x-powered-by: php", "phpsessid", ".php"},
-		"Node.js":    {"node.js", "express", "x-powered-by: express"},
-		"Next.js":    {"next.js", "_next/"},
-		"React":      {"react", "react-dom"},
-		"jQuery":     {"jquery"},
-		"Django":     {"django", "csrftoken"},
-		"Flask":      {"flask"},
-		"Spring":     {"spring", "jsessionid"},
-		"Tomcat":     {"tomcat"},
-		"GraphQL":    {"graphql"},
-	}
-
-	var texts []string
-	for _, evt := range events {
-		// Skip agent prose — only parse structured tool output to avoid
-		// false positives from natural language descriptions.
-		if agentProseTypes[evt.Type] {
-			continue
-		}
-		texts = append(texts, reporting.EventTexts(evt.Output, evt.Error, evt.ToolArgs, evt.Content)...)
-	}
-
-	for _, text := range texts {
-		lower := strings.ToLower(text)
-
-		for _, ip := range ipv4Re.FindAllString(text, -1) {
-			if validIPv4(ip) {
-				addUnique(&summary.IPAddresses, seenIP, ip, 40)
-			}
-		}
-
-		for _, record := range reporting.DNSRecords(text) {
-			addUnique(&summary.DNSRecords, seenDNS, record, 40)
-		}
-
-		for _, match := range openPortRe.FindAllStringSubmatch(text, -1) {
-			if len(match) >= 4 {
-				port := strings.TrimSpace(match[1])
-				service := strings.TrimSpace(match[3] + match[4])
-				if service == "" {
-					service = "unknown"
-				}
-				addUnique(&summary.Ports, seenPort, fmt.Sprintf("%s/%s %s", port, strings.ToLower(match[2]), service), 40)
-			}
-		}
-
-		for tech, signals := range techSignals {
-			for _, signal := range signals {
-				if strings.Contains(lower, signal) {
-					addUnique(&summary.Technologies, seenTech, tech, 30)
-					break
-				}
-			}
-		}
-
-		for _, word := range strings.Fields(text) {
-			if strings.Contains(word, "http://") || strings.Contains(word, "https://") {
-				if u := extractURL(word); u != "" {
-					addUnique(&summary.URLs, seenURL, u, 50)
-				}
-			}
-		}
-	}
-
-	sort.Strings(summary.DNSRecords)
-	sort.Strings(summary.IPAddresses)
-	sort.Strings(summary.Ports)
-	sort.Strings(summary.Technologies)
-	sort.Strings(summary.URLs)
-	return summary
-}
-
-func addUnique(values *[]string, seen map[string]bool, value string, max int) {
-	value = strings.TrimSpace(value)
-	if value == "" || seen[value] || len(*values) >= max {
-		return
-	}
-	seen[value] = true
-	*values = append(*values, value)
-}
-
-func validIPv4(ip string) bool {
-	parts := strings.Split(ip, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		var n int
-		if _, err := fmt.Sscanf(part, "%d", &n); err != nil || n < 0 || n > 255 {
-			return false
-		}
-	}
-	return true
-}
-
-// methodologyPhaseNames maps phase number to name for report display. It
-// is derived from the canonical internal/methodology registry so the
-// localized report renderer can never drift from the PDF generator, the
-// agent planner, or the webui phase list.
-var methodologyPhaseNames = func() map[int]string {
-	m := make(map[int]string, methodology.PhaseCount)
-	for _, p := range methodology.Phases {
-		m[p.ID] = p.Name
-	}
-	return m
-}()
-
-// cleanScanForPDF returns a copy of scan in which every text the report draws
-// is safe for the PDF fonts. It leaves the caller's record as it is.
-func cleanScanForPDF(scan *ScanRecord) *ScanRecord {
-	clean := func(fields ...*string) {
-		for _, field := range fields {
-			*field = reporting.PDFText(*field)
-		}
-	}
-	cleanMap := func(m map[string]string) map[string]string {
-		out := make(map[string]string, len(m))
-		for key, value := range m {
-			out[key] = reporting.PDFText(value)
-		}
-		return out
-	}
-
-	c := *scan
-	clean(&c.ID, &c.Name, &c.Target, &c.StartedAt, &c.FinishedAt, &c.Status, &c.CompanyName)
-	c.PhaseReasons = cleanMap(scan.PhaseReasons)
-	c.Vulns = slices.Clone(scan.Vulns)
-	for i := range c.Vulns {
-		v := &c.Vulns[i]
-		clean(&v.Title, &v.Severity, &v.Target, &v.Endpoint, &v.CVSSVector, &v.Description, &v.Impact,
-			&v.Method, &v.CVE, &v.CWE, &v.OWASP, &v.TechnicalAnalysis, &v.PoCDescription, &v.PoCScript,
-			&v.Remediation, &v.Fix, &v.ExploitationProof, &v.VerificationMethod)
-	}
-	c.Events = slices.Clone(scan.Events)
-	for i := range c.Events {
-		e := &c.Events[i]
-		clean(&e.Content, &e.Output, &e.Error)
-		e.ToolArgs = cleanMap(e.ToolArgs)
-	}
-	return &c
-}
-
 // generateReport creates a professional PDF pentest report for a scan.
-func (s *Server) generateReport(scan *ScanRecord) (string, error) {
-	scan = cleanScanForPDF(scan)
+func (s *Server) generateReport(record *ScanRecord) (string, error) {
+	scan := reporting.CleanScan(toReportingScan(record), reporting.PDFText)
 
 	language := ""
 	if s.cfg != nil {
@@ -558,26 +123,27 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	// headers, and boilerplate; dynamic/technical values are left untouched.
 	tr := func(s string) string { return reportTr(language, s) }
 
-	palette := themeReportPalette()
-	darkBg := palette.bg
-	coral := palette.accent
-	teal := palette.accent
-	white := palette.fg
-	gray := palette.subtle
-	red := palette.critical
-	orange := palette.high
-	amber := palette.medium
-	greenLow := palette.low
-	cyan := palette.subtle
-	sectionBg := palette.card
-	codeBg := palette.code
-	border := palette.border
+	palette := reporting.ThemePalette()
+	palette.Accent = [3]int{16, 185, 129} // #10b981: this layout is drawn in green
+	darkBg := palette.BG
+	coral := palette.Accent
+	teal := palette.Accent
+	white := palette.FG
+	gray := palette.Subtle
+	red := palette.Critical
+	orange := palette.High
+	amber := palette.Medium
+	greenLow := palette.Low
+	cyan := palette.Subtle
+	sectionBg := palette.Card
+	codeBg := palette.Code
+	border := palette.Border
 
-	startTime := parseReportTime(scan.StartedAt)
-	endTime := parseReportTime(scan.FinishedAt)
-	duration := formatReportDuration(startTime, endTime)
-	brandName := reportBrandName(scan)
-	logoData, logoType := s.loadReportLogo(scan.LogoPath)
+	startTime := reporting.ParseTime(scan.StartedAt)
+	endTime := reporting.ParseTime(scan.FinishedAt)
+	duration := reporting.FormatDuration(startTime, endTime)
+	brandName := reporting.BrandName(scan)
+	logoData, logoType := s.loadReportLogo(record.LogoPath)
 	hasLogo := len(logoData) > 0
 	const logoPath = "uploaded-report-logo"
 
@@ -610,7 +176,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	})
 
 	drawLogoOrInitials := func(x, y, w, h float64) {
-		drawRect(x, y, w, h, palette.muted)
+		drawRect(x, y, w, h, palette.Muted)
 		drawStrokeRect(x, y, w, h, border)
 		if hasLogo {
 			info := pdf.RegisterImageOptionsReader(logoPath, fpdf.ImageOptions{ImageType: logoType}, bytes.NewReader(logoData))
@@ -667,24 +233,24 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	pdf.SetXY(74, 62)
 	pdf.SetFont("Helvetica", "B", 14)
 	setColor(coral)
-	pdf.MultiCell(112, 7, reportDisplayText(brandName, tr("Target"), 60), "", "L", false)
+	pdf.MultiCell(112, 7, reporting.DisplayText(brandName, tr("Target"), 60), "", "L", false)
 
 	pdf.SetXY(74, 78)
 	pdf.SetFont("Courier", "", 8)
 	setColor(gray)
-	pdf.MultiCell(112, 4.5, reportDisplayText(scan.Target, tr("No target recorded"), 95), "", "L", false)
+	pdf.MultiCell(112, 4.5, reporting.DisplayText(scan.Target, tr("No target recorded"), 95), "", "L", false)
 
 	pdf.SetY(124)
-	coverRisk := riskLabel(riskScore(scan.Vulns))
+	coverRisk := reporting.RiskLabel(reporting.RiskScore(scan.Vulns))
 	coverCards := []struct {
 		label string
 		value string
 		color [3]int
 	}{
-		{tr("Status"), strings.ToUpper(reportDisplayText(scan.Status, "unknown", 18)), coral},
+		{tr("Status"), strings.ToUpper(reporting.DisplayText(scan.Status, "unknown", 18)), coral},
 		{tr("Risk"), coverRisk, sevColor(strings.ToLower(coverRisk))},
 		{tr("Findings"), fmt.Sprintf("%d", len(scan.Vulns)), red},
-		{tr("Started"), formatReportDate(startTime), gray},
+		{tr("Started"), reporting.FormatDate(startTime), gray},
 	}
 	coverCardW := 42.5
 	for i, c := range coverCards {
@@ -709,7 +275,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	pdf.SetX(14)
 	pdf.SetFont("Courier", "", 10)
 	setColor(white)
-	pdf.CellFormat(182, 7, reportDisplayText(scan.ID, tr("not recorded"), 90), "", 1, "L", false, 0, "")
+	pdf.CellFormat(182, 7, reporting.DisplayText(scan.ID, tr("not recorded"), 90), "", 1, "L", false, 0, "")
 
 	pdf.SetY(248)
 	drawRect(14, pdf.GetY(), 182, 0.3, border)
@@ -796,8 +362,8 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	pdf.SetY(y + 2*(cardH+6) + 10)
 
 	// ── Overall Risk Score ──
-	score := riskScore(scan.Vulns)
-	label := riskLabel(score)
+	score := reporting.RiskScore(scan.Vulns)
+	label := reporting.RiskLabel(score)
 	var riskColor [3]int
 	switch label {
 	case "CRITICAL":
@@ -873,8 +439,8 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 		{"Iterations", fmt.Sprintf("%d", scan.Iterations)},
 		{"Tool Calls", fmt.Sprintf("%d", scan.ToolCalls)},
 		{"Total Tokens", fmt.Sprintf("%d", scan.TotalTokens)},
-		{"Started", formatReportTimestamp(startTime)},
-		{"Finished", formatReportTimestamp(endTime)},
+		{"Started", reporting.FormatTimestamp(startTime)},
+		{"Finished", reporting.FormatTimestamp(endTime)},
 	}
 
 	for i, m := range metaItems {
@@ -915,12 +481,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	// derived state as internal/reporting (engine-evidence phase_status with
 	// a worked-ledger fallback for legacy records) — the operator's
 	// selection alone is never presented as execution.
-	rows := reporting.MethodologyRows(&reporting.Scan{
-		Phases:       scan.Phases,
-		PhasesWorked: scan.PhasesWorked,
-		PhaseStatus:  scan.PhaseStatus,
-		PhaseReasons: scan.PhaseReasons,
-	})
+	rows := reporting.MethodologyRows(scan)
 	statusLabel := func(status string) string {
 		switch status {
 		case reporting.MethodologyStatusCompleted:
@@ -956,7 +517,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 			bgColor = sectionBg
 		}
 		if executed {
-			bgColor = palette.muted
+			bgColor = palette.Muted
 		}
 		drawRect(10, rowY, 190, 7, bgColor)
 		// Status indicator
@@ -1011,8 +572,8 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	pdf.CellFormat(30, 5, tr("= Blocked"), "", 1, "L", false, 0, "")
 
 	// ─── RECONNAISSANCE FINDINGS ─────────────────────────
-	recon := collectReconReportSummary(scan.Events)
-	if recon.hasData() {
+	recon := reporting.CollectReconSummary(scan.Events)
+	if recon.HasData() {
 		pdf.AddPage()
 		drawRect(0, 0, 210, 297, darkBg)
 		drawRect(0, 0, 210, 1.5, teal)
@@ -1134,11 +695,11 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	}
 
 	// Pre-compute all vuln mappings once for the entire report.
-	allMappings := make([]VulnMappings, len(scan.Vulns))
+	allMappings := make([]reporting.Mappings, len(scan.Vulns))
 	owaspCounts := make(map[string]int)
 	ptesCounts := make(map[string]int)
 	for i, v := range scan.Vulns {
-		allMappings[i] = InferVulnMappings(v)
+		allMappings[i] = reporting.InferMappings(v)
 		if allMappings[i].OWASP != "" {
 			owaspCounts[allMappings[i].OWASP]++
 		}
@@ -1352,7 +913,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					pdf.SetFont("Helvetica", "", 8)
 					pdf.CellFormat(12, 5, tr("CVE:"), "", 0, "L", false, 0, "")
 					setColor(white)
-					cveText := reportDisplayText(v.CVE, "", 80)
+					cveText := reporting.DisplayText(v.CVE, "", 80)
 					pdf.CellFormat(90, 5, cveText, "", 0, "L", false, 0, "")
 				}
 				if v.Method != "" {
@@ -1375,7 +936,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					// CWE badge
 					badgeW := pdf.GetStringWidth(vulnMappings.CWEID) + 6
 					pdf.SetFont("Helvetica", "B", 7)
-					drawRect(pdf.GetX(), meta3Y, badgeW, 5.5, palette.muted)
+					drawRect(pdf.GetX(), meta3Y, badgeW, 5.5, palette.Muted)
 					setColor(teal)
 					pdf.CellFormat(badgeW, 5.5, vulnMappings.CWEID, "", 0, "C", false, 0, "")
 					pdf.SetX(pdf.GetX() + 2)
@@ -1398,7 +959,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					}
 					badgeW := pdf.GetStringWidth(owaspLabel) + 6
 					pdf.SetFont("Helvetica", "B", 7)
-					drawRect(pdf.GetX(), pdf.GetY(), badgeW, 5.5, palette.muted)
+					drawRect(pdf.GetX(), pdf.GetY(), badgeW, 5.5, palette.Muted)
 					setColor(coral)
 					pdf.CellFormat(badgeW, 5.5, owaspLabel, "", 0, "C", false, 0, "")
 					pdf.Ln(7)
@@ -1470,7 +1031,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					if pdf.cjkFamily != "" { // characters differ in width, so count lines after wrapping
 						content, cols = strings.Join(pdf.wrap(content, 175), "\n"), math.MaxInt
 					}
-					content = prepareReportCodeBlock(content, 34, cols)
+					content = reporting.PrepareCodeBlock(content, 34, cols)
 					// Calculate dynamic height based on content
 					lines := strings.Count(content, "\n") + 1
 					blockHeight := float64(lines)*4 + 6 // 4mm per line + padding
@@ -1524,7 +1085,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 					if strings.Contains(line, "http://") || strings.Contains(line, "https://") {
 						for _, word := range strings.Fields(line) {
 							if strings.Contains(word, "http") {
-								u := extractURL(word)
+								u := reporting.ExtractURL(word)
 								if u != "" && !endpointSet[u] {
 									endpointSet[u] = true
 									endpoints = append(endpoints, u)
@@ -1705,7 +1266,7 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 		pdf.CellFormat(24, 6, tr("STATUS"), "", 0, "C", false, 0, "")
 		pdf.Ln(8)
 
-		for i, cat := range owaspCategories {
+		for i, cat := range reporting.OWASPCategories {
 			rowY := pdf.GetY()
 			rowBg := darkBg
 			if i%2 == 0 {
@@ -1858,23 +1419,4 @@ func (s *Server) generateReport(scan *ScanRecord) (string, error) {
 	}
 
 	return outPath, nil
-}
-
-// extractURL extracts a clean URL from a string
-func extractURL(s string) string {
-	start := strings.Index(s, "http")
-	if start == -1 {
-		return ""
-	}
-	end := len(s)
-	delimiters := []string{" ", "\"", "'", ">", "<", "|", "\n", "\r"}
-	for _, d := range delimiters {
-		if idx := strings.Index(s[start:], d); idx != -1 && start+idx < end {
-			end = start + idx
-		}
-	}
-	url := s[start:end]
-	url = strings.TrimSpace(url)
-	url = strings.TrimRight(url, ".,;:!)]}>")
-	return url
 }

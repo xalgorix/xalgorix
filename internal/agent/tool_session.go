@@ -923,7 +923,7 @@ func (s *ToolSession) describe(policy scanctx.RequestRatePolicy) string {
 		fmt.Fprintf(&b, "Instructions from the person running this: %s\n", s.rules)
 	}
 	if policy.Enabled() {
-		fmt.Fprintf(&b, "Request rate: at most %s per second. Tool calls are spaced to keep to it; opening a page sends more requests at once.\n", formatRatePolicyValue(policy.MaxRPS))
+		fmt.Fprintf(&b, "Request rate: at most %s per second. Tool calls are spaced to keep to it; opening a page sends more requests at once.\n", policy.RateText())
 	}
 
 	first := headerNames(s.firstAccount())

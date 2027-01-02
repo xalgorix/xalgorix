@@ -871,14 +871,14 @@ func toolCapacityForStats(stats SystemStats, reason string, activeTotal, activeH
 
 	cpuHeavySlots := heavyToolCPUCapacity(stats)
 	parallelCap := heavyToolParallelCap(stats.CPUCores)
-	heavySlots := minInt(memSlots, minInt(cpuHeavySlots, parallelCap))
+	heavySlots := min(memSlots, min(cpuHeavySlots, parallelCap))
 
 	lightMemUnitMB := toolMemoryEstimateMB(stats, false)
 	lightMemSlots := int(spareMB / lightMemUnitMB)
 	if lightMemSlots < 1 && spareMB > 0 {
 		lightMemSlots = 1
 	}
-	lightSlots := minInt(lightMemSlots, lightToolCPUCapacity(stats))
+	lightSlots := min(lightMemSlots, lightToolCPUCapacity(stats))
 	if lightSlots < heavySlots {
 		lightSlots = heavySlots
 	}
@@ -897,7 +897,7 @@ func toolMemoryEstimateMB(stats SystemStats, isHeavy bool) int64 {
 	if isHeavy {
 		return heavyEstimate
 	}
-	cores := int64(maxInt(1, stats.CPUCores))
+	cores := int64(max(1, stats.CPUCores))
 	lightEstimate := heavyEstimate / cores
 	if lightEstimate < 1 {
 		return 1
@@ -947,7 +947,7 @@ func heavyToolCPUCapacity(stats SystemStats) int {
 	if budget <= 0 {
 		budget = autoHeavyToolCPULoad(stats.CPUCores)
 	}
-	cores := maxInt(1, stats.CPUCores)
+	cores := max(1, stats.CPUCores)
 	loadPerCore := stats.LoadAvg1m / float64(cores)
 	if loadPerCore < 1 {
 		loadPerCore = 1
@@ -960,7 +960,7 @@ func heavyToolCPUCapacity(stats SystemStats) int {
 }
 
 func lightToolCPUCapacity(stats SystemStats) int {
-	cores := maxInt(1, stats.CPUCores)
+	cores := max(1, stats.CPUCores)
 	loadPerCore := stats.LoadAvg1m / float64(cores)
 	if loadPerCore < 1 {
 		loadPerCore = 1
@@ -979,7 +979,7 @@ func heavyToolParallelCap(cores int) int {
 	if cores == 2 {
 		return 2
 	}
-	return maxInt(2, cores-1)
+	return max(2, cores-1)
 }
 
 func minimumHeavyToolMemMB() int64 {
@@ -1121,20 +1121,6 @@ func envOptionalInt(key string) int {
 
 // max returns the larger of two Levels.
 func maxLevel(a, b Level) Level {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt(a, b int) int {
 	if a > b {
 		return a
 	}
