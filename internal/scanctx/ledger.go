@@ -578,6 +578,7 @@ func (ls *LedgerStore) LoadFromDisk() int {
 	if ls.persistPath == "" {
 		return 0
 	}
+	storage.WaitWritten(ls.persistPath) // an earlier run of this scan may still be writing
 	data, err := os.ReadFile(ls.persistPath)
 	if err != nil {
 		return 0
@@ -657,15 +658,15 @@ func (ls *LedgerStore) marshalLocked() ([]byte, string) {
 }
 
 // writeFile persists serialized data atomically. Safe to call without holding
-// mu; writeMu serializes concurrent writers. Uses storage.WriteAtomic so a
-// crash mid-write can never leave a torn ledger.json.
+// mu; writeMu serializes concurrent writers. A crash mid-write can never leave a
+// torn ledger.json, and a slow disk does not hold up the scan.
 func (ls *LedgerStore) writeFile(data []byte, path string) {
 	if data == nil || path == "" {
 		return
 	}
 	ls.writeMu.Lock()
 	defer ls.writeMu.Unlock()
-	if err := storage.WriteAtomic(path, data); err != nil {
+	if _, err := storage.Settle(storage.Briefly, storage.WriteLater(path, data)); err != nil {
 		log.Printf("[ledger] Warning: failed to save ledger to %s: %v", path, err)
 	}
 }

@@ -230,7 +230,7 @@ func TestSkipCountAndCommandAllowanceSurviveAResume(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	if err := budget.saveCheckpoint(dir, "resume-limits"); err != nil {
+	if err := saveBudget(budget, dir, "resume-limits"); err != nil {
 		t.Fatal(err)
 	}
 	resumed := newScanBudget()

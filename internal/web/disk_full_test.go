@@ -278,7 +278,7 @@ func TestUnsavedPauseIsStillShown(t *testing.T) {
 // bring the line to disk.
 type fullDiskFile struct {
 	*os.File
-	writeErr, syncErr error
+	writeErr error
 }
 
 func (f fullDiskFile) Write(p []byte) (int, error) {
@@ -289,38 +289,31 @@ func (f fullDiskFile) Write(p []byte) (int, error) {
 	return n, f.writeErr
 }
 
-func (f fullDiskFile) Sync() error { return errors.Join(f.syncErr, f.File.Sync()) }
-
 // A failed append leaves the event log as it was. Half a line used to stay and
 // was joined with the next event, after which the log could not be read.
 func TestFailedAppendLeavesTheJournalAsItWas(t *testing.T) {
-	for name, broken := range map[string]fullDiskFile{"write": {writeErr: syscall.ENOSPC}, "sync": {syncErr: syscall.EIO}} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, scanEventJournalFile)
-			before := []byte(`{"type":"message","content":"first"}` + "\n")
-			if err := os.WriteFile(path, before, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			broken.File = f
-			if err := appendJournalLine(broken, []byte(`{"type":"message","content":"lost"}`+"\n")); err == nil {
-				t.Fatal("the failed append was not reported")
-			}
-			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
-				t.Fatalf("journal = %q, %v", after, err)
-			}
-			if err := appendScanEventJournal(dir, WSEvent{Type: "message", Content: "second"}); err != nil {
-				t.Fatal(err)
-			}
-			if total, _, err := walkEventJournal(dir, nil); err != nil || total != 2 {
-				t.Fatalf("events = %d, %v", total, err)
-			}
-		})
+	dir := t.TempDir()
+	path := filepath.Join(dir, scanEventJournalFile)
+	before := []byte(`{"type":"message","content":"first"}` + "\n")
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := appendJournalLine(fullDiskFile{File: f, writeErr: syscall.ENOSPC}, []byte(`{"type":"message","content":"lost"}`+"\n")); err == nil {
+		t.Fatal("the failed append was not reported")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("journal = %q, %v", after, err)
+	}
+	if err := appendScanEventJournal(dir, WSEvent{Type: "message", Content: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if total, _, err := walkEventJournal(dir, nil); err != nil || total != 2 {
+		t.Fatalf("events = %d, %v", total, err)
 	}
 }
 

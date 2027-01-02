@@ -3335,8 +3335,14 @@ func sanitizeTarget(target string) string {
 	return clean
 }
 
-// saveScanRecordTo saves a scan record to a specific directory.
+// saveScanRecordTo saves a scan record to a specific directory and returns when
+// it is on the disk.
 func (s *Server) saveScanRecordTo(rec *ScanRecord, scanDir string) {
+	s.writeScanRecord(rec, scanDir, storage.UntilWritten)
+}
+
+// writeScanRecord waits up to limit for the disk; see storage.WriteLater.
+func (s *Server) writeScanRecord(rec *ScanRecord, scanDir string, limit time.Duration) {
 	if scanDir == "" {
 		return
 	}
@@ -3352,16 +3358,22 @@ func (s *Server) saveScanRecordTo(rec *ScanRecord, scanDir string) {
 		log.Printf("Error: failed to marshal scan record: %v", err)
 		return
 	}
-	if err := storage.WriteAtomic(filepath.Join(scanDir, "scan.json"), data); err != nil {
-		log.Printf("Error: failed to save scan record to %s: %v", scanDir, err)
-		s.broadcast(WSEvent{Type: "error", Content: fmt.Sprintf("⚠️ Failed to save scan data: %v", err)})
-		return
-	}
+	record := storage.WriteLater(filepath.Join(scanDir, "scan.json"), data)
 	// Refresh the detail sidecar (metadata + event tail) so GET /api/scans/{id}
 	// stays instant regardless of how large the event log grows. Best-effort and
 	// written after scan.json so a reader never sees a sidecar newer than its
 	// source (readScanDetailMeta treats a stale sidecar as absent).
-	writeScanDetailMeta(scanDir, rec)
+	// A failure just means the next detail read falls back to streaming scan.json.
+	var sidecar *storage.Write
+	if light, err := json.Marshal(buildDetailMeta(rec)); err == nil {
+		sidecar = storage.WriteLater(filepath.Join(scanDir, scanMetaFile), light)
+	}
+	if _, err := storage.Settle(limit, record); err != nil {
+		log.Printf("Error: failed to save scan record to %s: %v", scanDir, err)
+		s.broadcast(WSEvent{Type: "error", Content: fmt.Sprintf("⚠️ Failed to save scan data: %v", err)})
+		return
+	}
+	_, _ = storage.Settle(limit, sidecar)
 }
 
 // diskAvailable returns available bytes on the filesystem containing path, or 0 on error.

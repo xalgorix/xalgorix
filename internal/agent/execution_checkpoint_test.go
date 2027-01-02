@@ -101,7 +101,7 @@ func TestBudgetCheckpointCannotDisableOrExtendDuration(t *testing.T) {
 			dir := t.TempDir()
 			prior := newScanBudget()
 			prior.restoreStart(savedStart)
-			if err := prior.saveCheckpoint(dir, "budget-continuity"); err != nil {
+			if err := saveBudget(prior, dir, "budget-continuity"); err != nil {
 				t.Fatal(err)
 			}
 			resumed := newScanBudget()
@@ -120,7 +120,7 @@ func TestBudgetCheckpointCannotDisableOrExtendDuration(t *testing.T) {
 	}
 	budget := newScanBudget()
 	dir := t.TempDir()
-	if err := budget.saveCheckpoint(dir, "missing-start"); err != nil {
+	if err := saveBudget(budget, dir, "missing-start"); err != nil {
 		t.Fatal(err)
 	}
 	resumed := newScanBudget()
