@@ -84,7 +84,7 @@ func TestUnreachableClaimIsAcceptedWhenTheTargetIsDown(t *testing.T) {
 		if task := a.state.Plan.Get("test-sqli"); task.Disposition != DispositionBlockedUnreachable {
 			t.Errorf("%s: disposition = %q", name, task.Disposition)
 		}
-		if a.state.UnreachableClaimRefuted {
+		if len(a.state.UnreachableClaims) > 0 {
 			t.Errorf("%s: a correct claim counts as refuted", name)
 		}
 	}
@@ -164,5 +164,40 @@ func TestReachabilityIsCheckedAgainLater(t *testing.T) {
 	a.targetAnswersNow()
 	if requests.Load() != 2 {
 		t.Fatalf("%d requests, want a second check once the first is old", requests.Load())
+	}
+}
+
+// A firewall that turns every test away leaves nothing known about the target.
+// The scan must not read as full coverage because each test was sent once.
+func TestFirewalledScanIsNotFullCoverage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	a := unreachableClaimAgent(srv.URL)
+	for _, task := range a.state.Plan.Tasks {
+		if task.VulnClass == "" {
+			task.Status = TaskCompleted
+			continue
+		}
+		if closeTask(t, a, task.ID, "blocked_unreachable", firewallNote) == "" {
+			t.Fatalf("%s was closed as unreachable", task.ID)
+		}
+		a.state.VulnClassesTested[task.VulnClass] = true
+		if msg := closeTask(t, a, task.ID, "blocked_policy", firewallNote); msg != "" {
+			t.Fatalf("%s: %s", task.ID, msg)
+		}
+	}
+	if status, reasons := settleCompletion(a.state); status != CompletionStatusIncomplete {
+		t.Fatalf("completion = %s (%v), want %s", status, reasons, CompletionStatusIncomplete)
+	}
+	// The same checks under another name are no better.
+	for _, task := range a.state.Plan.Tasks {
+		if task.VulnClass != "" {
+			task.Disposition = DispositionNotApplicable
+		}
+	}
+	if status, reasons := settleCompletion(a.state); status != CompletionStatusIncomplete {
+		t.Fatalf("not applicable: completion = %s (%v), want %s", status, reasons, CompletionStatusIncomplete)
 	}
 }
