@@ -16,27 +16,15 @@ import (
 // (List, Get, IsEmpty) surface the v4.4.21 file-backed catalog
 // offered. There is no mutation surface.
 //
-// A nil *Service is treated as an empty catalog by every method —
-// the zero value is safe to call against.
-type Service struct {
-	entries []Entry
-	index   map[string]Entry
-}
+// A nil *Service is treated as an empty catalog by every method.
+type Service struct{}
 
 // NewService constructs the read-only Service backed by Builtin().
 // The constructor takes no path: the catalog ships compiled-in.
-func NewService() *Service {
-	src := Builtin()
-	idx := make(map[string]Entry, len(src))
-	for _, e := range src {
-		idx[e.ID] = e
-	}
-	return &Service{entries: src, index: idx}
-}
+func NewService() *Service { return &Service{} }
 
-// List returns every catalog entry in alphabetical-by-ID order,
-// matching the Builtin() guarantee. The returned slice is a copy
-// so callers cannot mutate the underlying snapshot.
+// List returns every catalog entry in alphabetical-by-ID order.
+// The returned slice is a copy, so callers may change it.
 func (s *Service) List(ctx context.Context) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -44,8 +32,7 @@ func (s *Service) List(ctx context.Context) ([]Entry, error) {
 	if s == nil {
 		return []Entry{}, nil
 	}
-	out := make([]Entry, len(s.entries))
-	copy(out, s.entries)
+	out := Builtin()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
@@ -61,13 +48,6 @@ func (s *Service) Get(ctx context.Context, id string) (Entry, bool, error) {
 	if s == nil {
 		return Entry{}, false, nil
 	}
-	if e, ok := s.index[id]; ok {
-		return e, true, nil
-	}
-	// Fall back through LookupBuiltin to honor case-insensitive
-	// matching for callers that pass operator input directly.
-	if e, ok := LookupBuiltin(id); ok {
-		return e, true, nil
-	}
-	return Entry{}, false, nil
+	e, ok := LookupBuiltin(id)
+	return e, ok, nil
 }
