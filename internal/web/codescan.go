@@ -62,12 +62,7 @@ func (s *Server) resolveCodeScan(req *ScanRequest) (isCodeScan bool, errMsg stri
 // with a port set, a loopback target on that exact port is permitted (used by
 // provision code scans). The dashboard's own listener port is never allowed.
 func (s *Server) isBlockedTargetForScan(target string, allowLoopbackPorts []int) bool {
-	return scopeguard.IsLocalOrListener(scopeguard.Config{
-		BindAddr:           s.cfg.BindAddr,
-		Port:               s.port,
-		AllowLoopbackPorts: allowLoopbackPorts,
-		AllowLocalTargets:  s.cfg.AllowLocalTargets,
-	}, target)
+	return scopeguard.IsLocalOrListener(s.localGuard(allowLoopbackPorts), target)
 }
 
 // pickLoopbackPort asks the OS for a free TCP port on 127.0.0.1 and returns it.

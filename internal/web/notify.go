@@ -548,11 +548,18 @@ func (s *Server) sendSimpleEmbedTo(webhook string, color int, title, description
 // shared package preserves the single-DNS-lookup-per-call contract
 // (Requirement 3.8 / design.md → "DNS Lookup Semantics").
 func (s *Server) isBlockedTarget(target string) bool {
-	return scopeguard.IsLocalOrListener(scopeguard.Config{
-		BindAddr:          s.cfg.BindAddr,
-		Port:              s.port,
-		AllowLocalTargets: s.cfg.AllowLocalTargets,
-	}, target)
+	return scopeguard.IsLocalOrListener(s.localGuard(nil), target)
+}
+
+// localGuard is what tells the scopeguard checks which addresses are this
+// machine's or the dashboard's own.
+func (s *Server) localGuard(allowLoopbackPorts []int) scopeguard.Config {
+	return scopeguard.Config{
+		BindAddr:           s.cfg.BindAddr,
+		Port:               s.port,
+		AllowLoopbackPorts: allowLoopbackPorts,
+		AllowLocalTargets:  s.cfg.AllowLocalTargets,
+	}
 }
 
 // severityMeetsThreshold returns true if the vuln severity is at or above the minimum

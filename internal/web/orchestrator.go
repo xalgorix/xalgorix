@@ -1119,6 +1119,7 @@ func buildDiscoveryInstruction(target, reconMode string, ratePolicy scanctx.Requ
 - DO NOT run any vulnerability scanners (nuclei, sqlmap, ffuf, gobuster, nikto, etc.).
 - DO NOT test for XSS, SQLi, SSRF, IDOR, or any other vulnerability.
 - DO NOT analyze JavaScript files, test authentication, or probe endpoints.
+- If a source fails or limits your requests, try it once more at most, then go on without it. Do not wait for it with sleep.
 - After collecting subdomains, you MUST call finish IMMEDIATELY.
 
 ## SAVE ALL FILES IN THE CURRENT DIRECTORY
@@ -1185,6 +1186,7 @@ func buildPassiveDiscoveryInstruction(target string) string {
 - Do NOT send HTTP requests, browser traffic, port scans, DNS brute force, crawlers, fingerprinting probes, or payloads to TARGET or discovered subdomains.
 - Do NOT run dnsx, httpx, nmap, naabu, masscan, ffuf, gobuster, dirsearch, feroxbuster, katana, gospider, nuclei, sqlmap, dalfox, nikto, wpscan, whatweb, ping, dig, host, or nslookup against the target.
 - Use passive sources only: web_search, certificate transparency, public archives, search engines, third-party intel datasets, existing notes, and already collected files.
+- If a source fails or limits your requests, try it once more at most, then go on without it. Do not wait for it with sleep.
 - After collecting passive names, call finish IMMEDIATELY. The system will handle the selected scanning policy separately.
 
 ## SAVE ALL FILES IN THE CURRENT DIRECTORY

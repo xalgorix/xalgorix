@@ -16,7 +16,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/agent"
 	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
-	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools/notes"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
 )
@@ -305,12 +304,7 @@ func (s *Server) createSessionAgent(sess *scanSession) {
 	if sess.llmClient != nil {
 		opts = append(opts, agent.WithLLMClient(sess.llmClient))
 	}
-	agnt := agent.NewAgent(sess.cfg, "XalgorixAgent", sess.events, scopeguard.Config{
-		BindAddr:           s.cfg.BindAddr,
-		Port:               s.port,
-		AllowLoopbackPorts: sess.allowLoopbackPorts,
-		AllowLocalTargets:  s.cfg.AllowLocalTargets,
-	}, opts...)
+	agnt := agent.NewAgent(sess.cfg, "XalgorixAgent", sess.events, s.localGuard(sess.allowLoopbackPorts), opts...)
 	agnt.SetPhaseRestrictions(sess.phases)
 	agnt.SetActivityPolicy(sess.reconMode, sess.scanIntensity, []string{sess.target, sess.parentTarget})
 	if sess.discoveryMode || methodology.IsReconReportOnlySelection(sess.phases) {

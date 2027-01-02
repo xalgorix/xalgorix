@@ -43,6 +43,9 @@ type wildcardRun struct {
 	// next points into. A raw discovery re-read is not that list.
 	savedHosts bool
 
+	// hostAnswers reports whether anything answers for a discovered host.
+	hostAnswers func(ctx context.Context, host string) bool
+
 	stopped bool
 	// interruptReason is the recoverable stop reason when the run ends because
 	// of a server shutdown observed before the instance status was flipped.
@@ -55,6 +58,10 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 		s: s, ctx: ctx, cfg: scanCfg, req: req, target: target, idx: idx, total: total,
 		subject:    parseWildcardTarget(target),
 		findingsID: fmt.Sprintf("wc-%s-%s", req.InstanceID, sanitizeTarget(target)),
+	}
+	w.hostAnswers = s.hostAnswers
+	if w.hostAnswers == nil {
+		w.hostAnswers = newHostProbe(agent.EffectiveRequestRatePolicy(scanCfg, req.Instruction).Delay(), s.localGuard(nil)).answers
 	}
 	w.run()
 }
@@ -462,6 +469,9 @@ func (w *wildcardRun) interruptedBefore(j int) bool {
 
 // scanHost scans host j and reports whether the run goes on to the next one.
 func (w *wildcardRun) scanHost(j int) bool {
+	if !w.pickHost(j) {
+		return true
+	}
 	if w.interruptedBefore(j) {
 		w.stopped = true
 		return false

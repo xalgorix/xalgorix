@@ -156,21 +156,25 @@ type ScanState struct {
 	ReportFinishRecoveryAttempts int
 	ReportRetryLimitReached      bool
 	DiscoveryMode                bool
-	ReconOnlyMode                bool
-	SingleHostScope              bool // single-target scan: subdomains are neither enumerated nor owed coverage (target_scope.go)
-	DelegatedAgent               bool
-	DelegatedAgentID             string
-	LaneScoped                   bool
-	AssignedClasses              []string
-	BenchmarkIsolated            bool
-	ProfessionalAssessment       bool // non-CTF scan: structural plan, not a fixed iteration quota, governs completion
-	AuthContextKnown             bool // engine evaluated operator/ingested auth before planning
-	AuthContextAvailable         bool // at least one legitimate account/session is available
-	AllowedPhases                []int
-	PassiveReconGuardDone        bool
-	PassiveReconSourceKeys       map[string]bool
-	PassiveReconPassiveLookups   int
-	PassiveReconBlockedActive    int
+	// Waiting during host discovery (discovery_wait.go).
+	DiscoverySources           map[string]int
+	DiscoveryWaited            time.Duration
+	DiscoveryRefused           int
+	ReconOnlyMode              bool
+	SingleHostScope            bool // single-target scan: subdomains are neither enumerated nor owed coverage (target_scope.go)
+	DelegatedAgent             bool
+	DelegatedAgentID           string
+	LaneScoped                 bool
+	AssignedClasses            []string
+	BenchmarkIsolated          bool
+	ProfessionalAssessment     bool // non-CTF scan: structural plan, not a fixed iteration quota, governs completion
+	AuthContextKnown           bool // engine evaluated operator/ingested auth before planning
+	AuthContextAvailable       bool // at least one legitimate account/session is available
+	AllowedPhases              []int
+	PassiveReconGuardDone      bool
+	PassiveReconSourceKeys     map[string]bool
+	PassiveReconPassiveLookups int
+	PassiveReconBlockedActive  int
 	// ScanDepth is the explicit depth mode: "deep" enforces the full-
 	// methodology recon requirements (service enumeration, parameter
 	// discovery), "standard" treats them as recommended. It is derived once
@@ -752,6 +756,7 @@ func RegisterDefaultHooks(reg *HookRegistry) {
 	reg.Register(OnToolCall, hookTimingProofPreference)
 	reg.Register(OnToolCall, hookBenchmarkIsolationGuard)
 	reg.Register(OnToolCall, hookSlowReconGuard)
+	reg.Register(OnToolCall, hookDiscoveryWait)
 	reg.Register(OnToolCall, hookStuckTracker)
 	reg.Register(OnToolCall, hookCurlPreference)
 	reg.Register(OnToolExecute, hookWorkTracker)
