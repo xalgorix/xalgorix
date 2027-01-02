@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,38 +46,34 @@ const (
 	dirbusterGrace    = 15 * time.Second // allow scanners to flush results after their own deadline
 )
 
-// ── Per-instance terminal stores ──
+// termStates holds the processes and working directory of each context ID.
+// It backs callers without a scan context, and it still knows a scan's
+// processes after the scan context is gone, so CleanupContext can kill them.
 var (
-	termStores   = make(map[string]*termStore)
-	termStoresMu sync.RWMutex
+	termStates   = make(map[string]*scanctx.TerminalState)
+	termStatesMu sync.Mutex
 )
 
-type termStore struct {
-	mu              sync.Mutex
-	processGroup    map[*exec.Cmd]context.CancelFunc
-	activeCommand   string
-	activeStartTime time.Time
-	workDir         string
+// termStateByID returns the state kept here for a context ID, creating it on
+// first use.
+func termStateByID(id string) *scanctx.TerminalState {
+	termStatesMu.Lock()
+	defer termStatesMu.Unlock()
+	ts, ok := termStates[id]
+	if !ok {
+		ts = scanctx.NewTerminalState()
+		termStates[id] = ts
+	}
+	return ts
 }
 
-// getTermStoreByID returns the terminal store for a specific context ID.
-// Creates a new store if one doesn't exist (double-checked locking).
-func getTermStoreByID(id string) *termStore {
-	termStoresMu.RLock()
-	s, ok := termStores[id]
-	termStoresMu.RUnlock()
-	if ok {
-		return s
+// scanTermState returns the live scan's own terminal state, or nil when no
+// scan has this ID.
+func scanTermState(id string) *scanctx.TerminalState {
+	if sc := scanctx.Get(id); sc != nil {
+		return sc.Terminal
 	}
-
-	termStoresMu.Lock()
-	defer termStoresMu.Unlock()
-	if s, ok := termStores[id]; ok {
-		return s
-	}
-	s = &termStore{processGroup: make(map[*exec.Cmd]context.CancelFunc)}
-	termStores[id] = s
-	return s
+	return nil
 }
 
 func normalizeContextID(id string) string {
@@ -216,7 +214,7 @@ func NormalizeCommandForRequestRatePolicy(contextID string, command string) (str
 	if rewritten == command {
 		return command, ""
 	}
-	return rewritten, fmt.Sprintf("[RATE POLICY] Adjusted terminal command to honor max %s requests/sec (%s).\n", formatPolicyRPS(policy.MaxRPS), policy.Source)
+	return rewritten, fmt.Sprintf("[RATE POLICY] Adjusted terminal command to honor max %s requests/sec (%s).\n", policy.RateText(), policy.Source)
 }
 
 func requestRatePolicyForContext(contextID string) scanctx.RequestRatePolicy {
@@ -364,7 +362,7 @@ func rewriteCommandSegmentForRequestRatePolicy(segment string, policy scanctx.Re
 		}
 	}
 	rate := strconv.Itoa(rps)
-	delay := formatPolicyDelay(policy)
+	delay := policy.DelayText()
 	rewritten := segment
 
 	if hasToolCommand(rewritten, "nuclei") {
@@ -959,24 +957,6 @@ func collapseCommandSpaces(command string) string {
 	return regexp.MustCompile(`[ \t]{2,}`).ReplaceAllString(command, " ")
 }
 
-func formatPolicyRPS(value float64) string {
-	if value == float64(int64(value)) {
-		return strconv.FormatInt(int64(value), 10)
-	}
-	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(value, 'f', 3, 64), "0"), ".")
-}
-
-func formatPolicyDelay(policy scanctx.RequestRatePolicy) string {
-	delay := policy.Delay()
-	if delay <= 0 {
-		return "0ms"
-	}
-	if delay%time.Second == 0 {
-		return strconv.Itoa(int(delay/time.Second)) + "s"
-	}
-	return strconv.Itoa(int(delay/time.Millisecond)) + "ms"
-}
-
 type requestRateRuntime struct {
 	BinDir     string
 	PythonPath string
@@ -1194,58 +1174,37 @@ func PreferForOOMKill(pid int) {
 // ActiveProcessCountForContext returns the number of running processes for one context.
 func ActiveProcessCountForContext(contextID string) int {
 	contextID = normalizeContextID(contextID)
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		return sc.Terminal.ActiveProcessCount()
+	if ts := scanTermState(contextID); ts != nil {
+		return ts.ActiveProcessCount()
 	}
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.processGroup)
+	return termStateByID(contextID).ActiveProcessCount()
 }
 
 // TrackProcessForContext registers a command against a specific scan context.
 func TrackProcessForContext(contextID string, cmd *exec.Cmd, cancel context.CancelFunc, commandStr string) {
 	contextID = normalizeContextID(contextID)
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	s.processGroup[cmd] = cancel
-	if len(commandStr) > 200 {
-		s.activeCommand = commandStr[:200] + "..."
-	} else {
-		s.activeCommand = commandStr
-	}
-	s.activeStartTime = time.Now()
-	s.mu.Unlock()
-
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		sc.Terminal.TrackProcess(cmd, cancel, commandStr)
+	termStateByID(contextID).TrackProcess(cmd, cancel, commandStr)
+	if ts := scanTermState(contextID); ts != nil {
+		ts.TrackProcess(cmd, cancel, commandStr)
 	}
 }
 
 // UntrackProcessForContext removes a command from a specific scan context.
 func UntrackProcessForContext(contextID string, cmd *exec.Cmd) {
 	contextID = normalizeContextID(contextID)
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	delete(s.processGroup, cmd)
-	if len(s.processGroup) == 0 {
-		s.activeCommand = ""
-	}
-	s.mu.Unlock()
-
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		sc.Terminal.UntrackProcess(cmd)
+	termStateByID(contextID).UntrackProcess(cmd)
+	if ts := scanTermState(contextID); ts != nil {
+		ts.UntrackProcess(cmd)
 	}
 }
 
 // streamCallbackForContext returns the function that receives a running
 // command's partial output, or nil when nothing is listening.
 func streamCallbackForContext(contextID string) func(string) {
-	sc := scanctx.Get(normalizeContextID(contextID))
-	if sc == nil || sc.Terminal == nil {
-		return nil
+	if ts := scanTermState(normalizeContextID(contextID)); ts != nil {
+		return ts.GetStreamCallback()
 	}
-	return sc.Terminal.GetStreamCallback()
+	return nil
 }
 
 // KillAllProcesses kills the tracked processes of every scan context. It is
@@ -1254,14 +1213,11 @@ func streamCallbackForContext(contextID string) func(string) {
 // creates the CLI default context, so calling it from an idle web server logs
 // no fallback-context warning.
 func KillAllProcesses() {
-	termStoresMu.RLock()
-	stores := make([]*termStore, 0, len(termStores))
-	for _, s := range termStores {
-		stores = append(stores, s)
-	}
-	termStoresMu.RUnlock()
-	for _, s := range stores {
-		s.killAll()
+	termStatesMu.Lock()
+	states := slices.Collect(maps.Values(termStates))
+	termStatesMu.Unlock()
+	for _, ts := range states {
+		ts.KillAll()
 	}
 	for _, sc := range scanctx.All() {
 		if sc.Terminal != nil {
@@ -1273,74 +1229,30 @@ func KillAllProcesses() {
 // KillAllProcessesForContext kills all processes for one scan context.
 func KillAllProcessesForContext(contextID string) {
 	contextID = normalizeContextID(contextID)
-	getTermStoreByID(contextID).killAll()
-
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		sc.Terminal.KillAll()
-	}
-}
-
-// killAll kills every process tracked in s.
-func (s *termStore) killAll() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for cmd, cancel := range s.processGroup {
-		killTrackedProcess(cmd)
-		if cancel != nil {
-			cancel()
-		}
-	}
-	s.processGroup = make(map[*exec.Cmd]context.CancelFunc)
-	s.activeCommand = ""
-}
-
-func killTrackedProcess(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-
-	pid := cmd.Process.Pid
-	if pgid, err := syscall.Getpgid(pid); err == nil && pgid > 0 {
-		selfPGID, selfErr := syscall.Getpgid(os.Getpid())
-		if selfErr != nil || pgid != selfPGID {
-			if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-				log.Printf("[terminal] Failed to kill process group %d for pid %d: %v", pgid, pid, err)
-			}
-		} else {
-			log.Printf("[terminal] Refusing to kill process group %d for pid %d because it matches xalgorix", pgid, pid)
-		}
-	}
-
-	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		log.Printf("[terminal] Failed to kill process pid %d: %v", pid, err)
+	termStateByID(contextID).KillAll()
+	if ts := scanTermState(contextID); ts != nil {
+		ts.KillAll()
 	}
 }
 
 // SetWorkDirForContext sets the working directory for one scan context.
 func SetWorkDirForContext(contextID, dir string) {
 	contextID = normalizeContextID(contextID)
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	s.workDir = dir
-	s.mu.Unlock()
-
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		sc.Terminal.SetWorkDir(dir)
+	termStateByID(contextID).SetWorkDir(dir)
+	if ts := scanTermState(contextID); ts != nil {
+		ts.SetWorkDir(dir)
 	}
 }
 
 // GetWorkDirForContext returns the current working directory for one scan context.
 func GetWorkDirForContext(contextID string) string {
 	contextID = normalizeContextID(contextID)
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		if wd := sc.Terminal.GetWorkDir(); wd != "" {
+	if ts := scanTermState(contextID); ts != nil {
+		if wd := ts.GetWorkDir(); wd != "" {
 			return wd
 		}
 	}
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.workDir
+	return termStateByID(contextID).GetWorkDir()
 }
 
 // CommandWorkDirForContext returns the directory a scan's terminal commands
@@ -1350,15 +1262,15 @@ func CommandWorkDirForContext(contextID string) string {
 	return effectiveWorkDirForContext(normalizeContextID(contextID), config.Get())
 }
 
-// CleanupContext removes the terminal store for a deactivated context and ends
+// CleanupContext removes the terminal state of a deactivated context and ends
 // the scan's process namespace, which kills anything the scan left running in
 // the background.
 func CleanupContext(contextID string) {
 	KillAllProcessesForContext(contextID)
 	releaseScanNamespace(contextID)
-	termStoresMu.Lock()
-	defer termStoresMu.Unlock()
-	delete(termStores, contextID)
+	termStatesMu.Lock()
+	defer termStatesMu.Unlock()
+	delete(termStates, contextID)
 }
 
 // Common command → package mappings for auto-install.
@@ -1643,18 +1555,11 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	return runShellInternal(contextID, command)
 }
 
-func commandWaitContext(contextID string) context.Context {
-	if sc := scanctx.Get(contextID); sc != nil && sc.Ctx != nil {
-		return sc.Ctx
-	}
-	return context.Background()
-}
-
 // effectiveWorkDirForContext resolves the working directory for a terminal
 // command. Resolution order (R8.6, R8.10):
 //
 //  1. an explicitly set per-context Terminal workdir (sc.Terminal.GetWorkDir()
-//     or the package-level termStore.workDir),
+//     or the one kept in termStates),
 //  2. the active Scan_Context's ScanDir,
 //  3. cfg.WorkspaceRoot (= Data_Dir),
 //  4. /tmp/xalgorix-workspace as a last-resort sentinel.
@@ -1927,7 +1832,7 @@ func runShellInternal(contextID string, command string) (string, int) {
 	// to the agent. The command runtime timeout starts only after launch.
 	heavy := isHeavyTool(cleanCmd)
 	toolLabel := resources.ToolLogLabel(cleanCmd)
-	waitCtx := commandWaitContext(contextID)
+	waitCtx := scanctx.CancelContext(contextID)
 	lease, err := resources.AcquireToolLeaseContext(waitCtx, heavy, toolLabel)
 	if err != nil {
 		if errors.Is(err, resources.ErrToolLeaseWaitTimeout) {

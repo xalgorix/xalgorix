@@ -981,23 +981,6 @@ func TestOASTProbeCoverageIsSharedAcrossDelegatedAgents(t *testing.T) {
 	}
 }
 
-// ── minInt / maxInt tests ────────────────────────────────────────────────────
-
-func TestMinMaxInt(t *testing.T) {
-	if minInt(3, 5) != 3 {
-		t.Error("minInt(3,5) should be 3")
-	}
-	if minInt(5, 3) != 3 {
-		t.Error("minInt(5,3) should be 3")
-	}
-	if maxInt(3, 5) != 5 {
-		t.Error("maxInt(3,5) should be 5")
-	}
-	if maxInt(5, 3) != 5 {
-		t.Error("maxInt(5,3) should be 5")
-	}
-}
-
 // ── Role temperature tests ───────────────────────────────────────────────────
 
 func TestRoleTemperatures(t *testing.T) {

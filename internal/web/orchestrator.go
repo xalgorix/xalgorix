@@ -87,7 +87,7 @@ func (s *Server) runMultiScan(req ScanRequest, scanCfg *config.Config, instanceI
 // the instance it meant to replace. req.resumeReplaces names a paused instance
 // that the new run replaces in the same step that installs it.
 func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*multiScanRun, error) {
-	normalizeScanRequestActivity(&req)
+	normalizeActivity(&req.ReconMode, &req.ScanIntensity)
 
 	// Defensively flatten req.Targets in case the frontend or API sent them as a comma-separated mega string
 	var cleanTargets []string
@@ -1187,7 +1187,7 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 		log.Printf("[AUTO-RESUME] Resuming wildcard scan for %s at subdomain index %d/%d (scanDir=%s)", target, resumeFromSubIndex, len(subdomains), scanDir)
 		s.broadcastToInstance(req.InstanceID, WSEvent{
 			Type:           "target_started",
-			Content:        fmt.Sprintf("[AUTO-RESUME] Resuming wildcard scan for %s at subdomain %d/%d", target, minInt(resumeFromSubIndex+1, len(subdomains)), len(subdomains)),
+			Content:        fmt.Sprintf("[AUTO-RESUME] Resuming wildcard scan for %s at subdomain %d/%d", target, min(resumeFromSubIndex+1, len(subdomains)), len(subdomains)),
 			Target:         target,
 			AgentID:        filepath.Base(scanDir),
 			TargetIndex:    idx + 1,
@@ -1404,7 +1404,7 @@ func (s *Server) runWildcardTarget(ctx context.Context, scanCfg *config.Config, 
 		child.Status = "pending"
 		if i < resumeFromSubIndex {
 			child.Status = existingChildren[subdomain].Status
-			if !isFinishedSubScanStatus(child.Status) {
+			if !isTerminalScanStatus(child.Status) {
 				child.Status = "finished"
 			}
 		}
@@ -1842,7 +1842,7 @@ func commandDelayForPolicy(policy scanctx.RequestRatePolicy) string {
 
 // buildDiscoveryInstruction creates the Phase 1 subdomain enumeration instruction.
 func buildDiscoveryInstruction(target, reconMode string, ratePolicy scanctx.RequestRatePolicy) string {
-	if normalizeActivityMode(reconMode) == activityModePassive {
+	if agent.NormalizeActivityMode(reconMode) == agent.ActivityModePassive {
 		return buildPassiveDiscoveryInstruction(target)
 	}
 	rate := commandRateForPolicy(ratePolicy)

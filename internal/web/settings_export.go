@@ -59,7 +59,7 @@ func (s *Server) handleSettingsExport(w http.ResponseWriter, r *http.Request) {
 	// never round-trips into a backup.
 	for _, def := range allEnvSettingDefinitions() {
 		v := s.envSettingValue(def.Key)
-		if v == "" || isMaskedSettingValue(v) {
+		if v == "" || isMaskedSecret(v) {
 			continue
 		}
 		out.Env[def.Key] = v
@@ -158,7 +158,7 @@ func (s *Server) handleSettingsImport(w http.ResponseWriter, r *http.Request) {
 	for k, v := range req.Env {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if _, known := defs[k]; !known || v == "" || isMaskedSettingValue(v) {
+		if _, known := defs[k]; !known || v == "" || isMaskedSecret(v) {
 			res.EnvSkipped = append(res.EnvSkipped, k)
 			continue
 		}

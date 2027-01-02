@@ -3255,7 +3255,7 @@ func finishGatekeeperChecks(state *ScanState, maxRejections int) HookResult {
 		missing := []string{}
 
 		// Injection: require at least 3 unique endpoints tested (or all if < 3 exist)
-		minInjection := minInt(3, maxInt(1, totalEndpoints/3))
+		minInjection := min(3, max(1, totalEndpoints/3))
 		if injectionCount < minInjection {
 			missing = append(missing, fmt.Sprintf("injection testing on %d more endpoints (tested %d/%d — try SQLi, XSS, SSRF, SSTI on different endpoints)",
 				minInjection-injectionCount, injectionCount, totalEndpoints))
@@ -3267,7 +3267,7 @@ func finishGatekeeperChecks(state *ScanState, maxRejections int) HookResult {
 		}
 
 		// Access control: require at least 2 unique endpoints tested
-		minAccessControl := minInt(2, maxInt(1, totalEndpoints/4))
+		minAccessControl := min(2, max(1, totalEndpoints/4))
 		if accessControlCount < minAccessControl {
 			missing = append(missing, fmt.Sprintf("access control testing on %d more endpoints (tested %d — try IDOR, auth bypass, privilege escalation)",
 				minAccessControl-accessControlCount, accessControlCount))
@@ -3523,22 +3523,6 @@ func testDepthRatio(totalEndpoints, injectionCount, accessControlCount, dirBusti
 	return float64(totalTests) / float64(totalEndpoints)
 }
 
-// maxInt returns the larger of two ints.
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// minInt returns the smaller of two ints.
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // ── hookEmptyResponseHandler ─────────────────────────────────────────────────
 // Handles LLM returning empty responses. The first may be a provider hiccup and
 // is just retried, unless the model spent its whole output allowance without
@@ -3575,7 +3559,7 @@ func emptyResponseBackoff(count int) time.Duration {
 	if count < 3 {
 		return 0
 	}
-	return time.Duration(minInt(count-2, 6)) * 5 * time.Second
+	return time.Duration(min(count-2, 6)) * 5 * time.Second
 }
 
 // ── hookNoToolHandler ────────────────────────────────────────────────────────

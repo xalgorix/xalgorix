@@ -1762,7 +1762,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "targets required (or provide source_repo with code_scan=review|provision)", http.StatusBadRequest)
 		return
 	}
-	normalizeScanRequestActivity(&req)
+	normalizeActivity(&req.ReconMode, &req.ScanIntensity)
 
 	// Reject up front when every requested target is a local/internal IP or
 	// the dashboard's own listener. runMultiScan filters these out anyway,
@@ -3438,21 +3438,6 @@ func (s *Server) handleRateLimit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func maskAgentMailKey(apiKey string) string {
-	if len(apiKey) > 8 {
-		return "****" + apiKey[len(apiKey)-8:]
-	}
-	if apiKey != "" {
-		return "****"
-	}
-	return ""
-}
-
-func isMaskedAgentMailKey(apiKey string) bool {
-	apiKey = strings.TrimSpace(apiKey)
-	return strings.HasPrefix(apiKey, "****") || strings.Contains(apiKey, "••••")
-}
-
 // handleAgentMailSettings handles GET and POST for AgentMail settings.
 func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -3462,7 +3447,7 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 		// Return current AgentMail settings (without exposing the full API key)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"pod":       s.cfg.AgentMailPod,
-			"apiKey":    maskAgentMailKey(s.cfg.AgentMailAPIKey),
+			"apiKey":    maskSecret(s.cfg.AgentMailAPIKey),
 			"hasApiKey": s.cfg.AgentMailAPIKey != "",
 		})
 
@@ -3477,7 +3462,7 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		preserveKey := strings.TrimSpace(req.APIKey) == "" || isMaskedAgentMailKey(req.APIKey)
+		preserveKey := strings.TrimSpace(req.APIKey) == "" || isMaskedSecret(req.APIKey)
 		effectiveAPIKey := req.APIKey
 		if preserveKey {
 			effectiveAPIKey = s.cfg.AgentMailAPIKey
@@ -3497,7 +3482,7 @@ func (s *Server) handleAgentMailSettings(w http.ResponseWriter, r *http.Request)
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"pod":       req.Pod,
-			"apiKey":    maskAgentMailKey(effectiveAPIKey),
+			"apiKey":    maskSecret(effectiveAPIKey),
 			"hasApiKey": effectiveAPIKey != "",
 		})
 
@@ -3557,8 +3542,8 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 			"name":                      state.Name,
 			"severity_filter":           state.SeverityFilter,
 			"phases":                    state.Phases,
-			"recon_mode":                normalizeActivityMode(state.ReconMode),
-			"scan_intensity":            normalizeActivityMode(state.ScanIntensity),
+			"recon_mode":                agent.NormalizeActivityMode(state.ReconMode),
+			"scan_intensity":            agent.NormalizeActivityMode(state.ScanIntensity),
 			"company_name":              state.CompanyName,
 			"logo_path":                 state.LogoPath,
 			"active_target":             state.ActiveTarget,

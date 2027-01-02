@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // detailEventTail is how many of the most recent events GET /api/scans/{id}
@@ -295,21 +294,10 @@ func (s *Server) loadScanRecordForDetail(dir string) (*ScanRecord, bool) {
 	// Lazily persist the sidecar so the next open of this (immutable, terminal)
 	// scan is instant. Running scans get a fresh sidecar from saveScanRecordTo
 	// on every save, so only backfill terminal ones here.
-	if isTerminalDetailStatus(rec.Status) {
+	if isTerminalScanStatus(rec.Status) {
 		writeScanDetailMetaLight(dir, rec)
 	}
 	return rec, true
-}
-
-// isTerminalDetailStatus reports whether a scan will no longer change on disk,
-// making its detail sidecar safe to cache indefinitely.
-func isTerminalDetailStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "finished", "completed", "stopped", "failed":
-		return true
-	default:
-		return false
-	}
 }
 
 // loadScanEventsWindow returns the events in [offset, offset+limit) in original

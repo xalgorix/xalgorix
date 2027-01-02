@@ -45,7 +45,7 @@ func (a *Agent) verifyAuthBypassTool(args map[string]string) (tools.Result, erro
 	if l == nil {
 		return tools.Result{Error: "ledger unavailable in this context"}, nil
 	}
-	if normalizeActivityMode(a.scanIntensity) == activityModePassive {
+	if NormalizeActivityMode(a.scanIntensity) == ActivityModePassive {
 		return tools.Result{Error: "verify_authbypass issues live requests and is disabled in passive scan mode."}, nil
 	}
 	rawEP := strings.TrimSpace(args["url"])

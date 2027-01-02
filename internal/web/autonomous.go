@@ -1,7 +1,11 @@
 // Package web provides the HTTP server and API handlers.
 package web
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/xalgord/xalgorix/v4/internal/methodology"
+)
 
 // localScopeRule returns the scope paragraph about local/internal addresses.
 // By default it forbids scanning them (they're the operator's own machine). On
@@ -235,14 +239,14 @@ func buildPhaseFilterInstruction(phases []int) string {
 	instruction += "SKIP ALL phases not listed below. Do NOT perform work from excluded phases.\n\n"
 	instruction += "**Allowed phases:**\n"
 	for _, p := range phases {
-		name, ok := methodologyPhaseNames[p]
-		if !ok {
+		name := methodology.PhaseName(p)
+		if name == "" {
 			name = "Unknown"
 		}
 		instruction += fmt.Sprintf("- Phase %d: %s\n", p, name)
 	}
 	instruction += "\n**All other phases are OUT OF SCOPE for this scan. Skip them entirely.**\n"
-	if isReconReportOnlyPhaseSelection(phases) {
+	if methodology.IsReconReportOnlySelection(phases) {
 		instruction += `
 ## RECONNAISSANCE-ONLY SCOPE
 This selection means reconnaissance plus reporting only. Do NOT run vulnerability scanners, exploit searches, proof-of-concept payloads, SQLi/XSS/SSRF/IDOR tests, or exploit verification.

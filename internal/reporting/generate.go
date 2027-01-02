@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -74,57 +75,37 @@ func sanitizeForPDF(s string) string {
 	return b.String()
 }
 
-// sanitizeScanForPDF returns a copy of scan with every text field
-// transliterated to ASCII-safe form for the PDF renderer. It never mutates the
-// caller's struct (the same *Scan feeds the UTF-8 HTML report).
-func sanitizeScanForPDF(s *Scan) *Scan {
-	c := *s
-	c.ID = sanitizeForPDF(s.ID)
-	c.Name = sanitizeForPDF(s.Name)
-	c.Target = sanitizeForPDF(s.Target)
-	c.CompanyName = sanitizeForPDF(s.CompanyName)
-	c.Status = sanitizeForPDF(s.Status)
-	c.PhaseReasons = make(map[string]string, len(s.PhaseReasons))
-	for phase, reason := range s.PhaseReasons {
-		c.PhaseReasons[phase] = sanitizeForPDF(reason)
-	}
-
-	c.Vulns = make([]Vuln, len(s.Vulns))
-	for i, v := range s.Vulns {
-		v.Title = sanitizeForPDF(v.Title)
-		v.Target = sanitizeForPDF(v.Target)
-		v.Endpoint = sanitizeForPDF(v.Endpoint)
-		v.CVSSVector = sanitizeForPDF(v.CVSSVector)
-		v.Description = sanitizeForPDF(v.Description)
-		v.Impact = sanitizeForPDF(v.Impact)
-		v.Method = sanitizeForPDF(v.Method)
-		v.CVE = sanitizeForPDF(v.CVE)
-		v.CWE = sanitizeForPDF(v.CWE)
-		v.OWASP = sanitizeForPDF(v.OWASP)
-		v.TechnicalAnalysis = sanitizeForPDF(v.TechnicalAnalysis)
-		v.PoCDescription = sanitizeForPDF(v.PoCDescription)
-		v.PoCScript = sanitizeForPDF(v.PoCScript)
-		v.Remediation = sanitizeForPDF(v.Remediation)
-		v.Fix = sanitizeForPDF(v.Fix)
-		v.ExploitationProof = sanitizeForPDF(v.ExploitationProof)
-		v.VerificationMethod = sanitizeForPDF(v.VerificationMethod)
-		c.Vulns[i] = v
-	}
-
-	c.Events = make([]Event, len(s.Events))
-	for i, e := range s.Events {
-		e.Content = sanitizeForPDF(e.Content)
-		e.Output = sanitizeForPDF(e.Output)
-		e.Error = sanitizeForPDF(e.Error)
-		e.ToolName = sanitizeForPDF(e.ToolName)
-		if e.ToolArgs != nil {
-			na := make(map[string]string, len(e.ToolArgs))
-			for k, val := range e.ToolArgs {
-				na[k] = sanitizeForPDF(val)
-			}
-			e.ToolArgs = na
+// CleanScan returns a copy of scan with clean applied to every text a report
+// draws. It never mutates the caller's struct.
+func CleanScan(scan *Scan, clean func(string) string) *Scan {
+	each := func(fields ...*string) {
+		for _, field := range fields {
+			*field = clean(*field)
 		}
-		c.Events[i] = e
+	}
+	values := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for key, value := range m {
+			out[key] = clean(value)
+		}
+		return out
+	}
+
+	c := *scan
+	each(&c.ID, &c.Name, &c.Target, &c.StartedAt, &c.FinishedAt, &c.Status, &c.CompanyName)
+	c.PhaseReasons = values(scan.PhaseReasons)
+	c.Vulns = slices.Clone(scan.Vulns)
+	for i := range c.Vulns {
+		v := &c.Vulns[i]
+		each(&v.Title, &v.Severity, &v.Target, &v.Endpoint, &v.CVSSVector, &v.Description, &v.Impact,
+			&v.Method, &v.CVE, &v.CWE, &v.OWASP, &v.TechnicalAnalysis, &v.PoCDescription, &v.PoCScript,
+			&v.Remediation, &v.Fix, &v.ExploitationProof, &v.VerificationMethod)
+	}
+	c.Events = slices.Clone(scan.Events)
+	for i := range c.Events {
+		e := &c.Events[i]
+		each(&e.Content, &e.ToolName, &e.Output, &e.Error)
+		e.ToolArgs = values(e.ToolArgs)
 	}
 	return &c
 }
@@ -172,7 +153,7 @@ func Generate(scan *Scan, opts Options) (string, error) {
 	// UTF-8. Work from an ASCII-transliterated copy so every downstream write
 	// is safe; the caller's original struct (used by the UTF-8 HTML report) is
 	// left untouched.
-	scan = sanitizeScanForPDF(scan)
+	scan = CleanScan(scan, sanitizeForPDF)
 
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(true, 22)

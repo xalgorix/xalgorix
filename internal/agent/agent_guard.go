@@ -54,10 +54,10 @@ func (a *Agent) shouldBlockForMissingAuthPrerequisites(toolName string, toolArgs
 }
 
 func (a *Agent) shouldUsePassiveReconGuard() bool {
-	return normalizeActivityMode(a.reconMode) == activityModePassive &&
-		normalizeActivityMode(a.scanIntensity) == activityModeActive &&
+	return NormalizeActivityMode(a.reconMode) == ActivityModePassive &&
+		NormalizeActivityMode(a.scanIntensity) == ActivityModeActive &&
 		!a.discoveryMode &&
-		!isReconReportOnlyPhaseSelection(a.allowedPhases)
+		!methodology.IsReconReportOnlySelection(a.allowedPhases)
 }
 
 func (a *Agent) refreshPassiveReconGuard() {
@@ -186,12 +186,12 @@ func classifyPassiveReconSource(toolName string, toolArgs map[string]string) str
 	}
 }
 
-func normalizeActivityMode(value string) string {
+func NormalizeActivityMode(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case activityModePassive:
-		return activityModePassive
+	case ActivityModePassive:
+		return ActivityModePassive
 	default:
-		return activityModeActive
+		return ActivityModeActive
 	}
 }
 
@@ -243,18 +243,6 @@ func normalizeActivityHosts(targets []string) []string {
 	return hosts
 }
 
-func isReconReportOnlyPhaseSelection(phases []int) bool {
-	if len(phases) == 0 {
-		return false
-	}
-	for _, phase := range phases {
-		if phase != 1 && phase != 22 {
-			return false
-		}
-	}
-	return true
-}
-
 // firstClassToolClass maps first-class deterministic tools to the canonical
 // vulnerability class they exercise. The plan/applicability layer is the
 // PRIMARY phase enforcement (excluded phases generate no obligations); this
@@ -275,7 +263,7 @@ func (a *Agent) shouldBlockForPhaseRestriction(toolName string, toolArgs map[str
 	}
 
 	// Recon/report-only scans keep their stricter historical contract.
-	if isReconReportOnlyPhaseSelection(a.allowedPhases) {
+	if methodology.IsReconReportOnlySelection(a.allowedPhases) {
 		lowerTool := strings.ToLower(toolName)
 		if lowerTool == "report_vulnerability" {
 			return true, "report_vulnerability is out of scope for a reconnaissance/report-only scan. Record recon findings in notes and finish with a recon-focused summary instead."
@@ -331,9 +319,9 @@ func (a *Agent) shouldBlockForPhaseRestriction(toolName string, toolArgs map[str
 }
 
 func (a *Agent) shouldBlockForActivityPolicy(toolName string, toolArgs map[string]string) (bool, string) {
-	passiveScan := normalizeActivityMode(a.scanIntensity) == activityModePassive
+	passiveScan := NormalizeActivityMode(a.scanIntensity) == ActivityModePassive
 	passiveReconGuard := a.passiveReconGuardActive && a.shouldUsePassiveReconGuard()
-	passiveRecon := normalizeActivityMode(a.reconMode) == activityModePassive && (a.discoveryMode || isReconReportOnlyPhaseSelection(a.allowedPhases) || passiveReconGuard)
+	passiveRecon := NormalizeActivityMode(a.reconMode) == ActivityModePassive && (a.discoveryMode || methodology.IsReconReportOnlySelection(a.allowedPhases) || passiveReconGuard)
 	if !passiveScan && !passiveRecon {
 		return false, ""
 	}

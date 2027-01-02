@@ -269,15 +269,7 @@ func makeSearchSkillsFor(fsys fs.FS, reg *tools.Registry) func(args map[string]s
 		if whiteboxHidden(reg, filterCat) {
 			return tools.Result{Output: whiteboxHiddenMessage("The " + filterCat + " category")}, nil
 		}
-		max := 10
-		if s := strings.TrimSpace(args["max"]); s != "" {
-			if n, err := parseIntSafe(s); err == nil && n > 0 {
-				max = n
-			}
-		}
-		if max > 25 {
-			max = 25
-		}
+		max := tools.LimitArg(args, "max", 10, 25)
 
 		// Tokenize on whitespace and commas; drop very short noise tokens.
 		tokens := strings.FieldsFunc(query, func(r rune) bool {
@@ -365,14 +357,6 @@ func makeSearchSkillsFor(fsys fs.FS, reg *tools.Registry) func(args map[string]s
 		}
 		return tools.Result{Output: strings.TrimRight(b.String(), "\n")}, nil
 	}
-}
-
-// parseIntSafe parses a base-10 int, returning an error on any non-numeric
-// input. Small local helper so search_skills' `max` parsing has no deps.
-func parseIntSafe(s string) (int, error) {
-	n := 0
-	_, err := fmt.Sscanf(s, "%d", &n)
-	return n, err
 }
 
 // listCategories returns the set of category directories that exist on the

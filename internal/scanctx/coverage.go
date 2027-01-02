@@ -31,31 +31,20 @@ func NewCoverageStore() *CoverageStore {
 
 // Mark records one executed endpoint/class pair. Empty values are ignored.
 func (s *CoverageStore) Mark(endpoint, class string) {
-	if s == nil {
-		return
+	if s != nil {
+		s.mark(&s.pairs, endpoint, class)
 	}
-	endpoint = strings.TrimSpace(endpoint)
-	class = strings.TrimSpace(class)
-	if endpoint == "" || class == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pairs == nil {
-		s.pairs = make(map[string]map[string]struct{})
-	}
-	if s.pairs[endpoint] == nil {
-		s.pairs[endpoint] = make(map[string]struct{})
-	}
-	s.pairs[endpoint][class] = struct{}{}
 }
 
 // MarkVerified records a verifier-attributed (endpoint, class) pair: a
 // deterministic verifier executed against the endpoint for the class.
 func (s *CoverageStore) MarkVerified(endpoint, class string) {
-	if s == nil {
-		return
+	if s != nil {
+		s.mark(&s.verified, endpoint, class)
 	}
+}
+
+func (s *CoverageStore) mark(pairs *map[string]map[string]struct{}, endpoint, class string) {
 	endpoint = strings.TrimSpace(endpoint)
 	class = strings.TrimSpace(class)
 	if endpoint == "" || class == "" {
@@ -63,13 +52,13 @@ func (s *CoverageStore) MarkVerified(endpoint, class string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.verified == nil {
-		s.verified = make(map[string]map[string]struct{})
+	if *pairs == nil {
+		*pairs = make(map[string]map[string]struct{})
 	}
-	if s.verified[endpoint] == nil {
-		s.verified[endpoint] = make(map[string]struct{})
+	if (*pairs)[endpoint] == nil {
+		(*pairs)[endpoint] = make(map[string]struct{})
 	}
-	s.verified[endpoint][class] = struct{}{}
+	(*pairs)[endpoint][class] = struct{}{}
 }
 
 // HasVerified reports whether a deterministic verifier executed the exact

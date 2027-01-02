@@ -50,7 +50,7 @@ func (a *Agent) probeHypothesisTool(args map[string]string) (tools.Result, error
 		return tools.Result{Error: "ledger unavailable in this context"}, nil
 	}
 	// An active probe is disabled in passive scan mode.
-	if normalizeActivityMode(a.scanIntensity) == activityModePassive {
+	if NormalizeActivityMode(a.scanIntensity) == ActivityModePassive {
 		return tools.Result{Error: "probe_hypothesis issues a live request and is disabled in passive scan mode."}, nil
 	}
 

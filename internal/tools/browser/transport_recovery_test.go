@@ -292,7 +292,7 @@ func TestScanCancellationUnblocksBrowserActionAndCleanup(t *testing.T) {
 	t.Cleanup(func() { CleanupContext(ctxID); sc.Close(); scanctx.Deactivate(ctxID) })
 	s := getBrowserStoreByID(ctxID)
 	started := make(chan struct{})
-	s.browser = rod.New().Context(browserWaitContext(ctxID)).Client(waitingBrowserTransport{started})
+	s.browser = rod.New().Context(scanctx.CancelContext(ctxID)).Client(waitingBrowserTransport{started})
 	actionDone := make(chan error, 1)
 	cleanupDone := make(chan struct{})
 	go func() {

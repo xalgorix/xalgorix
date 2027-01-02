@@ -312,25 +312,11 @@ var cloudStorageSignals = []string{
 	"firebaseio.com", "cloudfront.net", ".appspot.com", "digitaloceanspaces.com",
 }
 
-// cloudConfigEvidence reports whether cloud/infrastructure posture evidence
+// cloudEvidence reports whether cloud/infrastructure posture evidence
 // exists: a cloud tech fingerprint, a cloud-service hostname in the surface,
 // or metadata-service probing already observed. Scheduling every cloud class
 // because a CDN is present is explicitly NOT the behavior.
-func cloudConfigEvidence(state *ScanState) bool {
-	if state == nil {
-		return false
-	}
-	for _, key := range cloudTechKeys {
-		if state.DetectedTechs[key] {
-			return true
-		}
-	}
-	return cloudHostEvidence(state, cloudStorageSignals)
-}
-
-// cloudStorageEvidence reports whether object-storage/identity surface is
-// referenced by the discovered endpoints or hosts.
-func cloudStorageEvidence(state *ScanState) bool {
+func cloudEvidence(state *ScanState) bool {
 	if state == nil {
 		return false
 	}
@@ -425,8 +411,8 @@ func targetObligationClasses(state *ScanState, scope phaseScope) []string {
 		{"cookie-security", cookieSurfaceObserved(state)},
 		{"subdomain-takeover", subdomainScopeApplicable(state)},
 		{"email-security", mailSurfaceApplicable(state)},
-		{"cloud-config", cloudConfigEvidence(state)},
-		{"cloud-storage", cloudStorageEvidence(state)},
+		{"cloud-config", cloudEvidence(state)},
+		{"cloud-storage", cloudEvidence(state)},
 		{"cms-security", cmsEvidence(state)},
 		{"broken-link-hijacking", externalReferenceEvidence(state)},
 		{"content-spoofing", state.FormsObserved || webSurfaceObserved(state) && surfaceHasParameterizedEndpoints(state)},

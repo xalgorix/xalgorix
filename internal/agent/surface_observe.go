@@ -10,6 +10,7 @@
 package agent
 
 import (
+	"cmp"
 	"net/url"
 	"regexp"
 	"sort"
@@ -370,12 +371,12 @@ func paramsFromCommand(cmd string) []SurfaceParameter {
 	}
 	for _, re := range []*regexp.Regexp{curlDataRe, curlDFlagRe} {
 		for _, m := range re.FindAllStringSubmatch(cmd, 8) {
-			value := firstNonEmpty(m[1:]...)
+			value := cmp.Or(m[1:]...)
 			out = append(out, paramsFromRequestBody(value)...)
 		}
 	}
 	for _, m := range curlFormRe.FindAllStringSubmatch(cmd, 8) {
-		value := firstNonEmpty(m[1:]...)
+		value := cmp.Or(m[1:]...)
 		if name := multipartFieldName(value); name != "" {
 			out = append(out, SurfaceParameter{Name: name, Location: "multipart"})
 		}
@@ -428,15 +429,6 @@ func multipartFieldName(value string) string {
 		name := value[:idx]
 		if validParamName(name) {
 			return name
-		}
-	}
-	return ""
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
 		}
 	}
 	return ""

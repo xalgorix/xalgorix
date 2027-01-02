@@ -24,6 +24,7 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/auth"
 	"github.com/xalgord/xalgorix/v4/internal/config"
 	"github.com/xalgord/xalgorix/v4/internal/llm"
+	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
 	"github.com/xalgord/xalgorix/v4/internal/tools/reporting"
@@ -482,10 +483,10 @@ func TestPhaseRestriction_ReconReportOnlyIsStrict(t *testing.T) {
 			t.Fatalf("phase restriction missing %q:\n%s", want, instruction)
 		}
 	}
-	if !isReconReportOnlyPhaseSelection([]int{1, 22}) {
+	if !methodology.IsReconReportOnlySelection([]int{1, 22}) {
 		t.Fatal("recon/report-only phase selection was not detected")
 	}
-	if isReconReportOnlyPhaseSelection([]int{1, 6, 22}) {
+	if methodology.IsReconReportOnlySelection([]int{1, 6, 22}) {
 		t.Fatal("vulnerability phase selection was incorrectly treated as recon-only")
 	}
 }

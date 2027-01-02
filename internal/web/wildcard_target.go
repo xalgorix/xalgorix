@@ -213,7 +213,7 @@ func (s *Server) reseedWildcardParentVulnerabilities(parentCtxID, instanceID str
 	}
 	childIDs := make(map[string]bool, len(parentRecord.SubScans))
 	for _, child := range parentRecord.SubScans {
-		if child.ID == "" || !isFinishedSubScanStatus(child.Status) {
+		if child.ID == "" || !isTerminalScanStatus(child.Status) {
 			continue
 		}
 		childIDs[child.ID] = true

@@ -64,7 +64,7 @@ func (a *Agent) buildSystemPrompt(targets []string, instruction string, ratePoli
 		promptPolicy = scanctx.RequestRatePolicy{MaxRPS: 1, Source: "safe prompt fallback"}
 	}
 	rateInt := promptPolicy.CommandRPS()
-	rateDelay := formatRatePolicyDelay(promptPolicy)
+	rateDelay := promptPolicy.DelayText()
 	ratePolicySection := buildRequestRatePolicySection(ratePolicy)
 
 	// XALGORIX_CHECKLIST: full (22-phase, default), compact (same 22 phases,

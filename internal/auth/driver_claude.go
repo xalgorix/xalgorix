@@ -17,6 +17,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -249,8 +250,8 @@ func (d *claudeReuseDriver) Complete(ctx context.Context, e providers.Entry, in 
 		return Profile{}, fmt.Errorf("auth: claude credential parse: %w", jerr)
 	}
 
-	access := firstNonEmpty(raw.AccessToken, raw.AccessTokenSnake)
-	refresh := firstNonEmpty(raw.RefreshToken, raw.RefreshSnake)
+	access := cmp.Or(raw.AccessToken, raw.AccessTokenSnake)
+	refresh := cmp.Or(raw.RefreshToken, raw.RefreshSnake)
 	if access == "" {
 		// A credential file without an access token is not a
 		// valid import target. The HTTP layer treats this as
@@ -269,7 +270,7 @@ func (d *claudeReuseDriver) Complete(ctx context.Context, e providers.Entry, in 
 		return Profile{}, fmt.Errorf("auth: claude credential expiry: %w", err)
 	}
 
-	tokenType := firstNonEmpty(raw.TokenType, raw.TokenTypeSnake)
+	tokenType := cmp.Or(raw.TokenType, raw.TokenTypeSnake)
 	if tokenType == "" {
 		// The upstream CLI does not always populate token
 		// type. Defaulting to "Bearer" matches the OAuth 2.0
@@ -482,18 +483,6 @@ func parseClaudeExpiry(raw json.RawMessage) (time.Time, error) {
 		return time.Unix(n, 0).UTC(), nil
 	}
 	return time.Time{}, fmt.Errorf("expiresAt is neither RFC3339 string nor epoch number: %s", string(raw))
-}
-
-// firstNonEmpty returns the first non-empty string from the
-// supplied list. Used to merge camelCase / snake_case key variants
-// from the tolerant credential decoder without nesting if-blocks.
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // randomFlowID returns a 16-byte hex-encoded random identifier

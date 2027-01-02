@@ -151,7 +151,7 @@ func (c *wsClient) readPump() {
 		if len(in.Targets) == 0 {
 			continue
 		}
-		normalizeScanRequestActivity(&in.ScanRequest)
+		normalizeActivity(&in.ReconMode, &in.ScanIntensity)
 		in.MachineOrigin = c.machine
 
 		// Only authenticated (or loopback-when-auth-off) clients may override
