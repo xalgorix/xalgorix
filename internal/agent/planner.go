@@ -77,6 +77,11 @@ type Task struct {
 	// observed surface. Unrelated discoveries must not undo that judgment;
 	// newly applicable inputs must still reopen the work.
 	DispositionSurface string `json:"disposition_surface,omitempty"`
+	// Recheck marks an accepted N/A judgment that the surface has outgrown
+	// while other checks were still open. It is judged again once those are
+	// settled (reopenOutdatedSkips), so one round of discoveries reopens a
+	// check once and not at every new route.
+	Recheck bool `json:"recheck,omitempty"`
 	// Prerequisite marks a task as a TECHNICAL PREREQUISITE for the
 	// selected phases rather than a methodology obligation of its own
 	// phase: a restricted phase selection still needs bounded discovery
@@ -465,7 +470,7 @@ func AutoPlanFromState(state *ScanState) *Plan {
 	if state == nil {
 		return NewPlan()
 	}
-	return buildEnginePlan(state, state.DiscoveredEndpoints, state.DetectedTechs, phaseScopeFor(state.AllowedPhases))
+	return buildEnginePlan(state, state.DiscoveredEndpoints, phaseScopeFor(state.AllowedPhases))
 }
 
 // endpointTestedForClass reports whether this exact endpoint has coverage
@@ -630,12 +635,14 @@ func refreshEnginePlan(state *ScanState) {
 		if !ok || t.Status != TaskPending {
 			continue
 		}
-		if !skipDispositionStillValid(state, &old) {
+		valid := skipDispositionStillValid(state, &old)
+		if !valid && !skipCanWait(state, &old) {
 			continue
 		}
 		t.Status = old.Status
 		t.Disposition = old.Disposition
 		t.DispositionSurface = old.DispositionSurface
+		t.Recheck = !valid
 		t.Notes = old.Notes
 	}
 	reconcilePlan(state)
@@ -672,6 +679,55 @@ func skipDispositionStillValid(state *ScanState, t *Task) bool {
 		return len(ApplicableEndpointsForClass(state, t.VulnClass)) == 0
 	}
 	return true
+}
+
+// skipCanWait reports whether an N/A judgment the surface has outgrown may
+// stay until the open checks are settled. New routes arrive all through a scan,
+// and a route a note only names often turns out to be a plain page once it is
+// requested, so reopening at every change made the model close the same checks
+// again and again. Waiting drops nothing: reopenOutdatedSkips runs before the
+// plan can count as complete. Without coverage rounds there is no such point,
+// so the check reopens at once.
+func skipCanWait(state *ScanState, t *Task) bool {
+	return epochActive(state) && t.Origin == "auto" && t.VulnClass != "" &&
+		t.ID != "auth-session" && t.ID != "dirbust"
+}
+
+// reopenOutdatedSkips reopens the waiting N/A judgments that the current
+// surface still contradicts and returns how many. Call it when no check with a
+// measurable result is open.
+func reopenOutdatedSkips(state *ScanState) int {
+	if state == nil || state.Plan == nil {
+		return 0
+	}
+	reopened := 0
+	for _, t := range state.Plan.Tasks {
+		if !t.Recheck {
+			continue
+		}
+		t.Recheck = false
+		if t.Status == TaskSkipped && !skipDispositionStillValid(state, t) {
+			reopenSkip(state, t)
+			reopened++
+		}
+	}
+	return reopened
+}
+
+// reopenSkip makes a check judged N/A pending again. Its notes say what is
+// left to look at and why it was closed, so the earlier work is not repeated.
+func reopenSkip(state *ScanState, t *Task) {
+	reason := t.Notes
+	if i := strings.LastIndex(reason, " | "); i >= 0 {
+		reason = reason[i+len(" | "):]
+	}
+	t.Status = TaskPending
+	t.Disposition, t.DispositionSurface = "", ""
+	t.Recheck = false
+	t.Notes = "Reopened: routes or inputs appeared after this was closed as not applicable. " + taskCoverageRequirement(state, t)
+	if reason = strings.TrimSpace(reason); reason != "" {
+		t.Notes += " | " + reason
+	}
 }
 
 // dispositionSurfaceSignature records the inputs to an accepted class-level
@@ -784,10 +840,17 @@ func MergeRequiredEngineTasks(state *ScanState, plan *Plan) int {
 		if existing != nil || plan.Get(t.ID+"-coverage") != nil {
 			// Reevaluate recorded N/A skips: the surface change that
 			// triggered this merge may have invalidated them.
-			if existing != nil && existing.Status == TaskSkipped && !skipDispositionStillValid(state, existing) {
-				existing.Status = TaskPending
-				existing.Disposition = ""
-				existing.DispositionSurface = ""
+			if existing != nil && existing.Status == TaskSkipped {
+				existing.Recheck = false
+				if !skipDispositionStillValid(state, existing) {
+					if skipCanWait(state, existing) {
+						existing.Recheck = true
+					} else {
+						existing.Status = TaskPending
+						existing.Disposition = ""
+						existing.DispositionSurface = ""
+					}
+				}
 			}
 			continue
 		}
@@ -917,7 +980,7 @@ func FormatGaps(gaps []CoverageGap) string {
 // lifecycle itself. They are DERIVED phase states (phase_disposition.go), so
 // the plan no longer carries permanently-pending fake tasks that the finish
 // gate ignores.
-func buildEnginePlan(state *ScanState, endpoints []string, detectedTechs map[string]bool, scope phaseScope) *Plan {
+func buildEnginePlan(state *ScanState, endpoints []string, scope phaseScope) *Plan {
 	p := NewPlan()
 
 	// Phase 1: recon is a prerequisite for everything. Even with a seeded
@@ -977,11 +1040,9 @@ func buildEnginePlan(state *ScanState, endpoints []string, detectedTechs map[str
 		p.add(dirbust)
 	}
 
-	// Start with the full baseline coverage contract, then add specialized
-	// technology lanes such as Node.js prototype pollution or PHP LFI. Every
-	// class lane is filtered by the phase selection.
-	classes := defaultVulnClasses(detectedTechs)
-	for _, class := range classes {
+	// Start with the full baseline coverage contract. Every class lane is
+	// filtered by the phase selection.
+	for _, class := range defaultVulnClasses() {
 		if !scope.classAllowed(class) {
 			continue
 		}
@@ -1081,12 +1142,11 @@ func buildEnginePlan(state *ScanState, endpoints []string, detectedTechs map[str
 }
 
 // defaultVulnClasses returns every class required by the coverage contract
-// except IDOR, which has its own post-auth task below. Technology detection may
-// add specialized lanes, but it must never remove a baseline lane: fingerprints
-// can be incomplete or wrong, and that was a direct source of intermittent
-// misses.
-func defaultVulnClasses(detectedTechs map[string]bool) []string {
-	classes := make([]string, 0, len(requiredCoverageClasses())+2)
+// except IDOR, which has its own post-auth task below. Technology detection
+// never removes one of them: fingerprints can be incomplete or wrong, and that
+// was a direct source of intermittent misses.
+func defaultVulnClasses() []string {
+	classes := make([]string, 0, len(requiredCoverageClasses()))
 	// The dedicated Phase-8 idor task always covers this class; keep it out of
 	// the test-* loop to avoid a duplicate lane.
 	for _, class := range requiredCoverageClasses() {
@@ -1094,11 +1154,6 @@ func defaultVulnClasses(detectedTechs map[string]bool) []string {
 			classes = append(classes, class)
 		}
 	}
-	if detectedTechs == nil {
-		return classes
-	}
-	classes = append(classes, "prototype-pollution")
-	classes = append(classes, "lfi")
 	return classes
 }
 

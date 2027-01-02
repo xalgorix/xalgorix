@@ -26,7 +26,7 @@ func TestAuthCoverage_AdminProbingDoesNotCompleteAuth(t *testing.T) {
 		t.Fatal("setup: expected the /admin probe to count as access-control activity")
 	}
 
-	state.Plan = AutoPlan(state.DiscoveredEndpoints, nil)
+	state.Plan = AutoPlan(state.DiscoveredEndpoints)
 	reconcilePlan(state)
 	task := state.Plan.Get("auth-session")
 	if task == nil {
@@ -318,7 +318,7 @@ func TestTypedDispositions_ValidNAAccepted(t *testing.T) {
 // Case 33: unresolved applicable work blocks successful completion.
 func TestCompletion_UnresolvedWorkIsIncomplete(t *testing.T) {
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"example.com/search"}, nil)
+	state.Plan = AutoPlan([]string{"example.com/search"})
 	status, reasons := scanCompletionAssessment(state)
 	if status != CompletionStatusIncomplete {
 		t.Fatalf("pending plan tasks must make the scan incomplete, got %s", status)
@@ -329,7 +329,7 @@ func TestCompletion_UnresolvedWorkIsIncomplete(t *testing.T) {
 // Case 34: repeated finish attempts yield INCOMPLETE, never false-success.
 func TestCompletion_FinishGateExhaustionIsIncomplete(t *testing.T) {
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"example.com/search"}, nil)
+	state.Plan = AutoPlan([]string{"example.com/search"})
 	state.FinishAttempts = 16 // beyond the default rejection ceiling
 	// Settle everything except the exhaustion itself.
 	for _, task := range state.Plan.Tasks {
@@ -354,7 +354,7 @@ func TestCompletion_FinishGateExhaustionIsIncomplete(t *testing.T) {
 // Case 35: incomplete scans preserve the remaining work for resume.
 func TestCompletion_RemainingWorkPreserved(t *testing.T) {
 	state := NewScanState()
-	state.Plan = AutoPlan([]string{"example.com/search"}, nil)
+	state.Plan = AutoPlan([]string{"example.com/search"})
 	status, reasons := scanCompletionAssessment(state)
 	// The plan object itself is untouched...
 	task := state.Plan.Get("test-ssti")
@@ -370,7 +370,7 @@ func TestCompletion_RemainingWorkPreserved(t *testing.T) {
 // incomplete and are named in the reasons.
 func TestCompletion_LedgerWorkNamed(t *testing.T) {
 	ctx, state := newTestCtxState(t)
-	state.Plan = AutoPlan([]string{"example.com/search"}, nil)
+	state.Plan = AutoPlan([]string{"example.com/search"})
 	for _, task := range state.Plan.Tasks {
 		if task.ID != "verify" && task.ID != "report" {
 			task.Status = TaskCompleted
@@ -406,7 +406,7 @@ func TestCompletion_LedgerWorkNamed(t *testing.T) {
 // Blocked-only work completes honestly with the distinct blocked status.
 func TestCompletion_BlockedWorkIsDistinctStatus(t *testing.T) {
 	ctx, state := newTestCtxState(t)
-	state.Plan = AutoPlan([]string{"example.com/search"}, nil)
+	state.Plan = AutoPlan([]string{"example.com/search"})
 	for _, task := range state.Plan.Tasks {
 		if task.ID != "verify" && task.ID != "report" {
 			task.Status = TaskCompleted

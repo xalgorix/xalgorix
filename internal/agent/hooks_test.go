@@ -1742,7 +1742,7 @@ func TestDelegationCoordinatorNudgesOnceAfterRecon(t *testing.T) {
 	state.EndpointInventorySaved = true
 	state.DetectedTechs["nodejs"] = true
 	state.DiscoveredEndpoints = []string{"/api/users", "/graphql"}
-	state.Plan = AutoPlan(state.DiscoveredEndpoints, state.DetectedTechs)
+	state.Plan = AutoPlan(state.DiscoveredEndpoints)
 	state.PlanBuilt = true
 	state.LedgerSeeded = true
 
@@ -1788,7 +1788,7 @@ func TestDelegationCoordinatorRetriesMalformedSpawnWithoutLooping(t *testing.T) 
 	state.Iteration = 5
 	state.ReconDone = true
 	state.EndpointInventorySaved = true
-	state.Plan = AutoPlan([]string{"/api/users"}, nil)
+	state.Plan = AutoPlan([]string{"/api/users"})
 	state.PlanBuilt = true
 	state.LedgerSeeded = true
 

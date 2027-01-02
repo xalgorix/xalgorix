@@ -113,7 +113,8 @@ func dispositionForPhase(state *ScanState, phase int, surfaceKnown bool) PhaseDi
 	var blockedReason string
 	for _, t := range tasks {
 		switch {
-		case t.Status == TaskPending:
+		case t.Status == TaskPending, t.Recheck:
+			// A judgment waiting for its recheck does not settle the phase.
 			pending++
 		case t.Status == TaskActive:
 			active++

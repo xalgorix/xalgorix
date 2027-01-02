@@ -12,7 +12,7 @@ import (
 // tests depend on recon, IDOR depends on auth-session, and verify depends on
 // the test tasks; report depends on verify.
 func TestAutoPlanDependencyGraph(t *testing.T) {
-	p := AutoPlan([]string{"/api/users", "/api/leads", "/login"}, map[string]bool{"java": true})
+	p := AutoPlan([]string{"/api/users", "/api/leads", "/login"})
 
 	if p.IsEmpty() {
 		t.Fatal("AutoPlan produced an empty plan")
@@ -80,7 +80,7 @@ func TestAutoPlanDependencyGraph(t *testing.T) {
 // A black-box target (no seeded endpoints) still gets a methodology plan with
 // a dirbust task.
 func TestAutoPlanBlackBox(t *testing.T) {
-	p := AutoPlan(nil, nil)
+	p := AutoPlan(nil)
 	if p.Get("dirbust") == nil {
 		t.Error("black-box plan should include a dirbust task")
 	}
@@ -102,7 +102,7 @@ func TestAutoPlanBlackBox(t *testing.T) {
 // must retain the full auth lane and a pending IDOR task. Vulnerability
 // classes are never skipped based on scan context.
 func TestAutoPlanAlwaysKeepsAuthAndIDOR(t *testing.T) {
-	p := AutoPlan([]string{"/login", "/public/api"}, nil)
+	p := AutoPlan([]string{"/login", "/public/api"})
 
 	auth := p.Get("auth-session")
 	if auth == nil || auth.Status != TaskPending {
@@ -121,7 +121,7 @@ func TestAutoPlanAlwaysKeepsAuthAndIDOR(t *testing.T) {
 // NextTasks returns pending tasks whose dependencies are satisfied, ordered by
 // phase. Initially only recon is ready (everything depends on it).
 func TestNextTasksDependencyOrder(t *testing.T) {
-	p := AutoPlan([]string{"/api/x"}, nil)
+	p := AutoPlan([]string{"/api/x"})
 	next := p.NextTasks(5)
 	if len(next) == 0 {
 		t.Fatal("NextTasks returned nothing for a fresh plan")
@@ -286,7 +286,7 @@ func TestEndpointCoverageStaysAgentLocal(t *testing.T) {
 func TestReconcilePlan(t *testing.T) {
 	state := NewScanState()
 	state.DiscoveredEndpoints = []string{"/api/x", "/api/y"}
-	state.Plan = AutoPlan(state.DiscoveredEndpoints, nil)
+	state.Plan = AutoPlan(state.DiscoveredEndpoints)
 	state.ReconDone = true
 	state.VulnClassesTested["sqli"] = true
 	state.DirBustingDone = true
@@ -372,7 +372,7 @@ func TestBuildPlanToolValidation(t *testing.T) {
 	]`})
 	// 1 deduped model task + the required-class coverage floor + the final
 	// ReDoS obligation (empty techs map suppresses the tech lanes).
-	wantTasks := 2 + len(defaultVulnClasses(map[string]bool{}))
+	wantTasks := 2 + len(defaultVulnClasses())
 	if a.state.Plan == nil || len(a.state.Plan.Tasks) != wantTasks {
 		t.Errorf("duplicate ids: expected %d task(s) kept (1 deduped + coverage floor), got %d", wantTasks, len(a.state.Plan.Tasks))
 	}
@@ -381,7 +381,7 @@ func TestBuildPlanToolValidation(t *testing.T) {
 // updatePlanTool transitions status and rejects unknown ids / bad status.
 func TestUpdatePlanTool(t *testing.T) {
 	a := &Agent{state: NewScanState()}
-	a.state.Plan = AutoPlan([]string{"/x"}, nil)
+	a.state.Plan = AutoPlan([]string{"/x"})
 
 	res, _ := a.updatePlanTool(map[string]string{"task_id": "recon", "status": "completed"})
 	if res.Error != "" {
@@ -460,7 +460,7 @@ func TestHookPlannerWaitsForEndpointInventory(t *testing.T) {
 
 // ProgressPct and Counts track plan completion correctly.
 func TestPlanProgress(t *testing.T) {
-	p := AutoPlan([]string{"/x"}, nil)
+	p := AutoPlan([]string{"/x"})
 	if p.ProgressPct() != 0 {
 		t.Errorf("fresh plan progress = %d, want 0", p.ProgressPct())
 	}
@@ -505,7 +505,7 @@ func contains(list []string, s string) bool {
 func TestUpdatePlanToolTolerance(t *testing.T) {
 	newAgent := func() *Agent {
 		a := &Agent{state: NewScanState()}
-		a.state.Plan = AutoPlan([]string{"/x"}, nil)
+		a.state.Plan = AutoPlan([]string{"/x"})
 		return a
 	}
 
@@ -578,7 +578,7 @@ func TestBuildPlanCoverageFloorAppendsRequiredClasses(t *testing.T) {
 			t.Fatal("LLM-authored task must keep Origin llm")
 		}
 	}
-	for _, class := range defaultVulnClasses(nil) {
+	for _, class := range defaultVulnClasses() {
 		if !represented[class] {
 			t.Errorf("coverage floor missing required class %q after build_plan", class)
 		}
@@ -592,7 +592,7 @@ func TestBuildPlanCoverageFloorAppendsRequiredClasses(t *testing.T) {
 // update_plan call must not substitute for testing the discovered surface.
 func TestUpdatePlanAutoTaskRequiresCoverageEvidence(t *testing.T) {
 	a := &Agent{state: NewScanState()}
-	a.state.Plan = AutoPlan([]string{"/eval"}, nil)
+	a.state.Plan = AutoPlan([]string{"/eval"})
 
 	if res, _ := a.updatePlanTool(map[string]string{"task_id": "test-sqli", "status": "completed"}); res.Error == "" {
 		t.Fatal("auto class task completed without evidence must be rejected")
@@ -615,7 +615,7 @@ func TestUpdatePlanAutoTaskRequiresCoverageEvidence(t *testing.T) {
 // no-note skips were the cheapest end-run around the coverage contract.
 func TestUpdatePlanAutoTaskSkipRequiresJustification(t *testing.T) {
 	a := &Agent{state: NewScanState()}
-	a.state.Plan = AutoPlan([]string{"/eval"}, nil)
+	a.state.Plan = AutoPlan([]string{"/eval"})
 
 	if res, _ := a.updatePlanTool(map[string]string{"task_id": "test-sqli", "status": "skipped"}); res.Error == "" {
 		t.Fatal("bare no-note skip of an auto class task must be rejected")

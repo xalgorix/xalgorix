@@ -4232,6 +4232,12 @@ func reconcilePlan(state *ScanState) {
 			}
 		}
 	}
+	// Every check with a measurable result is settled: the round is over. Open
+	// the next one if the surface grew, and look again at the N/A judgments the
+	// new surface contradicts.
+	if epochActive(state) && measurableObligationsMet(state) && !advanceCoverageEpoch(state) {
+		reopenOutdatedSkips(state)
+	}
 	// Convergence reconcile (flag-gated): once every measurable obligation is
 	// terminal and the iteration floor is past, close the remaining class-less
 	// exploratory tasks. They have no VulnClass, so taskCoverageComplete can
