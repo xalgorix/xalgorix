@@ -139,7 +139,7 @@ func classCoverageBreadth(state *ScanState) float64 {
 	}
 	tested := 0
 	for _, c := range req {
-		if classExercisedTargetWide(state, c) {
+		if classExercisedTargetWide(state, c) || state.RefusedClasses[c] {
 			tested++
 		}
 	}

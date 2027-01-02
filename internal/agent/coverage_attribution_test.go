@@ -80,9 +80,10 @@ func TestCoverageKeywords_MeaninglessSignalsIgnored(t *testing.T) {
 	if !hasStr(detectedVulnClasses(`curl -d "<!DOCTYPE test [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><t>&xxe;</t>" https://t.example/order`), "xxe") {
 		t.Fatal("a real entity injection probe must count as xxe coverage")
 	}
-	// Genuine boundary probe: counts.
-	if !containsAccessControlIndicator(`curl https://target.com/api/user/2 -H "Cookie: session=user1"`) {
-		t.Fatal("a cross-object probe must count as access-control coverage")
+	// One object of one account: no access-control coverage. A second object
+	// is (TestObjectAccessNeedsASecondObject).
+	if containsAccessControlIndicator(`curl https://target.com/api/user/2 -H "Cookie: session=user1"`) {
+		t.Fatal("one request for one object is not access-control coverage")
 	}
 }
 

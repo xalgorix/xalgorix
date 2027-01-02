@@ -37,7 +37,7 @@ func satisfyComprehensiveRecon(state *ScanState) {
 // fireExec runs one terminal command through BOTH attribution layers: the
 // execute-time attempt recorder and the result-time completion validator.
 func fireExec(state *ScanState, command, output string) {
-	hookWorkTracker(state, map[string]string{"tool_name": "terminal_execute", "command": command})
+	trackCall(state, map[string]string{"tool_name": "terminal_execute", "command": command})
 	hookReconResultTracker(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   command,

@@ -9,6 +9,7 @@ func requestRoute(s *ScanState, command, output string) {
 	args := map[string]string{"tool_name": "terminal_execute", "command": command, "output": output}
 	hookWorkTracker(s, args)
 	hookReconResultTracker(s, args)
+	hookCoverageCredit(s, args)
 }
 
 // One plain request cannot show that a route takes no input, so the route must

@@ -99,7 +99,7 @@ func TestWorkTracker_TracksUniqueEndpoints(t *testing.T) {
 	state := NewScanState()
 
 	// First curl — should track endpoint
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -sk https://example.com/api/users`,
 	})
@@ -108,7 +108,7 @@ func TestWorkTracker_TracksUniqueEndpoints(t *testing.T) {
 	}
 
 	// Same endpoint again — no duplicate
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -sk https://example.com/api/users -H "X-Test: 1"`,
 	})
@@ -117,7 +117,7 @@ func TestWorkTracker_TracksUniqueEndpoints(t *testing.T) {
 	}
 
 	// Different endpoint
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl https://example.com/api/login`,
 	})
@@ -130,7 +130,7 @@ func TestWorkTracker_InjectionEndpoints(t *testing.T) {
 	state := NewScanState()
 
 	// SQLi on /api/users — realistic curl with injection in data flag
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -d "id=1' or 1=1--" https://target.com/api/users`,
 	})
@@ -139,7 +139,7 @@ func TestWorkTracker_InjectionEndpoints(t *testing.T) {
 	}
 
 	// XSS on /search — realistic curl with script in parameter
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -d "q=<script>alert(1)</script>" https://target.com/search`,
 	})
@@ -151,32 +151,32 @@ func TestWorkTracker_InjectionEndpoints(t *testing.T) {
 func TestWorkTracker_AccessControlEndpoints(t *testing.T) {
 	state := NewScanState()
 
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl https://target.com/api/user/1`,
 	})
-	if len(state.AccessControlEndpoints) != 1 {
-		t.Errorf("Expected 1 access control endpoint, got %d", len(state.AccessControlEndpoints))
+	if len(state.AccessControlEndpoints) != 0 {
+		t.Errorf("one object is no access control test, got %d", len(state.AccessControlEndpoints))
 	}
 
 	// Part 17: a bare GET of /admin with an X-Forwarded-For header is a
 	// normal request, not authorization coverage — it must NOT count.
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -H "x-forwarded-for: 127.0.0.1" https://target.com/admin/dashboard`,
 	})
-	if len(state.AccessControlEndpoints) != 1 {
+	if len(state.AccessControlEndpoints) != 0 {
 		t.Errorf("URL-only admin request must not count as access-control coverage, got %d", len(state.AccessControlEndpoints))
 	}
 
 	// A genuine boundary-crossing probe (method swap on the admin surface)
 	// does count.
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -X PUT -d "role=admin" https://target.com/admin/dashboard`,
 	})
-	if len(state.AccessControlEndpoints) != 2 {
-		t.Errorf("Expected 2 access control endpoints, got %d", len(state.AccessControlEndpoints))
+	if len(state.AccessControlEndpoints) != 1 {
+		t.Errorf("Expected 1 access control endpoint, got %d", len(state.AccessControlEndpoints))
 	}
 }
 
@@ -184,7 +184,7 @@ func TestWorkTracker_VulnClassTracking(t *testing.T) {
 	state := NewScanState()
 
 	// SSTI
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "https://target.com/search?q={{7*7}}"`,
 	})
@@ -193,7 +193,7 @@ func TestWorkTracker_VulnClassTracking(t *testing.T) {
 	}
 
 	// CRLF
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "https://target.com/redirect?url=%0d%0aInjected-Header:true"`,
 	})
@@ -202,7 +202,7 @@ func TestWorkTracker_VulnClassTracking(t *testing.T) {
 	}
 
 	// Command injection
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "https://target.com/ping?host=127.0.0.1; id"`,
 	})
@@ -211,7 +211,7 @@ func TestWorkTracker_VulnClassTracking(t *testing.T) {
 	}
 
 	// Path traversal
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "https://target.com/file?path=../../../etc/passwd"`,
 	})
@@ -220,7 +220,7 @@ func TestWorkTracker_VulnClassTracking(t *testing.T) {
 	}
 
 	// SSRF
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "https://target.com/proxy?url=http://169.254.169.254/latest"`,
 	})
@@ -241,7 +241,7 @@ func TestWorkTracker_PythonActionVulnTracking(t *testing.T) {
 	state := NewScanState()
 
 	// Python code with SSTI and CRLF payloads
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "python_action",
 		"code":      `import requests; r = requests.get("https://target.com/search?q={{7*7}}")`,
 	})
@@ -249,7 +249,7 @@ func TestWorkTracker_PythonActionVulnTracking(t *testing.T) {
 		t.Error("SSTI should be detected from python_action code")
 	}
 
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "python_action",
 		"code":      `r = requests.get("https://target.com/r?url=%0d%0aX-Injected:true")`,
 	})
@@ -260,11 +260,11 @@ func TestWorkTracker_PythonActionVulnTracking(t *testing.T) {
 
 func TestWorkTracker_KeepsEndpointClassPairsSeparate(t *testing.T) {
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl -d "id=1' or 1=1--" https://target.com/api/users`,
 	})
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl https://target.com/api/leads`,
 	})
@@ -282,7 +282,7 @@ func TestWorkTracker_KeepsEndpointClassPairsSeparate(t *testing.T) {
 
 func TestWorkTracker_LocalTargetIsNotAutomaticallySSRF(t *testing.T) {
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl http://127.0.0.1:5001/api/users`,
 	})
@@ -290,7 +290,7 @@ func TestWorkTracker_LocalTargetIsNotAutomaticallySSRF(t *testing.T) {
 		t.Error("a loopback benchmark target by itself must not count as an SSRF probe")
 	}
 
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl "http://127.0.0.1:5001/proxy?url=http://localhost/admin"`,
 	})
@@ -301,21 +301,21 @@ func TestWorkTracker_LocalTargetIsNotAutomaticallySSRF(t *testing.T) {
 
 func TestWorkTracker_TracksNativeHTTPAndVerifierTools(t *testing.T) {
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "http_request",
 		"url":       "https://target.com/login",
 		"method":    "POST",
 		"body":      "username=admin' or 1=1--",
 	})
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "verify_ssti",
 		"url":       "https://target.com/render?name=test",
 	})
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "authz_matrix",
 		"url":       "https://target.com/api/orders/42",
 	})
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "browser_action",
 		"command":   "verify_xss",
 		"url":       "https://target.com/search?q=test",
@@ -338,12 +338,12 @@ func TestWorkTracker_TracksNativeHTTPAndVerifierTools(t *testing.T) {
 
 func TestWorkTracker_CountsMeaningfulSecurityActions(t *testing.T) {
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{"tool_name": "terminal_execute", "command": "echo done"})
-	hookWorkTracker(state, map[string]string{"tool_name": "browser_action", "command": "snapshot"})
+	trackCall(state, map[string]string{"tool_name": "terminal_execute", "command": "echo done"})
+	trackCall(state, map[string]string{"tool_name": "browser_action", "command": "snapshot"})
 	if state.MeaningfulTestCalls != 0 {
 		t.Fatalf("no-op and observation-only calls should not satisfy specialist work, got %d", state.MeaningfulTestCalls)
 	}
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "verify_sqli",
 		"url":       "https://target.com/login",
 	})
@@ -367,8 +367,14 @@ func TestDefaultHooksTrackWorkOnlyAfterGuardsPass(t *testing.T) {
 	}
 
 	registry.Fire(OnToolExecute, state, args)
-	if state.MeaningfulTestCalls != 1 || !endpointTestedForClass(state, "/api/users", "sqli") {
-		t.Fatal("an accepted execution attempt should record meaningful exact coverage")
+	if state.MeaningfulTestCalls != 1 || endpointTestedForClass(state, "/api/users", "sqli") {
+		t.Fatal("an accepted call is an attempt; it counts as coverage once the target answered")
+	}
+
+	args["output"] = "HTTP/1.1 200 OK"
+	registry.Fire(OnToolResult, state, args)
+	if !endpointTestedForClass(state, "/api/users", "sqli") {
+		t.Fatal("an answered test should record exact coverage")
 	}
 }
 
@@ -399,7 +405,7 @@ func TestWorkTracker_EndpointInventory(t *testing.T) {
 	state := NewScanState()
 
 	// Non-inventory note — no keywords at all
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "add_note",
 		"key":       "waf_info",
 		"value":     "Target uses CloudFlare WAF",
@@ -409,7 +415,7 @@ func TestWorkTracker_EndpointInventory(t *testing.T) {
 	}
 
 	// False positive — keyword in key but only 1 path-like token (too few)
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "add_note",
 		"key":       "discovery_notes",
 		"value":     "Discovered that the WAF blocks /api calls",
@@ -419,7 +425,7 @@ func TestWorkTracker_EndpointInventory(t *testing.T) {
 	}
 
 	// Real inventory note — keyword + 3 path-like tokens
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "add_note",
 		"key":       "endpoint_inventory",
 		"value":     "## Discovered Endpoints\n- /api/users\n- /api/login\n- /admin/dashboard",
@@ -430,7 +436,7 @@ func TestWorkTracker_EndpointInventory(t *testing.T) {
 
 	// Reset and test multi-line fallback (3+ lines)
 	state2 := NewScanState()
-	hookWorkTracker(state2, map[string]string{
+	trackCall(state2, map[string]string{
 		"tool_name": "add_note",
 		"key":       "endpoints",
 		"value":     "Discovered endpoints:\n/page1\n/page2\n/page3\n/page4",
@@ -441,7 +447,7 @@ func TestWorkTracker_EndpointInventory(t *testing.T) {
 
 	// Regression test: vanhack-style note the old check rejected
 	state3 := NewScanState()
-	hookWorkTracker(state3, map[string]string{
+	trackCall(state3, map[string]string{
 		"tool_name": "add_note",
 		"key":       "endpoint_inventory",
 		"value":     "Discovered Endpoints:\n- /api/candidates (VULNERABLE - unauthenticated access)\n- /api/jobs (public job listings)\n- /api/testimonials (public)\n- /api/candidate-stories\n- /v1/auth/refreshtoken",
@@ -805,7 +811,7 @@ func TestFinishGatekeeper_ProfessionalPlanRequiresWordlistDirbust(t *testing.T) 
 // A command string alone must never satisfy content discovery.
 func TestHookWorkTrackerTracksWordlistUsage(t *testing.T) {
 	state := NewScanState()
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   "ffuf -u https://example.test/FUZZ -mc 200",
 	})
@@ -832,7 +838,7 @@ func TestHookWorkTrackerTracksWordlistUsage(t *testing.T) {
 		t.Fatal("ffuf without -w must not count as a wordlist pass")
 	}
 
-	hookWorkTracker(state, map[string]string{
+	trackCall(state, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   "ffuf -w /usr/share/wordlists/common.txt -u https://example.test/FUZZ -mc 200 -maxtime 90",
 	})
@@ -961,7 +967,7 @@ func TestOASTProbeCoverageIsSharedAcrossDelegatedAgents(t *testing.T) {
 
 	child := NewScanState()
 	child.ScanContextID = contextID
-	hookWorkTracker(child, map[string]string{
+	trackCall(child, map[string]string{
 		"tool_name": "terminal_execute",
 		"command":   `curl --max-redirs 0 "https://target.example/webhook?url=https://fresh-token.oast.me/probe"`,
 	})
@@ -977,7 +983,7 @@ func TestOASTProbeCoverageIsSharedAcrossDelegatedAgents(t *testing.T) {
 
 	generateOnly := NewScanState()
 	generateOnly.ScanContextID = "unregistered-oast-context"
-	hookWorkTracker(generateOnly, map[string]string{
+	trackCall(generateOnly, map[string]string{
 		"tool_name": "oob_callback",
 		"action":    "generate",
 	})
@@ -1771,7 +1777,7 @@ func TestDelegationCoordinatorSkipsDiscoveryAndExistingDelegation(t *testing.T) 
 	}
 
 	state.DiscoveryMode = false
-	hookWorkTracker(state, map[string]string{"tool_name": "spawn_agent", "name": "authz", "task": "test role boundaries"})
+	trackCall(state, map[string]string{"tool_name": "spawn_agent", "name": "authz", "task": "test role boundaries"})
 	if !state.DelegationAttempted {
 		t.Fatal("spawn_agent call did not mark delegation attempted")
 	}
@@ -1796,7 +1802,7 @@ func TestDelegationCoordinatorRetriesMalformedSpawnWithoutLooping(t *testing.T) 
 		t.Fatal("expected initial delegation nudge")
 	}
 	// Missing task is the exact malformed call observed in the real run.
-	hookWorkTracker(state, map[string]string{"tool_name": "spawn_agent", "name": "authz"})
+	trackCall(state, map[string]string{"tool_name": "spawn_agent", "name": "authz"})
 	if state.DelegationAttempted {
 		t.Fatal("malformed spawn must not count as a successful delegation attempt")
 	}

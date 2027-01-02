@@ -15,7 +15,10 @@ func newBoundedContextAgent(t *testing.T, enabled bool) (*Agent, *scanctx.ScanCo
 	cfg := &config.Config{BoundedContext: enabled}
 	sctx := scanctx.New("bounded-ctx-test", t.TempDir())
 	scanctx.Activate(sctx)
-	t.Cleanup(sctx.Close)
+	t.Cleanup(func() {
+		sctx.Close()
+		scanctx.Deactivate(sctx.ID)
+	})
 	a := NewAgent(cfg, "test", make(chan Event, 8), scopeguard.Config{}, sctx)
 	return a, sctx
 }
