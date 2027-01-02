@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -90,9 +91,7 @@ func (a *Agent) authzMatrixTool(args map[string]string) (tools.Result, error) {
 			if !ok {
 				return tools.Result{Error: "invalid headers JSON: " + err.Error()}, nil
 			}
-			for k, v := range rec {
-				extra[k] = v
-			}
+			maps.Copy(extra, rec)
 		} else {
 			for k, v := range m {
 				extra[k] = fmt.Sprint(v)
@@ -497,10 +496,7 @@ func bodiesEquivalent(a, b []byte) bool {
 	if diff < 0 {
 		diff = -diff
 	}
-	maxLen := la
-	if lb > maxLen {
-		maxLen = lb
-	}
+	maxLen := max(lb, la)
 	return float64(diff)/float64(maxLen) < 0.03
 }
 
@@ -511,12 +507,8 @@ func mergeHeaders(extra, creds map[string]string) map[string]string {
 		return nil
 	}
 	out := make(map[string]string, len(extra)+len(creds))
-	for k, v := range extra {
-		out[k] = v
-	}
-	for k, v := range creds {
-		out[k] = v
-	}
+	maps.Copy(out, extra)
+	maps.Copy(out, creds)
 	return out
 }
 

@@ -74,9 +74,7 @@ func (s *Server) saveQueueStateDurable(idx int, req ScanRequest, progress ...que
 
 	// Capture live instance counters
 	if req.InstanceID != "" {
-		s.instancesMu.RLock()
-		inst := s.instances[req.InstanceID]
-		s.instancesMu.RUnlock()
+		inst := s.instance(req.InstanceID)
 		if inst != nil {
 			inst.mu.RLock()
 			state.Iterations = inst.Iterations
@@ -531,13 +529,18 @@ func isInterruptedInstanceStatus(status string) bool {
 	return status == "paused" || status == "stopped"
 }
 
+// instance returns the live scan instance with this ID, or nil.
+func (s *Server) instance(id string) *ScanInstance {
+	s.instancesMu.RLock()
+	defer s.instancesMu.RUnlock()
+	return s.instances[id]
+}
+
 func (s *Server) instanceRunStatus(instanceID string) (string, string) {
 	if instanceID == "" {
 		return "", ""
 	}
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	if inst == nil {
 		return "", ""
 	}
@@ -568,9 +571,7 @@ func (s *Server) instanceInterrupted(instanceID string) bool {
 	if instanceID == "" {
 		return false
 	}
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	// A missing instance means it was DELETED mid-run (DELETE /api/scans/{id}).
 	// runMultiScan registers the instance in the map before any target is
 	// scanned and never removes it on normal completion, so "not in the map"

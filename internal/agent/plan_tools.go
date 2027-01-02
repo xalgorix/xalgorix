@@ -139,7 +139,7 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 	// update_plan call.
 	represented := map[string]bool{}
 	for _, t := range plan.Tasks {
-		if c := normalizeCoverageClass(t.VulnClass); c != "" {
+		if c := CanonicalVulnClassID(t.VulnClass); c != "" {
 			represented[c] = true
 		}
 	}
@@ -245,10 +245,10 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 	// naming scheme and call it "test-idor". Resolve a missing test-* id to a
 	// unique task with the same canonical class instead of wasting a turn.
 	if t == nil && strings.HasPrefix(id, "test-") {
-		class := normalizeCoverageClass(strings.TrimPrefix(id, "test-"))
+		class := CanonicalVulnClassID(strings.TrimPrefix(id, "test-"))
 		var match *Task
 		for _, candidate := range plan.Tasks {
-			if class == "" || normalizeCoverageClass(candidate.VulnClass) != class {
+			if class == "" || CanonicalVulnClassID(candidate.VulnClass) != class {
 				continue
 			}
 			if match != nil {

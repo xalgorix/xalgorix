@@ -217,7 +217,7 @@ func TestRunShellShowsCurlFailuresButNotClosedReaders(t *testing.T) {
 		"curl -s " + srv.URL + "/ | head -5",
 		"curl -s " + srv.URL + "/ | grep -m1 -o AAAA",
 	} {
-		out, _ := runShellInternal(sc.ID, command)
+		out, _ := runShellWithContext(sc.ID, command)
 		if strings.Contains(out, "curl: (") {
 			t.Errorf("%s: a request that worked shows a curl error:\n%s", command, out)
 		}
@@ -232,7 +232,7 @@ func TestRunShellShowsCurlFailuresButNotClosedReaders(t *testing.T) {
 	}
 	refused := "http://" + ln.Addr().String() + "/"
 	_ = ln.Close()
-	out, _ := runShellInternal(sc.ID, "curl -s "+refused)
+	out, _ := runShellWithContext(sc.ID, "curl -s "+refused)
 	if !strings.Contains(out, "curl: (7)") {
 		t.Fatalf("a refused silent request shows no curl error:\n%s", out)
 	}

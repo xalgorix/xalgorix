@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,13 +58,7 @@ func TestPreLaunch_AllCommands(t *testing.T) {
 func TestWellKnownBrowserPathsIncludeGoogleChrome(t *testing.T) {
 	paths := wellKnownBrowserPaths()
 	for _, want := range []string{"/usr/bin/chrome", "/opt/google/chrome/chrome"} {
-		found := false
-		for _, p := range paths {
-			if p == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(paths, want)
 		if !found {
 			t.Errorf("wellKnownBrowserPaths() must include %q so Google Chrome installs are used; got %v", want, paths)
 		}

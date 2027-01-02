@@ -387,10 +387,7 @@ func (a *Agent) execVerifierToolGuarded(vreg *tools.Registry, name string, args 
 		resultCh <- res
 	}()
 
-	timeout := a.hardTimeoutFor(name)
-	if remaining < timeout {
-		timeout = remaining
-	}
+	timeout := min(remaining, a.hardTimeoutFor(name))
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()

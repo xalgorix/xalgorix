@@ -201,8 +201,8 @@ func parseSkillFrontmatter(content string) (string, string) {
 			}
 			inDesc = false
 		}
-		if strings.HasPrefix(raw, "description:") {
-			v := strings.TrimSpace(strings.TrimPrefix(raw, "description:"))
+		if after, ok := strings.CutPrefix(raw, "description:"); ok {
+			v := strings.TrimSpace(after)
 			if v != "" {
 				descParts = append(descParts, v)
 			}

@@ -25,33 +25,34 @@ import (
 // wrapper is a drop-in replacement for the concrete type.
 type reportPDF struct {
 	*fpdf.Fpdf
+	language  string // output language of the labels
 	cjkFamily string
 }
 
 // SetFont shadows (*fpdf.Fpdf).SetFont. In CJK mode the embedded TrueType font
 // is regular-weight only, so bold/italic styling is dropped in exchange for
 // correct glyph coverage — legible localized text beats a missing glyph.
-func (p *reportPDF) SetFont(family, style string, size float64) {
-	if p.cjkFamily != "" {
-		p.Fpdf.SetFont(p.cjkFamily, "", size)
+func (pdf *reportPDF) SetFont(family, style string, size float64) {
+	if pdf.cjkFamily != "" {
+		pdf.Fpdf.SetFont(pdf.cjkFamily, "", size)
 		return
 	}
-	p.Fpdf.SetFont(family, style, size)
+	pdf.Fpdf.SetFont(family, style, size)
 }
 
 // MultiCell shadows (*fpdf.Fpdf).MultiCell, which breaks lines at Chinese
 // characters as if they were spaces and so drops one at every break. In CJK
 // mode the text is broken into lines before fpdf sees it.
-func (p *reportPDF) MultiCell(w, h float64, txtStr, borderStr, alignStr string, fill bool) {
-	if p.cjkFamily != "" {
-		txtStr = strings.Join(p.wrap(txtStr, w), "\n")
+func (pdf *reportPDF) MultiCell(w, h float64, txtStr, borderStr, alignStr string, fill bool) {
+	if pdf.cjkFamily != "" {
+		txtStr = strings.Join(pdf.wrap(txtStr, w), "\n")
 	}
-	p.Fpdf.MultiCell(w, h, txtStr, borderStr, alignStr, fill)
+	pdf.Fpdf.MultiCell(w, h, txtStr, borderStr, alignStr, fill)
 }
 
 // wrap breaks text into the lines of a cell of width w, in the current font.
-func (p *reportPDF) wrap(text string, w float64) []string {
-	return reporting.WrapText(p.GetStringWidth, text, w-2*p.GetCellMargin(), 0)
+func (pdf *reportPDF) wrap(text string, w float64) []string {
+	return reporting.WrapText(pdf.GetStringWidth, text, w-2*pdf.GetCellMargin(), 0)
 }
 
 // reportCJKFontFamily is the internal family name used for the embedded font.
@@ -144,7 +145,7 @@ func fileExt(path string) string {
 // falls back to the core-font path (cjkFamily stays empty).
 func newReportPDF(language string) *reportPDF {
 	base := fpdf.New("P", "mm", "A4", "")
-	pdf := &reportPDF{Fpdf: base}
+	pdf := &reportPDF{Fpdf: base, language: language}
 
 	if !languageNeedsEmbeddedFont(language) {
 		return pdf

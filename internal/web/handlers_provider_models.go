@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,13 +76,11 @@ func (s *Server) activeConfigTargetsProvider(providerID string) bool {
 }
 
 func (s *Server) modelDiscoveryConfig(r *http.Request, entry providers.Entry) (providers.Entry, string, string, error) {
-	for _, method := range entry.AuthMethods {
-		if method == "none" {
-			if s.activeConfigTargetsProvider(entry.ID) && strings.TrimSpace(s.cfg.APIBase) != "" {
-				entry.BaseURL = strings.TrimSpace(s.cfg.APIBase)
-			}
-			return entry, "", "", nil
+	if slices.Contains(entry.AuthMethods, "none") {
+		if s.activeConfigTargetsProvider(entry.ID) && strings.TrimSpace(s.cfg.APIBase) != "" {
+			entry.BaseURL = strings.TrimSpace(s.cfg.APIBase)
 		}
+		return entry, "", "", nil
 	}
 	key := strings.TrimSpace(r.URL.Query().Get("profile"))
 	if key != "" {
@@ -257,13 +256,7 @@ func parseDiscoveredModels(headerStyle string, body []byte) ([]string, error) {
 	}
 	for _, model := range payload.Models {
 		if headerStyle == "gemini" && len(model.SupportedGenerationMethods) > 0 {
-			supported := false
-			for _, method := range model.SupportedGenerationMethods {
-				if method == "generateContent" {
-					supported = true
-					break
-				}
-			}
+			supported := slices.Contains(model.SupportedGenerationMethods, "generateContent")
 			if !supported {
 				continue
 			}

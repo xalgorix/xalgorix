@@ -1,6 +1,9 @@
 package har
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 const sampleHAR = `{"log":{"entries":[
  {"request":{"method":"GET","url":"https://app.example.com/api/orders?id=42","headers":[{"name":"Authorization","value":"Bearer TOKEN"},{"name":"Accept","value":"*/*"}],"queryString":[{"name":"id","value":"42"}],"cookies":[{"name":"session","value":"abc"}]}},
@@ -71,10 +74,5 @@ func TestParseRejectsEmpty(t *testing.T) {
 }
 
 func hasParam(ps []string, want string) bool {
-	for _, p := range ps {
-		if p == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ps, want)
 }

@@ -278,10 +278,10 @@ func RoutingProviderID(model, explicitProvider, apiBase string) string {
 func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, keptPrefix string) {
 	explicit := strings.ToLower(strings.TrimSpace(explicitProvider))
 	prefixProvider, bareModel := "", model
-	if idx := strings.Index(model, "/"); idx >= 0 {
-		candidate := strings.ToLower(model[:idx])
+	if before, after, ok := strings.Cut(model, "/"); ok {
+		candidate := strings.ToLower(before)
 		if isKnownProvider(candidate) {
-			prefixProvider, bareModel = candidate, model[idx+1:]
+			prefixProvider, bareModel = candidate, after
 		}
 	}
 	// A base URL on OpenRouter's own API selects OpenRouter. Its model IDs
@@ -506,10 +506,7 @@ func NewClient(cfg *config.Config, opts ...Option) *Client {
 	// honored. A non-positive RPS leaves rateLimiter nil so chatWithRetry
 	// skips the wait (matching legacy behavior).
 	if cfg != nil && cfg.RateLimitRPS > 0 {
-		burst := cfg.RateLimitBurst
-		if burst < 1 {
-			burst = 1
-		}
+		burst := max(cfg.RateLimitBurst, 1)
 		c.rateLimiter = rate.NewLimiter(rate.Limit(cfg.RateLimitRPS), burst)
 	}
 	// Build the API-key pool rotator from XALGORIX_API_KEY +
@@ -1585,10 +1582,7 @@ func (c *Client) buildAnthropicSystem(systemPrompt string) any {
 // attempt that succeeded. Using an out-parameter instead of a fourth return
 // value keeps the fourteen error paths below untouched.
 func (c *Client) chatWithRetry(messages []Message, tools []ToolDefinition, callsOut *[]ToolCall) (string, *TokenUsage, error) {
-	maxRetries := c.cfg.LLMMaxRetries
-	if maxRetries < 3 {
-		maxRetries = 3
-	}
+	maxRetries := max(c.cfg.LLMMaxRetries, 3)
 	var lastErr error
 
 	for attempt := range maxRetries {

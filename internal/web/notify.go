@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -69,12 +70,7 @@ func webhookIPBlocked(ip net.IP) bool {
 	if ip.To4() == nil && len(ip) == net.IPv6len && !ip.IsLoopback() && bytes.Equal(ip[:12], make([]byte, 12)) {
 		return true
 	}
-	for _, m := range cloudMetadataIPs {
-		if ip.Equal(m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(cloudMetadataIPs, ip.Equal)
 }
 
 // isOperatorWebhook reports whether webhook is the operator-configured global

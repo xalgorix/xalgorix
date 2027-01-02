@@ -36,6 +36,7 @@ package scopeguard
 import (
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -102,12 +103,7 @@ func (c Config) loopbackPortAllowed(hostPort string) bool {
 	if err != nil || pn == c.Port {
 		return false
 	}
-	for _, ap := range c.AllowLoopbackPorts {
-		if ap == pn {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.AllowLoopbackPorts, pn)
 }
 
 // schemeDefaultPort returns the well-known default port for a URL scheme, so a

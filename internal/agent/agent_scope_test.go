@@ -3,8 +3,10 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -369,13 +371,7 @@ func TestExtractHostsFromArgs_UserinfoForm(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			hosts := extractHostsFromArgs(tc.args)
-			found := false
-			for _, h := range hosts {
-				if h == tc.want {
-					found = true
-					break
-				}
-			}
+			found := slices.Contains(hosts, tc.want)
 			if !found {
 				t.Errorf("extractHostsFromArgs(%v) = %v, missing %q", tc.args, hosts, tc.want)
 			}
@@ -788,9 +784,7 @@ func shapeIntoCommand(toolName, payload string) string {
 // pre- and post-call maps byte-identically.
 func cloneArgs(args map[string]string) map[string]string {
 	out := make(map[string]string, len(args))
-	for k, v := range args {
-		out[k] = v
-	}
+	maps.Copy(out, args)
 	return out
 }
 

@@ -31,6 +31,7 @@ import (
 	"context"
 	"net/http"
 	url2 "net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -260,12 +261,7 @@ func explicitLegacyProvider(cfg *config.Config) bool {
 }
 
 func providerAllowsNoAuth(entry providers.Entry) bool {
-	for _, method := range entry.AuthMethods {
-		if method == "none" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(entry.AuthMethods, "none")
 }
 
 func modelForProvider(model, provider string) string {

@@ -34,6 +34,7 @@ package agent
 // Each test below documents which production lines it mirrors.
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
@@ -155,9 +156,7 @@ func captureTool(t *testing.T, a *Agent, toolName string) *map[string]string {
 	wrapped.Execute = func(args map[string]string) (tools.Result, error) {
 		// Copy on capture so a later mutation of the caller's map
 		// can't retroactively change what the test observes.
-		for k, v := range args {
-			captured[k] = v
-		}
+		maps.Copy(captured, args)
 		return tools.Result{Output: "captured-by-test"}, nil
 	}
 	a.registry.Register(&wrapped)

@@ -254,7 +254,7 @@ func TestRunShellCurlInSubshellAndAfterEndOfOptions(t *testing.T) {
 			continue
 		}
 		hits.Store(0)
-		out, _ := runShellInternal(sc.ID, command)
+		out, _ := runShellWithContext(sc.ID, command)
 		if !strings.Contains(out, "PONG-BODY") {
 			t.Errorf("%s: body missing from output:\n%s", command, out)
 		}

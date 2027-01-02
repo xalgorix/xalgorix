@@ -7,12 +7,12 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/xalgord/xalgorix/v4/internal/agent"
-	"github.com/xalgord/xalgorix/v4/internal/llm"
 	"github.com/xalgord/xalgorix/v4/internal/methodology"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 	"github.com/xalgord/xalgorix/v4/internal/scopeguard"
@@ -182,27 +182,71 @@ func (s *Server) registerSessionAgent(sess *scanSession, sctx *scanctx.ScanConte
 // executeScanSession runs a single scan in complete isolation.
 // It NEVER panics upward — all panics are caught and logged.
 func (s *Server) executeScanSession(sess *scanSession) {
-	// IRONCLAD: This function NEVER panics upward.
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[CRITICAL] scanSession %s panicked: %v\n%s", sess.id, r, debug.Stack())
-			if sess.instanceID != "" {
-				s.broadcastToInstance(sess.instanceID, WSEvent{Type: "error", Content: fmt.Sprintf("⛔ Scan %s crashed: %v — continuing", sess.target, r)})
-			} else {
-				s.broadcast(WSEvent{Type: "error", Content: fmt.Sprintf("⛔ Scan %s crashed: %v — continuing", sess.target, r)})
-			}
+			s.broadcastSession(sess, WSEvent{Type: "error", Content: fmt.Sprintf("⛔ Scan %s crashed: %v — continuing", sess.target, r)})
 		}
 		// ALWAYS clean up, whether normal exit or panic
 		sess.cleanup()
 	}()
 
-	// 0. Create and activate a per-session ScanContext for isolation.
-	//    This must happen BEFORE any tool state is touched.
+	openSessionState(sess)
+	s.createSessionAgent(sess)
+	if !s.registerSessionAgent(sess, sess.sctx, sess.agent) {
+		// Exact stop, deletion, or parent cancellation won before admission.
+		// Stop-before-Run is safe because Agent.Run checks the stopped flag before
+		// preparing source or touching the target.
+		sess.agent.Stop()
+		return
+	}
+	if !s.openSessionRecord(sess) {
+		sess.agent.Stop()
+		return
+	}
+	s.runSessionAgent(sess)
+
+	if status, stopReason := s.instanceRunStatus(sess.instanceID); isInterruptedInstanceStatus(status) {
+		// NOTE: in-memory→record merge and child→parent reporting merge
+		// are deferred to sess.cleanup() (Wave C 4.2) so they survive an
+		// agent panic. The deferred path is idempotent: merge dedups by
+		// vuln summary key and MergeVulnsToContext skips ID/semantic
+		// duplicates, so the success path merges exactly once.
+		sess.record.end(status, stopReason)
+		s.saveScanRecordTo(sess.record, sess.scanDir)
+		return
+	}
+	if isProviderPauseReason(sess.abortReason) {
+		s.pauseSession(sess)
+		return
+	}
+	if s.failAbortedSession(sess) {
+		return
+	}
+
+	completed := s.finalizeScanSessionRecord(sess)
+	// Token diagnostics: persist the aggregate summary and log the
+	// [token-analysis] completion line (observability only; no sensitive
+	// content). They finalize for an interrupted session too, so the summary
+	// reflects the aborted run.
+	s.finalizeTokenUsage(sess)
+	if completed && sess.genReport {
+		s.deliverReport(sess) // always, even for clean scans
+	}
+}
+
+// openSessionState creates the session's ScanContext and points notes, ledger,
+// terminal and browser at the scan directory. It must run BEFORE any tool state
+// is touched. A resumed session gets its saved notes and ledger back.
+func openSessionState(sess *scanSession) {
 	sctx := scanctx.New(sess.id, sess.scanDir)
 	// Resume continuity: reload compact per-request token records persisted
 	// before a restart so attribution aggregates continue across restarts.
 	sctx.Tokens.LoadPersisted()
 	scanctx.Activate(sctx)
+	// The instance learns about the context only together with the agent, in
+	// registerSessionAgent; publishing it earlier would reopen a
+	// stop-before-agent race.
 	sess.sctx = sctx
 	log.Printf("[scanctx] Activated context %s for target %s (dir=%s)", sctx.ID, sess.target, sess.scanDir)
 
@@ -212,11 +256,6 @@ func (s *Server) executeScanSession(sess *scanSession) {
 	if sess.parentReportingCtxID != "" {
 		reporting.SetParentContext(sctx.ID, sess.parentReportingCtxID)
 	}
-
-	// Parent instance publication happens atomically with agent admission below;
-	// publishing the context earlier would reopen a stop-before-agent race.
-
-	// 1. Reset per-context state if requested (context-aware)
 	if sess.resetState {
 		func() {
 			defer logRecover("session.resetContextState")
@@ -225,59 +264,52 @@ func (s *Server) executeScanSession(sess *scanSession) {
 		}()
 	}
 
-	// 1b. Configure notes disk persistence → saves notes.json in scan directory
 	notes.SetPersistPathForContext(sctx.ID, sess.scanDir)
-	if !sess.resetState {
-		// Resume scenario: load previously saved notes from disk
-		if _, err := notes.LoadFromDiskForContext(sctx.ID); err != nil {
-			// A failed restore must be visible, not silently equal to an empty
-			// note set: the resumed session would proceed without the durable
-			// notes its predecessor saved. Absent snapshots (fresh context) and
-			// corrupt snapshots are logged distinctly.
-			if errors.Is(err, os.ErrNotExist) {
-				log.Printf("[RESUME] %s: expected notes snapshot is absent (fresh context or cleared scan dir) — continuing without restored notes", sctx.ID)
-			} else {
-				log.Printf("[RESUME] %s: %v — continuing with in-memory notes only", sctx.ID, err)
-			}
-		}
-	}
-
-	// 1c. Configure hypothesis/evidence ledger persistence → ledger.json.
-	// The ledger lives on the ScanContext and is shared by the coordinator and
-	// every delegated specialist, so persisting it makes the whole hypothesis
-	// graph durable across restart/resume (not just findings and notes).
+	// The ledger is shared by the coordinator and every delegated specialist, so
+	// persisting it makes the whole hypothesis graph durable across a restart,
+	// not just findings and notes.
 	sctx.Ledger.SetPersistPath(sess.scanDir)
 	if sess.resetState {
 		sctx.Ledger.Reset()
 	} else {
-		// Resume scenario: reload the durable hypothesis/evidence graph.
+		restoreSessionNotes(sctx.ID)
 		sctx.Ledger.LoadFromDisk()
 	}
-
-	// 2. Set working directory (context-aware)
 	sctx.Terminal.SetWorkDir(sess.scanDir)
 	sctx.Browser.SetSessionPath(sess.scanDir)
+}
 
-	// 3. Create agent with session's config AND ScanContext.
-	// When the per-scan code path supplied a pre-resolved llm.Client
-	// (B1: provider_profile-aware endpoint), thread it through
-	// agent.WithLLMClient so the agent's outbound traffic actually
-	// uses the operator's chosen credentials. A nil llmClient falls
-	// back to the agent's default llm.NewClient(cfg) construction,
-	// preserving the legacy behavior for tests / CLI / call sites
-	// that have not opted in.
-	events := make(chan agent.Event, 512)
-	sess.events = events
-	agentOpts := []any{sctx}
-	if sess.llmClient != nil {
-		agentOpts = append(agentOpts, agent.WithLLMClient(sess.llmClient))
+// restoreSessionNotes loads the notes a resumed session saved. A failed restore
+// must be visible, not silently equal to an empty note set: the session would
+// proceed without the durable notes its predecessor saved. Absent snapshots
+// (fresh context) and corrupt snapshots are logged distinctly.
+func restoreSessionNotes(contextID string) {
+	_, err := notes.LoadFromDiskForContext(contextID)
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
+		log.Printf("[RESUME] %s: expected notes snapshot is absent (fresh context or cleared scan dir) — continuing without restored notes", contextID)
+	default:
+		log.Printf("[RESUME] %s: %v — continuing with in-memory notes only", contextID, err)
 	}
-	agnt := agent.NewAgent(sess.cfg, "XalgorixAgent", events, scopeguard.Config{
+}
+
+// createSessionAgent builds the agent with the session's config and context.
+func (s *Server) createSessionAgent(sess *scanSession) {
+	sess.events = make(chan agent.Event, 512)
+	opts := []any{sess.sctx}
+	// A per-scan provider profile comes with its own client, so the traffic uses
+	// the operator's chosen credentials. Without one the agent builds its
+	// default client from the config.
+	if sess.llmClient != nil {
+		opts = append(opts, agent.WithLLMClient(sess.llmClient))
+	}
+	agnt := agent.NewAgent(sess.cfg, "XalgorixAgent", sess.events, scopeguard.Config{
 		BindAddr:           s.cfg.BindAddr,
 		Port:               s.port,
 		AllowLoopbackPorts: sess.allowLoopbackPorts,
 		AllowLocalTargets:  s.cfg.AllowLocalTargets,
-	}, agentOpts...)
+	}, opts...)
 	agnt.SetPhaseRestrictions(sess.phases)
 	agnt.SetActivityPolicy(sess.reconMode, sess.scanIntensity, []string{sess.target, sess.parentTarget})
 	if sess.discoveryMode || methodology.IsReconReportOnlySelection(sess.phases) {
@@ -288,52 +320,52 @@ func (s *Server) executeScanSession(sess *scanSession) {
 	agnt.SetSingleHostScope(sess.scanMode == "single")
 	applySessionScanInputs(agnt, sess)
 	sess.agent = agnt
-	if !s.registerSessionAgent(sess, sctx, agnt) {
-		// Exact stop, deletion, or parent cancellation won before admission.
-		// Stop-before-Run is safe because Agent.Run checks the stopped flag before
-		// preparing source or touching the target.
-		agnt.Stop()
-		return
-	}
+}
 
-	// 4. Initialize scan record. Resume paths preserve previously persisted
-	// events, vulnerabilities, counters, and sub-scan progress.
+// openSessionRecord creates or reloads the scan record. Resume paths preserve
+// previously persisted events, vulnerabilities, counters, and sub-scan
+// progress, and hand them to the agent. It reports false if the event journal
+// cannot be written.
+func (s *Server) openSessionRecord(sess *scanSession) bool {
 	sess.record = s.scanRecordForSession(sess)
 	if err := prepareScanEventJournal(sess.scanDir, sess.record, sess.resetState); err != nil {
 		sess.abortReason = "checkpoint_write_failed"
 		log.Printf("[checkpoint] event journal unavailable: %v", err)
-		agnt.Stop()
-		return
+		return false
 	}
 	s.saveScanRecordTo(sess.record, sess.scanDir)
 
-	if !sess.resetState && sess.record != nil {
-		var restoredFindings []reporting.Vulnerability
-		for _, summary := range sess.record.Vulns {
-			restoredFindings = append(restoredFindings, vulnFromSummary(summary))
+	if agnt, rec := sess.agent, sess.record; !sess.resetState && rec != nil {
+		var findings []reporting.Vulnerability
+		for _, summary := range rec.Vulns {
+			findings = append(findings, vulnFromSummary(summary))
 		}
-		agnt.SetResumeFindings(restoredFindings)
-		agnt.SetResumeBudget(sess.record.Iterations, sess.record.ToolCalls, sess.record.TotalTokens, sess.record.StartedAt)
+		agnt.SetResumeFindings(findings)
+		agnt.SetResumeBudget(rec.Iterations, rec.ToolCalls, rec.TotalTokens, rec.StartedAt)
 		// Emitted budget totals now include the already-spent lifetime.
 		sess.recordTokenOffset = 0
-		if sess.record.DelegationDeferNoted {
+		if rec.DelegationDeferNoted {
 			// The full-detail specialist-wave defer note already displayed
 			// before the restart; resumed defer notes stay compact.
 			agnt.SetDeferNoteDetailEmitted()
 		}
-		if briefing := formatResumeBriefing(sess.record, sctx.ID); briefing != "" {
+		if briefing := formatResumeBriefing(rec, sess.sctx.ID); briefing != "" {
 			agnt.SetResumeBriefing(briefing)
 		}
 	}
 
 	// Restore before selecting event baselines: the private ledger can be
 	// newer than the periodically saved record or exact instance snapshot.
-	if _, err := agnt.RestoreExecutionCheckpoint(); err == nil {
+	if _, err := sess.agent.RestoreExecutionCheckpoint(); err == nil {
 		s.initializeSessionCounters(sess)
 	}
 	s.syncSessionAdmissionClocks(sess)
+	return true
+}
 
-	// 5. Event processing goroutine — drains events and broadcasts to WebSocket
+// runSessionAgent runs the agent until it finishes or is stopped, and returns
+// once every event it sent is processed.
+func (s *Server) runSessionAgent(sess *scanSession) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -341,548 +373,169 @@ func (s *Server) executeScanSession(sess *scanSession) {
 			if r := recover(); r != nil {
 				log.Printf("[PANIC] Event processor panicked: %v — continuing\n%s", r, debug.Stack())
 			}
-		}() // never let panic escape event processor
-		for evt := range events {
+		}()
+		for evt := range sess.events {
 			s.processEvent(evt, sess)
 		}
 	}()
 
-	// 6. Build instruction with severity filter
 	instruction := sess.instruction
 	if len(sess.severityFilter) > 0 {
 		instruction = buildSeverityPrefix(sess.severityFilter) + "\n\n" + instruction
 	}
-
-	// 7. Run agent (blocks until finished or stopped). Recheck the parent after
-	// record setup; a stop racing this point either makes this check fail or
-	// observes the registered agent and sets its stopped flag before Run works.
+	// Recheck the parent after record setup; a stop racing this point either
+	// makes this check fail or observes the registered agent and sets its
+	// stopped flag before Run works.
 	if status, _ := s.instanceRunStatus(sess.instanceID); sess.instanceID != "" && status != "running" {
-		agnt.Stop()
+		sess.agent.Stop()
 	}
-	agnt.Run([]string{sess.target}, instruction)
-
-	// 8. Close events channel and wait for event processor to drain
-	close(events)
+	sess.agent.Run([]string{sess.target}, instruction)
+	close(sess.events)
 	<-done
-
-	if status, stopReason := s.instanceRunStatus(sess.instanceID); isInterruptedInstanceStatus(status) {
-		sess.record.Status = status
-		sess.record.StopReason = stopReason
-		sess.record.FinishedAt = time.Now().Format(time.RFC3339)
-		// NOTE: in-memory→record merge and child→parent reporting merge
-		// are deferred to sess.cleanup() (Wave C 4.2) so they survive an
-		// agent panic. The deferred path is idempotent: merge dedups by
-		// vuln summary key and MergeVulnsToContext skips ID/semantic
-		// duplicates, so the success path merges exactly once.
-		s.saveScanRecordTo(sess.record, sess.scanDir)
-		return
-	}
-
-	// 8a. Abnormal LLM-side pause (provider rate limit, quota exhausted, overloaded).
-	// Persist the current record, notes, ledger, iteration count, and workspace
-	// exactly as the resume machinery expects, without failing or marking finished.
-	if isProviderPauseReason(sess.abortReason) {
-		stopReason := sess.abortReason
-		if stopReason == "llm_rate_limited" {
-			stopReason = "provider_rate_limited"
-		}
-		pausedAt := time.Now().Format(time.RFC3339)
-		sess.record.Status = "paused"
-		sess.record.StopReason = stopReason
-		sess.record.FinishedAt = pausedAt
-
-		if sess.instanceID != "" {
-			s.instancesMu.RLock()
-			inst, ok := s.instances[sess.instanceID]
-			s.instancesMu.RUnlock()
-			if ok {
-				inst.mu.Lock()
-				if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
-					inst.Status = "paused"
-					inst.StopReason = stopReason
-					inst.FinishedAt = pausedAt
-					normalizeTerminalWildcardInstanceLocked(inst)
-				}
-				inst.mu.Unlock()
-			}
-		}
-
-		s.saveScanRecordTo(sess.record, sess.scanDir)
-		log.Printf("[SCAN] %s: agent paused (%s) at phase %d (%d iterations, %d tool calls); state preserved for resume",
-			sess.id, stopReason, sess.record.CurrentPhase, sess.record.Iterations, sess.record.ToolCalls)
-		return
-	}
-
-	// 8b. Abnormal LLM-side abort (agent bailed: refused tools / empty responses
-	// / repeated errors / unrecoverable failure).
-	//
-	// Distinguish two very different situations that both surface as "the model
-	// stopped calling tools":
-	//
-	//   (a) The scan already reported findings — it ran the assessment and just
-	//       failed to emit the final `finish` call, then rambled until the
-	//       no-tool guard fired. This is effectively a COMPLETION: the report
-	//       reflects real work, so record it as "finished" (and let step 10
-	//       generate the report). Failing/refunding here would throw away a real
-	//       result the customer is entitled to.
-	//
-	//   (b) The scan bailed with NOTHING to show (no findings) — a genuine
-	//       malfunction that produced no result. Record it as "failed" with a
-	//       diagnostic stop reason so it is never shown as a clean completion and
-	//       (on hosted) is refunded.
-	//
-	// For (b) we update BOTH the persisted record AND the live instance: the
-	// scan-status API (applyInstanceSnapshot) overlays the in-memory instance
-	// status over the record, and runMultiScan's deferred finalize would
-	// otherwise flip a still-"running" instance to "finished". This runs after
-	// the event processor has drained (<-done above), so there is no concurrent
-	// processEvent writer.
-	//
-	// CRITICAL: only a TOP-LEVEL single/DAST session may fail the instance on
-	// abort. A wildcard scan runs one discovery session + one session per
-	// subdomain, and they ALL share the parent instance ID. Phase 1 discovery
-	// routinely ends with a no-tool abort AFTER it has already enumerated the
-	// subdomains, and individual subdomain sessions can abort while hundreds
-	// more are still queued. Failing the instance from any of those clobbers a
-	// scan that is genuinely still running (the reported "running but marked
-	// failed" bug) and wrongly refunds it. Wildcard parent status is owned by
-	// the orchestrator (runWildcardTarget / runMultiScan), so wildcard
-	// sub-sessions fall through to the normal "finished" finalize below.
-	if sess.abortReason != "" && shouldFailInstanceOnAbort(sess.scanMode, sess.parentTarget, sess.discoveryMode) {
-		reportedVulns := 0
-		if sess.sctx != nil {
-			reportedVulns = len(reporting.GetVulnerabilitiesForContext(sess.sctx.ID))
-		}
-		producedResults := reportedVulns > 0 || len(sess.record.Vulns) > 0 || sess.record.CurrentPhase >= 20 || sess.record.ToolCalls >= 5
-		if !producedResults {
-			finishedAt := time.Now().Format(time.RFC3339)
-			sess.record.Status = "failed"
-			sess.record.StopReason = sess.abortReason
-			sess.record.FinishedAt = finishedAt
-			if sess.instanceID != "" {
-				s.instancesMu.RLock()
-				inst, ok := s.instances[sess.instanceID]
-				s.instancesMu.RUnlock()
-				if ok {
-					inst.mu.Lock()
-					// Never clobber a user-initiated stop/pause; only downgrade a
-					// still-active instance to failed.
-					if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
-						inst.Status = "failed"
-						inst.StopReason = sess.abortReason
-						inst.FinishedAt = finishedAt
-						normalizeTerminalWildcardInstanceLocked(inst)
-					}
-					inst.mu.Unlock()
-				}
-			}
-			s.saveScanRecordTo(sess.record, sess.scanDir)
-			s.finalizeTokenUsage(sess)
-			return
-		}
-		// (a) findings exist or testing was performed → fall through to a normal "finished" completion.
-		// Persist the typed abort reason on the record so the UI can always
-		// show WHY the scan ended (e.g. target_unresponsive), even when the
-		// scan counts as completed because findings were produced.
-		sess.record.StopReason = sess.abortReason
-		log.Printf("[SCAN] %s: agent stopped calling tools (%s) after testing (phase %d, %d tool calls); recording as completed with report intact",
-			sess.id, sess.abortReason, sess.record.CurrentPhase, sess.record.ToolCalls)
-	}
-
-	// 9. Finalize record
-	if !s.finalizeScanSessionRecord(sess) {
-		// Interrupted (user stop / instance halt / server shutdown): the record
-		// is already persisted with its terminal status by
-		// finalizeScanSessionRecord. Token diagnostics still finalize so the
-		// summary reflects the aborted run too.
-		s.finalizeTokenUsage(sess)
-		return
-	}
-
-	// Token diagnostics: persist the aggregate summary and log the
-	// [token-analysis] completion line (observability only; no sensitive
-	// content).
-	s.finalizeTokenUsage(sess)
-
-	// 10. Generate report if requested (always generate, even for clean scans)
-	if sess.genReport {
-		if p, err := s.generateReportAt(sess.record, sess.scanDir); err == nil {
-			log.Printf("PDF report saved: %s", p)
-			// Scan-completion summary ("Scan Finished") is opt-in via
-			// XALGORIX_NOTIFY_SCAN_COMPLETE (default off) so operators get only
-			// per-vulnerability alerts, not a summary after every scan (including
-			// clean scans). Per-finding notifications are sent separately in
-			// processEvent and are unaffected by this toggle.
-			if s.notifyScanComplete.Load() {
-				vulnCount := len(sess.record.Vulns)
-				if vulnCount > 0 {
-					desc := fmt.Sprintf("**Target:** %s\n**Vulnerabilities:** %d found\n**Completed at:** %s",
-						sess.target, vulnCount, time.Now().Format("15:04:05 MST"))
-					if s.telegramConfigured() {
-						s.sendTelegramWithFile(0x3b82f6, "✅ Scan Finished - Report Ready", desc, p)
-					}
-				} else {
-					desc := fmt.Sprintf("**Target:** %s\n**Result:** No vulnerabilities found (clean scan)\n**Completed at:** %s",
-						sess.target, time.Now().Format("15:04:05 MST"))
-					if s.telegramConfigured() {
-						s.sendTelegramWithFile(0x2dd4bf, "✅ Scan Finished - Clean Report", desc, p)
-					}
-				}
-			}
-			// The report being generated IS phase-22 work: record it on the phase
-			// ledger so a completed scan never shows "Final report" as pending.
-			if sess.record != nil && phaseAllowed(sess.phases, 22) {
-				sess.record.markPhaseWorked(22)
-				if sess.record.CurrentPhase < 22 {
-					sess.record.CurrentPhase = 22
-				}
-				s.saveScanRecordTo(sess.record, sess.scanDir)
-			}
-			if sess.instanceID != "" {
-				reportEvt := WSEvent{Type: "report_ready", Content: fmt.Sprintf("/api/report/%s", sess.id)}
-				if phaseAllowed(sess.phases, 22) {
-					reportEvt.CurrentPhase = 22
-				}
-				s.broadcastToInstance(sess.instanceID, reportEvt)
-			} else {
-				s.broadcast(WSEvent{Type: "report_ready", Content: fmt.Sprintf("/api/report/%s", sess.id)})
-			}
-		} else {
-			log.Printf("Failed to generate PDF report: %v", err)
-		}
-	}
 }
 
-// processEvent handles a single agent event — forwards to WebSocket, updates scan record, sends Discord.
+// broadcastSession sends an event to the session's instance, or to every
+// dashboard client when the session has none.
+func (s *Server) broadcastSession(sess *scanSession, evt WSEvent) {
+	if sess.instanceID == "" {
+		s.broadcast(evt)
+		return
+	}
+	s.broadcastToInstance(sess.instanceID, evt)
+}
+
+// end marks the record as over, now, with the given status.
+func (r *ScanRecord) end(status, stopReason string) {
+	r.Status = status
+	r.StopReason = stopReason
+	r.FinishedAt = time.Now().Format(time.RFC3339)
+}
+
+// endSession ends the record and the live instance with the same status. The
+// scan-status API (applyInstanceSnapshot) overlays the in-memory instance status
+// over the record, and runMultiScan's deferred finalize would otherwise flip a
+// still-"running" instance to "finished". An instance that is no longer active
+// keeps its status: a user-initiated stop or pause is never overwritten.
+func (s *Server) endSession(sess *scanSession, status, stopReason string) {
+	sess.record.end(status, stopReason)
+	if inst := s.instance(sess.instanceID); inst != nil {
+		inst.mu.Lock()
+		if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
+			inst.Status = status
+			inst.StopReason = stopReason
+			inst.FinishedAt = sess.record.FinishedAt
+			normalizeTerminalWildcardInstanceLocked(inst)
+		}
+		inst.mu.Unlock()
+	}
+	s.saveScanRecordTo(sess.record, sess.scanDir)
+}
+
+// pauseSession handles an abnormal LLM-side pause (provider rate limit, quota
+// exhausted, overloaded). It persists the current record, notes, ledger,
+// iteration count, and workspace exactly as the resume machinery expects,
+// without failing or marking finished.
+func (s *Server) pauseSession(sess *scanSession) {
+	stopReason := sess.abortReason
+	if stopReason == "llm_rate_limited" {
+		stopReason = "provider_rate_limited"
+	}
+	s.endSession(sess, "paused", stopReason)
+	log.Printf("[SCAN] %s: agent paused (%s) at phase %d (%d iterations, %d tool calls); state preserved for resume",
+		sess.id, stopReason, sess.record.CurrentPhase, sess.record.Iterations, sess.record.ToolCalls)
+}
+
+// failAbortedSession handles an abnormal LLM-side abort (agent bailed: refused
+// tools / empty responses / repeated errors / unrecoverable failure). It reports
+// whether the session ended as failed.
+//
+// Distinguish two very different situations that both surface as "the model
+// stopped calling tools":
+//
+//	(a) The scan already reported findings — it ran the assessment and just
+//	    failed to emit the final `finish` call, then rambled until the
+//	    no-tool guard fired. This is effectively a COMPLETION: the report
+//	    reflects real work, so record it as "finished" (and generate the
+//	    report). Failing/refunding here would throw away a real result the
+//	    customer is entitled to.
+//
+//	(b) The scan bailed with NOTHING to show (no findings) — a genuine
+//	    malfunction that produced no result. Record it as "failed" with a
+//	    diagnostic stop reason so it is never shown as a clean completion and
+//	    (on hosted) is refunded.
+//
+// CRITICAL: only a TOP-LEVEL single/DAST session may fail the instance on
+// abort. A wildcard scan runs one discovery session + one session per
+// subdomain, and they ALL share the parent instance ID. Phase 1 discovery
+// routinely ends with a no-tool abort AFTER it has already enumerated the
+// subdomains, and individual subdomain sessions can abort while hundreds
+// more are still queued. Failing the instance from any of those clobbers a
+// scan that is genuinely still running (the reported "running but marked
+// failed" bug) and wrongly refunds it. Wildcard parent status is owned by
+// the orchestrator (runWildcardTarget / runMultiScan), so wildcard
+// sub-sessions fall through to the normal "finished" finalize.
+func (s *Server) failAbortedSession(sess *scanSession) bool {
+	if sess.abortReason == "" || !shouldFailInstanceOnAbort(sess.scanMode, sess.parentTarget, sess.discoveryMode) {
+		return false
+	}
+	rec := sess.record
+	if len(reporting.GetVulnerabilitiesForContext(sess.sctx.ID)) == 0 && len(rec.Vulns) == 0 && rec.CurrentPhase < 20 && rec.ToolCalls < 5 {
+		s.endSession(sess, "failed", sess.abortReason)
+		s.finalizeTokenUsage(sess)
+		return true
+	}
+	// Persist the typed abort reason on the record so the UI can always show
+	// WHY the scan ended (e.g. target_unresponsive), even when the scan counts
+	// as completed because findings were produced.
+	rec.StopReason = sess.abortReason
+	log.Printf("[SCAN] %s: agent stopped calling tools (%s) after testing (phase %d, %d tool calls); recording as completed with report intact",
+		sess.id, sess.abortReason, rec.CurrentPhase, rec.ToolCalls)
+	return false
+}
+
+// deliverReport writes the PDF and announces it.
+func (s *Server) deliverReport(sess *scanSession) {
+	path, err := s.generateReportAt(sess.record, sess.scanDir)
+	if err != nil {
+		log.Printf("Failed to generate PDF report: %v", err)
+		return
+	}
+	log.Printf("PDF report saved: %s", path)
+	// The scan-completion summary is opt-in via XALGORIX_NOTIFY_SCAN_COMPLETE
+	// (default off) so operators get only per-vulnerability alerts, not a summary
+	// after every scan (including clean scans). Per-finding notifications are sent
+	// separately in processEvent and are unaffected by this toggle.
+	if s.notifyScanComplete.Load() && s.telegramConfigured() {
+		color, title, result := 0x2dd4bf, "✅ Scan Finished - Clean Report", "**Result:** No vulnerabilities found (clean scan)"
+		if n := len(sess.record.Vulns); n > 0 {
+			color, title, result = 0x3b82f6, "✅ Scan Finished - Report Ready", fmt.Sprintf("**Vulnerabilities:** %d found", n)
+		}
+		s.sendTelegramWithFile(color, title, fmt.Sprintf("**Target:** %s\n%s\n**Completed at:** %s",
+			sess.target, result, time.Now().Format("15:04:05 MST")), path)
+	}
+
+	ready := WSEvent{Type: "report_ready", Content: fmt.Sprintf("/api/report/%s", sess.id)}
+	// The report being generated IS phase-22 work: record it on the phase
+	// ledger so a completed scan never shows "Final report" as pending.
+	if phaseAllowed(sess.phases, 22) {
+		sess.record.markPhaseWorked(22)
+		sess.record.CurrentPhase = max(sess.record.CurrentPhase, 22)
+		s.saveScanRecordTo(sess.record, sess.scanDir)
+		ready.CurrentPhase = 22
+	}
+	s.broadcastSession(sess, ready)
+}
+
 // markPhaseWorked records that the engine observed concrete work tied to the
 // given phase. Deduplicated; first-observation order preserved.
 func (r *ScanRecord) markPhaseWorked(phase int) {
 	if r == nil || phase <= 0 {
 		return
 	}
-	for _, p := range r.PhasesWorked {
-		if p == phase {
-			return
-		}
-	}
-	r.PhasesWorked = append(r.PhasesWorked, phase)
-}
-
-func (s *Server) processEvent(evt agent.Event, sess *scanSession) {
-	// Redact provider-internal control tokens from every event surface before
-	// the event is broadcast or persisted. A model occasionally leaks its
-	// transport's channel delimiters into prose; those artifacts must never
-	// reach clients or the persisted event history (they also poison the
-	// conversation when fed back to the model). Contains-gated, so clean text
-	// skips the regex entirely.
-	wsEvt := WSEvent{
-		Type:        evt.Type,
-		Content:     llm.StripProviderControlTokens(evt.Content),
-		ToolName:    evt.ToolName,
-		ToolArgs:    evt.ToolArgs,
-		AgentID:     evt.AgentID,
-		Timestamp:   evt.Timestamp.Format(time.RFC3339),
-		TotalTokens: evt.TotalTokens,
-		Aborted:     evt.Aborted,
-		AbortReason: evt.AbortReason,
-	}
-
-	// Latch the full-detail specialist-wave defer diagnostic so a scan
-	// resumed after a server restart does not repeat the wall of text:
-	// it already displayed once in a previous process lifetime.
-	if evt.Type == "message" && strings.HasPrefix(evt.Content, "⏸️ Specialist wave deferred") && sess.record != nil {
-		sess.record.DelegationDeferNoted = true
-	}
-
-	if evt.Type == "tool_result" {
-		wsEvt.Output = llm.StripProviderControlTokens(evt.ToolResult.Output)
-		wsEvt.Error = llm.StripProviderControlTokens(evt.ToolResult.Error)
-		// Typed outcome provenance (duplicate / verifier_rejected / saved
-		// receipt ids): previously only output+error crossed the event schema,
-		// so rejected reports were indistinguishable from clean ones unless a
-		// consumer parsed prose.
-		wsEvt.ResultMeta = evt.ToolResult.Metadata
-		// The plan's completed tasks are the richest per-phase work signal:
-		// merge their phases into the worked ledger on EVERY result.
-		// reconcilePlan completes tasks automatically from coverage and
-		// deterministic-verifier evidence WITHOUT update_plan, so per-phase
-		// accounting must not depend on the model calling it.
-		if sess.record != nil && sess.agent != nil {
-			for _, phase := range sess.agent.PlanWorkedPhases() {
-				sess.record.markPhaseWorked(phase)
-			}
-			if dispositions := sess.agent.PhaseDispositions(); len(dispositions) > 0 {
-				sess.record.PhaseStatus = agent.PhaseStatusMap(dispositions)
-				sess.record.PhaseReasons = agent.PhaseReasonMap(dispositions)
-			}
-		}
-
-		// Push vuln to UI in real-time when report_vulnerability succeeds
-		if evt.ToolName == "report_vulnerability" && evt.ToolResult.Error == "" {
-			vulnID, reported := metadataString(evt.ToolResult.Metadata, "vuln_id")
-			if !reported {
-				log.Printf("[VULN] report_vulnerability returned without a new vuln_id; not broadcasting stored vuln again")
-			} else {
-				vulns := reporting.GetVulnerabilitiesForContext(sess.sctx.ID)
-				log.Printf("[VULN] report_vulnerability tool created %s, vulns in list: %d", vulnID, len(vulns))
-				latest, found := findReportedVulnerabilityByID(vulns, vulnID)
-				if !found {
-					log.Printf("[VULN] report_vulnerability metadata referenced %s, but it was not found in context %s", vulnID, sess.sctx.ID)
-				} else {
-					vs := vulnToSummary(latest)
-					vs.SourceScanID = sess.id
-					// In-place upgrade: the reporting store replaced the
-					// unverified candidate (same finding ID) with the
-					// verified evidence. Mirror the replacement in the
-					// record instead of accumulating the stale candidate
-					// next to the upgrade.
-					if metadataBool(evt.ToolResult.Metadata, "upgraded") {
-						applySummaryReplacement(&sess.record.Vulns, &vs, true)
-					}
-					log.Printf("[VULN] Latest vuln: %s %s (CVSS %.1f)", vs.Severity, vs.Title, vs.CVSS)
-
-					// Severity filter is a DISPLAY/BROADCAST gate, NOT a
-					// persistence gate. Every vuln the agent reports must be
-					// persisted to the scan record (and thus the on-disk
-					// scan.json + the PDF report) so the report reflects
-					// everything found — not just the severities the operator
-					// chose to surface live. Filtering here previously dropped
-					// below-threshold vulns from the record entirely, causing
-					// "report shows no findings but logs show critical" (#157
-					// customer feedback).
-					allowed := true
-					if len(sess.severityFilter) > 0 {
-						allowed = false
-						for _, sev := range sess.severityFilter {
-							if strings.EqualFold(sev, vs.Severity) {
-								allowed = true
-								break
-							}
-						}
-						log.Printf("[VULN] Severity filter active: filter=%v, allowed=%v", sess.severityFilter, allowed)
-					}
-
-					// Always persist to the record (report + on-disk source of truth).
-					if appendVulnSummaryUnique(&sess.record.Vulns, vs) {
-						log.Printf("[VULN] Vuln persisted to record: %s %s", vs.Severity, vs.Title)
-						// Broadcast + notify only when the severity filter allows it.
-						if allowed {
-							wsEvt.Vulns = []VulnSummary{vs}
-							log.Printf("[VULN] Vuln broadcast real-time: %s %s", vs.Severity, vs.Title)
-
-							// Discord: vulnerability found (respects XALGORIX_DISCORD_MIN_SEVERITY)
-							sevColor := 0xef4444 // red for critical/high
-							switch vs.Severity {
-							case "medium":
-								sevColor = 0xd97706
-							case "low", "info":
-								sevColor = 0x3b82f6
-							}
-							details := vulnNotificationDetails(vs)
-							// Apply Discord minimum severity filter
-							if severityMeetsThreshold(vs.Severity, s.discordMinSeverity) {
-								s.sendDiscordTo(s.discordWebhookForScan(sess.discordWebhook), sevColor, fmt.Sprintf("🐛 %s Vulnerability Found", strings.ToUpper(vs.Severity)), details)
-							} else {
-								log.Printf("[DISCORD] Skipping %s vuln notification (min severity: %s)", vs.Severity, s.discordMinSeverity)
-							}
-							// Apply Telegram minimum severity filter (independent of Discord)
-							if s.telegramConfigured() && severityMeetsThreshold(vs.Severity, s.telegramMinSeverity) {
-								s.sendTelegram(sevColor, fmt.Sprintf("🐛 %s Vulnerability Found", strings.ToUpper(vs.Severity)), details)
-							} else if s.telegramConfigured() {
-								log.Printf("[TELEGRAM] Skipping %s vuln notification (min severity: %s)", vs.Severity, s.telegramMinSeverity)
-							}
-						}
-					} else {
-						log.Printf("[VULN] Skipping duplicate vuln already present in session record: %s %s", vs.ID, vs.Title)
-					}
-					if !allowed {
-						log.Printf("[VULN] Vuln persisted but NOT broadcast (filtered out by severity: %s, filter: %v)", vs.Severity, sess.severityFilter)
-					}
-				}
-			}
-		}
-	}
-
-	if phase := inferCurrentPhase(wsEvt, sess.phases); phase > 0 {
-		// Monotonic: the phase-progress bar only ever moves forward. The agent
-		// is autonomous and non-linear — it dips back into recon between
-		// exploit attempts — so a last-wins update made the bar bounce
-		// backward (and, before the keyword cleanup above, snap forward on a
-		// single stray request). Reporting the max reached keeps progress
-		// honest and stable.
-		if sess.record != nil {
-			// Observed-work ledger HONESTY: only phases inferred from TOOL
-			// ACTIVITY (engine-classified command/tool arguments) count as
-			// worked. Prose mentions ("moving to phase 20 now") and
-			// lifecycle events advance the monotonic CurrentPhase — pure
-			// narration — but never mark a phase as worked; authoritative
-			// per-phase completion comes from record.PhaseStatus.
-			if wsEvt.Type == "tool_call" {
-				sess.record.markPhaseWorked(phase)
-			}
-			if phase > sess.record.CurrentPhase {
-				sess.record.CurrentPhase = phase
-			}
-			wsEvt.CurrentPhase = sess.record.CurrentPhase
-		} else {
-			wsEvt.CurrentPhase = phase
-		}
-	}
-
-	if evt.Type == "finished" || evt.Type == "paused" {
-		// An abnormal LLM-side abort (refused tools / empty responses / repeated
-		// errors / rate-limit) reuses the "finished" or "paused" event type but is NOT a
-		// clean completion. Record the reason so finalize marks the scan failed or paused.
-		// Delegated-agent events share the root event stream. A failed specialist
-		// must be surfaced to the coordinator (the agent graph marks it failed),
-		// but must not poison the root session's final status: the coordinator can
-		// still cover that lane itself or use another specialist.
-		// However, upstream provider unavailability (rate limits, quota exhaustion,
-		// server overload) impacts the shared provider/account and cannot be bypassed
-		// by switching agents, so provider-level pause reasons pause the root session.
-		isRoot := isRootAgentEvent(sess, evt)
-		isProviderPause := evt.Type == "paused" || isProviderPauseReason(evt.AbortReason)
-		if evt.Aborted && (isRoot || isProviderPause) {
-			if !isProviderPauseReason(sess.abortReason) || isProviderPause {
-				sess.abortReason = evt.AbortReason
-				if sess.abortReason == "" {
-					if evt.Type == "paused" {
-						sess.abortReason = "provider_rate_limited"
-					} else {
-						sess.abortReason = "llm_aborted"
-					}
-				}
-			}
-			if isProviderPause && sess.agent != nil {
-				sess.agent.Stop()
-			}
-		}
-		// Build set of vulns already broadcast in real-time to avoid duplicates
-		seen := make(map[string]bool)
-		for _, v := range sess.record.Vulns {
-			seen[vulnSummaryKey(v)] = true
-		}
-		vulns := reporting.GetVulnerabilitiesForContext(sess.sctx.ID)
-		log.Printf("[VULN] Finished event: total vulns in system: %d, already broadcast: %d", len(vulns), len(seen))
-		for _, v := range vulns {
-			vs := vulnToSummary(v)
-			vs.SourceScanID = sess.id
-			if seen[vulnSummaryKey(vs)] {
-				log.Printf("[VULN] Finished: skipping already-broadcast vuln: %s %s", v.ID, v.Title)
-				continue
-			}
-			allowed := true
-			if len(sess.severityFilter) > 0 {
-				allowed = false
-				for _, sev := range sess.severityFilter {
-					if strings.EqualFold(sev, vs.Severity) {
-						allowed = true
-						break
-					}
-				}
-			}
-			if allowed {
-				wsEvt.Vulns = append(wsEvt.Vulns, vs)
-				seen[vulnSummaryKey(vs)] = true
-				log.Printf("[VULN] Finished: adding new vuln to final broadcast: %s %s", vs.Severity, vs.Title)
-			} else {
-				log.Printf("[VULN] Finished: filtered vuln (not added to broadcast): %s (filter: %v)", vs.Severity, sess.severityFilter)
-			}
-		}
-		log.Printf("[VULN] Finished: total vulns in final broadcast: %d", len(wsEvt.Vulns))
-	}
-
-	// Track stats on per-session record
-	if evt.Type == "thinking" {
-		sess.record.Iterations++
-	}
-	if evt.Type == "tool_call" {
-		sess.record.ToolCalls++
-		// If no thinking event was emitted for this turn, fallback to tracking iteration on tool_call
-		if sess.record.Iterations < sess.record.ToolCalls {
-			sess.record.Iterations = sess.record.ToolCalls
-		}
-	}
-	if evt.TotalTokens > 0 {
-		sess.record.TotalTokens = max(sess.record.TotalTokens, sess.recordTokenOffset+evt.TotalTokens)
-	}
-	s.capturePlanDisposition(sess)
-	progress := sess.record.AssessmentProgress
-
-	// Update parent instance stats — ACCUMULATE across sessions (phases/subdomains),
-	// don't overwrite. Each subdomain scan creates a fresh scanSession with zeroed
-	// counters, so we increment the instance counters on each event.
-	if sess.instanceID != "" {
-		s.instancesMu.RLock()
-		if inst, ok := s.instances[sess.instanceID]; ok {
-			inst.mu.Lock()
-			if evt.Type == "thinking" {
-				inst.Iterations++
-			}
-			if evt.Type == "tool_call" {
-				inst.ToolCalls++
-				if inst.Iterations < inst.ToolCalls {
-					inst.Iterations = inst.ToolCalls
-				}
-			}
-			accountSessionUsageLocked(inst, sess.id, evt.TotalTokens, progress)
-			sess.lastSessionTokens = max(sess.lastSessionTokens, evt.TotalTokens)
-			sess.lastSessionProgress = max(sess.lastSessionProgress, progress)
-			if sess.parentTarget == "" {
-				sess.record.UsageBySession = cloneSessionUsage(inst.UsageBySession)
-			}
-			// Vulns: route through effectiveVulnCount so the counter source
-			// is consistent across the scan lifecycle. While running, this
-			// returns the in-memory count (parent context for wildcard child
-			// sessions, session context otherwise); after teardown the
-			// helper falls back to len(inst.Vulns). See Task 3.1 in
-			// .kiro/specs/findings-consistency-and-pagination/tasks.md.
-			inst.VulnCount = s.effectiveVulnCount(inst, sess)
-			inst.mu.Unlock()
-		}
-		s.instancesMu.RUnlock()
-	}
-
-	// Filter thinking events from being stored or broadcast to the frontend
-	if evt.Type == "thinking" {
+	if slices.Contains(r.PhasesWorked, phase) {
 		return
 	}
-
-	// Accumulate events for persistence (limit stored output size)
-	savedEvt := wsEvt
-	if len(savedEvt.Output) > 500 {
-		savedEvt.Output = savedEvt.Output[:500] + "..."
-	}
-	if sess.record.EventsJournal {
-		savedEvt.EventID = fmt.Sprintf("%s:%d", sess.id, sess.record.EventsTotal+1)
-		wsEvt.EventID = savedEvt.EventID
-		if err := appendScanEventJournal(sess.scanDir, savedEvt); err != nil {
-			sess.abortReason = "checkpoint_write_failed"
-			log.Printf("[checkpoint] event append failed: %v", err)
-			if sess.agent != nil {
-				sess.agent.Stop()
-			}
-			return
-		}
-		sess.record.EventsTotal++
-		sess.record.Events = appendEventTail(sess.record.Events, savedEvt)
-		sess.record.EventsTruncated = sess.record.EventsTotal > len(sess.record.Events)
-	} else {
-		sess.record.Events = append(sess.record.Events, savedEvt)
-	}
-
-	// Periodically save scan record (every 10 events)
-	if max(sess.record.EventsTotal, len(sess.record.Events))%10 == 0 {
-		s.saveScanRecordTo(sess.record, sess.scanDir)
-	}
-
-	// Use instance-scoped broadcasting
-	log.Printf("[VULN] Broadcasting: type=%s, instanceID=%s, vulns=%d", evt.Type, sess.instanceID, len(wsEvt.Vulns))
-	if sess.instanceID != "" {
-		s.broadcastToInstance(sess.instanceID, wsEvt)
-	} else {
-		s.broadcast(wsEvt)
-	}
+	r.PhasesWorked = append(r.PhasesWorked, phase)
 }
 
 // buildSeverityPrefix creates the severity filter instruction prefix.
@@ -923,155 +576,10 @@ func phaseAllowed(phases []int, phase int) bool {
 	if len(phases) == 0 {
 		return true
 	}
-	for _, allowed := range phases {
-		if allowed == phase {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(phases, phase)
 }
 
 var phaseMentionRe = regexp.MustCompile(`(?i)\bphase\s+([0-9]{1,2})\b`)
-
-func inferCurrentPhase(evt WSEvent, allowed []int) int {
-	if phase := parsePhaseMention(evt.Content); phaseAllowed(allowed, phase) {
-		return phase
-	}
-	switch evt.Type {
-	case "queue_started", "target_started", "scan_started":
-		return firstSelectedPhase(allowed)
-	case "queue_finished", "report_ready":
-		if phaseAllowed(allowed, 22) {
-			return 22
-		}
-	}
-
-	if evt.Type != "tool_call" {
-		return 0
-	}
-	args := strings.ToLower(strings.Join(mapValues(evt.ToolArgs), " "))
-
-	switch {
-	case strings.Contains(args, "sqlmap") || strings.Contains(args, "dalfox") ||
-		strings.Contains(args, "union select") || strings.Contains(args, "<script") ||
-		strings.Contains(args, "sleep("):
-		if phaseAllowed(allowed, 6) {
-			return 6
-		}
-	case strings.Contains(args, "ffuf") || strings.Contains(args, "gobuster") ||
-		strings.Contains(args, "dirsearch") || strings.Contains(args, "feroxbuster"):
-		if phaseAllowed(allowed, 3) {
-			return 3
-		}
-	case strings.Contains(args, "ssrf") || strings.Contains(args, "169.254.169.254"):
-		if phaseAllowed(allowed, 7) {
-			return 7
-		}
-	// Phase 8: IDOR & Broken Access Control — detect from IDOR/BAC testing patterns
-	case strings.Contains(args, "idor") || strings.Contains(args, "broken access") ||
-		strings.Contains(args, "access control") || strings.Contains(args, "horizontal") ||
-		strings.Contains(args, "vertical privilege") || strings.Contains(args, "privilege escalation"):
-		if phaseAllowed(allowed, 8) {
-			return 8
-		}
-	// Phase 9: API & GraphQL Testing
-	case strings.Contains(args, "graphql") || strings.Contains(args, "introspection") ||
-		strings.Contains(args, "__schema") || strings.Contains(args, "batch query") ||
-		strings.Contains(args, "rest api") || strings.Contains(args, "swagger") ||
-		strings.Contains(args, "openapi"):
-		if phaseAllowed(allowed, 9) {
-			return 9
-		}
-	// Phase 10: File Upload Testing
-	case strings.Contains(args, "file upload") || strings.Contains(args, "multipart") ||
-		strings.Contains(args, "upload.php") || strings.Contains(args, "webshell") ||
-		strings.Contains(args, "shell.php"):
-		if phaseAllowed(allowed, 10) {
-			return 10
-		}
-	// Phase 11: Deserialization & RCE
-	case strings.Contains(args, "deserialize") || strings.Contains(args, "rce") ||
-		strings.Contains(args, "command injection") || strings.Contains(args, "code execution") ||
-		strings.Contains(args, "pickle") || strings.Contains(args, "ysoserial"):
-		if phaseAllowed(allowed, 11) {
-			return 11
-		}
-	// Phase 12: Race Conditions & Business Logic
-	case strings.Contains(args, "race condition") || strings.Contains(args, "concurrent") ||
-		strings.Contains(args, "business logic") || strings.Contains(args, "turbo intruder") ||
-		strings.Contains(args, "time-of-check"):
-		if phaseAllowed(allowed, 12) {
-			return 12
-		}
-	// Phase 13: Subdomain Takeover
-	case strings.Contains(args, "subdomain takeover") || strings.Contains(args, "dangling") ||
-		strings.Contains(args, "cname") || strings.Contains(args, "can-i-take-over-xyz") ||
-		strings.Contains(args, "nuclei takeover"):
-		if phaseAllowed(allowed, 13) {
-			return 13
-		}
-	// Phase 14: Open Redirect Testing
-	case strings.Contains(args, "open redirect") || strings.Contains(args, "url redirect") ||
-		strings.Contains(args, "redirect=") || strings.Contains(args, "next=") ||
-		strings.Contains(args, "returnurl=") || strings.Contains(args, "return_to="):
-		if phaseAllowed(allowed, 14) {
-			return 14
-		}
-	// Phase 16: Cloud & Infrastructure
-	case strings.Contains(args, "s3 bucket") || strings.Contains(args, "aws") ||
-		strings.Contains(args, "gcp") || strings.Contains(args, "azure") ||
-		strings.Contains(args, "cloud storage") || strings.Contains(args, "terraform"):
-		if phaseAllowed(allowed, 16) {
-			return 16
-		}
-	// Phase 17: WebSocket Testing
-	case strings.Contains(args, "websocket") || strings.Contains(args, "ws://") ||
-		strings.Contains(args, "wss://") || strings.Contains(args, "socket.io"):
-		if phaseAllowed(allowed, 17) {
-			return 17
-		}
-	// Phase 20: Exploit Verification
-	case strings.Contains(args, "exploit") || strings.Contains(args, "verify exploit") ||
-		strings.Contains(args, "proof of concept") || strings.Contains(args, "poc"):
-		if phaseAllowed(allowed, 20) {
-			return 20
-		}
-	// Phase 21: Novel Vulnerability Discovery
-	case strings.Contains(args, "novel") || strings.Contains(args, "fuzzing") ||
-		strings.Contains(args, "mutation") || strings.Contains(args, "edge case"):
-		if phaseAllowed(allowed, 21) {
-			return 21
-		}
-	// NOTE: we deliberately do NOT infer phases 4/5 from tool-arg keywords
-	// like "authorization", "cookie", "login", or "session". Those tokens
-	// appear in ORDINARY requests on almost every target (an authed scan
-	// sends an Authorization header from the first recon request), so they
-	// caused the progress bar to false-jump to a late phase during early
-	// reconnaissance. Those phases advance via the agent's own phase
-	// narration (parsePhaseMention above), which is a real signal.
-	case strings.Contains(args, "nmap") || strings.Contains(args, "naabu") ||
-		strings.Contains(args, "masscan") || strings.Contains(args, "dig ") ||
-		strings.Contains(args, "nslookup") || strings.Contains(args, "host ") ||
-		strings.Contains(args, "whatweb") || strings.Contains(args, "wappalyzer") ||
-		strings.Contains(args, "httpx") || strings.Contains(args, "wafw00f") ||
-		strings.Contains(args, "subfinder") || strings.Contains(args, "amass") ||
-		strings.Contains(args, "crt.sh"):
-		if phaseAllowed(allowed, 1) {
-			return 1
-		}
-	// Fallback: any remaining request-bearing tool call (plain curl/wget/
-	// http_request) is target interaction that previously fell through
-	// unclassified, so the every-scan-does-it recon phase never registered
-	// as worked and rendered "skipped" on completed scans. This only feeds
-	// the WORKED ledger; it cannot jump the progress bar.
-	case strings.Contains(args, "http"):
-		if phaseAllowed(allowed, 1) {
-			return 1
-		}
-	}
-
-	return 0
-}
 
 func parsePhaseMention(text string) int {
 	match := phaseMentionRe.FindStringSubmatch(text)
@@ -1202,20 +710,14 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 	if sess == nil || sess.record == nil {
 		return false
 	}
-	if instStatus, stopReason := s.instanceRunStatus(sess.instanceID); isInterruptedInstanceStatus(instStatus) {
-		sess.record.Status = instStatus
-		sess.record.Completion = "partial"
-		sess.record.StopReason = stopReason
-		sess.record.FinishedAt = time.Now().Format(time.RFC3339)
-		s.capturePlanDisposition(sess)
-		s.saveScanRecordTo(sess.record, sess.scanDir)
-		return false
+	status, stopReason := s.instanceRunStatus(sess.instanceID)
+	interrupted := isInterruptedInstanceStatus(status)
+	if !interrupted && (s.stopReq.Load() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil)) {
+		status, stopReason, interrupted = "stopped", "server_shutdown", true
 	}
-	if s.stopReq.Load() || (sess.parentCtx != nil && sess.parentCtx.Err() != nil) {
-		sess.record.Status = "stopped"
+	if interrupted {
+		sess.record.end(status, stopReason)
 		sess.record.Completion = "partial"
-		sess.record.StopReason = "server_shutdown"
-		sess.record.FinishedAt = time.Now().Format(time.RFC3339)
 		s.capturePlanDisposition(sess)
 		s.saveScanRecordTo(sess.record, sess.scanDir)
 		return false

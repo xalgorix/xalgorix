@@ -1151,8 +1151,8 @@ func throttledFullPortNmap(cmd string) bool {
 		return true
 	}
 	// A low --max-rate (packets/sec) throttles the full sweep into hours.
-	if i := strings.Index(lc, "--max-rate"); i >= 0 {
-		rest := strings.TrimLeft(lc[i+len("--max-rate"):], " =")
+	if _, after, ok := strings.Cut(lc, "--max-rate"); ok {
+		rest := strings.TrimLeft(after, " =")
 		end := 0
 		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
 			end++
@@ -1720,7 +1720,7 @@ func markEndpointClassCoverage(state *ScanState, endpoint, class string) {
 	if state == nil || class == "" {
 		return
 	}
-	if canonical := normalizeCoverageClass(class); canonical != "" {
+	if canonical := CanonicalVulnClassID(class); canonical != "" {
 		class = canonical
 	}
 	if state.VulnClassesTested == nil {
@@ -1886,12 +1886,12 @@ func recordVerifierCoverage(state *ScanState, endpoint, toolName string, args ma
 			class = "xss"
 		}
 	case "verify_oob":
-		class = normalizeCoverageClass(args["vuln_class"])
+		class = CanonicalVulnClassID(args["vuln_class"])
 		if class == "" {
-			class = normalizeCoverageClass(args["class"])
+			class = CanonicalVulnClassID(args["class"])
 		}
 	case "verify_timing":
-		class = normalizeCoverageClass(args["vuln_class"])
+		class = CanonicalVulnClassID(args["vuln_class"])
 	}
 	markEndpointClassCoverage(state, endpoint, class)
 }
@@ -1915,12 +1915,12 @@ func verifierClassForTool(toolName string, args map[string]string) string {
 	case "authz_matrix":
 		return "idor"
 	case "verify_oob":
-		if c := normalizeCoverageClass(args["vuln_class"]); c != "" {
+		if c := CanonicalVulnClassID(args["vuln_class"]); c != "" {
 			return c
 		}
-		return normalizeCoverageClass(args["class"])
+		return CanonicalVulnClassID(args["class"])
 	case "verify_timing":
-		return normalizeCoverageClass(args["vuln_class"])
+		return CanonicalVulnClassID(args["vuln_class"])
 	}
 	return ""
 }
@@ -1959,13 +1959,6 @@ func hookVerifierEvidenceBridge(state *ScanState, args map[string]string) HookRe
 		shared.MarkVerified(alias, class)
 	}
 	return HookResult{}
-}
-
-// normalizeCoverageClass resolves a class name/alias to its canonical ID via
-// the class registry (vuln_classes.go). The historical parallel switch here
-// was a second class taxonomy that silently disagreed with the planner's.
-func normalizeCoverageClass(class string) string {
-	return CanonicalVulnClassID(class)
 }
 
 // extractEndpointFromCmd extracts a URL path from any command containing an HTTP URL.
@@ -2269,8 +2262,8 @@ func isTrivialCommand(cmd string) bool {
 	if c == "pwd" || c == "whoami" || c == "true" || c == "echo" {
 		return true
 	}
-	if strings.HasPrefix(c, "echo ") {
-		arg := strings.Trim(strings.TrimPrefix(c, "echo "), "\"' ")
+	if after, ok := strings.CutPrefix(c, "echo "); ok {
+		arg := strings.Trim(after, "\"' ")
 		if len(arg) <= 10 && !strings.ContainsAny(arg, "|&;$><`") {
 			return true
 		}

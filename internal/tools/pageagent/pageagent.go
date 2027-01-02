@@ -92,7 +92,7 @@ func pageAgentAction(ctxID string, args map[string]string) (tools.Result, error)
 	case "discover_menus":
 		return discoverMenus(ctxID)
 	case "discover_ui":
-		return discoverUI(ctxID)
+		return discoverMenus(ctxID)
 	case "interact":
 		return interact(ctxID, args["id"], args["action"], args["text"])
 	case "get_menu_tree":
@@ -296,11 +296,6 @@ func formatElement(b *strings.Builder, m map[string]interface{}, indent string) 
 		fmt.Fprintf(b, "%s  └─ Panel:\n", indent)
 		formatElement(b, panel, indent+"    ")
 	}
-}
-
-// discoverUI is an alias for discoverMenus with tree formatting.
-func discoverUI(ctxID string) (tools.Result, error) {
-	return discoverMenus(ctxID)
 }
 
 // interact executes an action on a specific element.

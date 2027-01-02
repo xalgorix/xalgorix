@@ -13,6 +13,8 @@
 // explicit disposition before a scan may claim complete coverage.
 package methodology
 
+import "slices"
+
 // PhaseDefinition is one canonical methodology phase.
 type PhaseDefinition struct {
 	// ID is the stable phase number (1-22). IDs are the cross-system
@@ -79,12 +81,7 @@ func Allows(selection []int, phase int) bool {
 	if len(selection) == 0 {
 		return true
 	}
-	for _, p := range selection {
-		if p == phase {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(selection, phase)
 }
 
 // IsReconReportOnlySelection reports whether a non-empty selection consists

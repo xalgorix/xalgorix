@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -483,12 +484,7 @@ func TestPlanProgress(t *testing.T) {
 
 // helpers
 func dependsOn(t *Task, id string) bool {
-	for _, d := range t.DependsOn {
-		if d == id {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(t.DependsOn, id)
 }
 
 func taskIDs(tasks []*Task) []string {
@@ -500,12 +496,7 @@ func taskIDs(tasks []*Task) []string {
 }
 
 func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 // TestUpdatePlanToolTolerance covers the friction-reducing inference: a model
@@ -580,7 +571,7 @@ func TestBuildPlanCoverageFloorAppendsRequiredClasses(t *testing.T) {
 	}
 	represented := map[string]bool{}
 	for _, task := range a.state.Plan.Tasks {
-		if c := normalizeCoverageClass(task.VulnClass); c != "" {
+		if c := CanonicalVulnClassID(task.VulnClass); c != "" {
 			represented[c] = true
 		}
 		if task.ID == "test-eval-rce" && task.Origin != "llm" {

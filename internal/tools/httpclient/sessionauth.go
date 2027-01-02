@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"maps"
 	"strings"
 	"sync"
 
@@ -45,13 +46,6 @@ func SetSessionAuth(contextID string, headers map[string]string) {
 	sessionAuth[contextID] = cp
 }
 
-// SessionAuthForContext returns a copy of the registered session-auth headers
-// for a context (or nil). Exported for callers that register auth from an
-// external source (e.g. HAR ingestion) and want to confirm what was applied.
-func SessionAuthForContext(contextID string) map[string]string {
-	return getSessionAuth(contextID)
-}
-
 // SetSessionAuthB registers a SECOND account's headers (role B) for a scan
 // context. Passing an empty map clears any existing role-B auth. Role B is used
 // by the authorization matrix as the cross-account identity for IDOR/BOLA
@@ -84,14 +78,13 @@ func SessionAuthBForContext(contextID string) map[string]string {
 		return nil
 	}
 	cp := make(map[string]string, len(src))
-	for k, v := range src {
-		cp[k] = v
-	}
+	maps.Copy(cp, src)
 	return cp
 }
 
-// getSessionAuth returns a copy of the auth headers for a context (or nil).
-func getSessionAuth(contextID string) map[string]string {
+// SessionAuthForContext returns a copy of the registered session-auth headers
+// for a context (or nil).
+func SessionAuthForContext(contextID string) map[string]string {
 	sessionAuthMu.RLock()
 	defer sessionAuthMu.RUnlock()
 	src := sessionAuth[contextID]
@@ -99,9 +92,7 @@ func getSessionAuth(contextID string) map[string]string {
 		return nil
 	}
 	cp := make(map[string]string, len(src))
-	for k, v := range src {
-		cp[k] = v
-	}
+	maps.Copy(cp, src)
 	return cp
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -231,7 +232,7 @@ func (r *Registry) RequiresParams(name string) bool {
 // score is treated as ambiguous and resolves to nothing — executing a
 // randomly-chosen winner (e.g. browser_action vs terminal_execute when both
 // share a single required "command" param) has caused whole-scan force-stops
-// in production (codeant.ai), because the wrong tool then fails on every call.
+// in production, because the wrong tool then fails on every call.
 func (r *Registry) MatchByParams(paramNames []string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -335,9 +336,7 @@ func (r *Registry) Execute(name string, args map[string]string) (Result, error) 
 	// args map and we don't want to surface or hide _raw / required-param
 	// substitutions back to them.
 	localArgs := make(map[string]string, len(args)+1)
-	for k, v := range args {
-		localArgs[k] = v
-	}
+	maps.Copy(localArgs, args)
 
 	// Map _raw fallback to first required parameter if needed
 	if raw, hasRaw := localArgs["_raw"]; hasRaw {

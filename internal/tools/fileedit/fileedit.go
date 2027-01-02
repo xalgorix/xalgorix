@@ -83,8 +83,8 @@ func resolvePathForContext(contextID, rawPath string) (string, error) {
 	}
 	if path == "~" {
 		path = root
-	} else if strings.HasPrefix(path, "~/") {
-		path = filepath.Join(root, strings.TrimPrefix(path, "~/"))
+	} else if after, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(root, after)
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}

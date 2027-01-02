@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +25,7 @@ func TestExecute_DoesNotMutateCallerArgs(t *testing.T) {
 	original := map[string]string{"_raw": "hello"}
 	// Snapshot the original keys so we can compare after the call.
 	snapshot := map[string]string{}
-	for k, v := range original {
-		snapshot[k] = v
-	}
+	maps.Copy(snapshot, original)
 
 	res, err := r.Execute("echo", original)
 	if err != nil {
@@ -234,7 +233,7 @@ func TestMatchByParamsUpdatePlan(t *testing.T) {
 	}
 }
 
-// MatchByParams must NOT resolve a tie. This is the codeant.ai root cause:
+// MatchByParams must NOT resolve a tie. This is the root cause of a real incident:
 // terminal_execute, browser_action, str_replace_editor and pageagent all share
 // a single required "command" parameter, so a dropped-open-tag call that
 // recovers only {"command"} cannot uniquely identify the tool. The previous

@@ -75,7 +75,7 @@ func TestSetAndGetSessionAuth(t *testing.T) {
 	orig := map[string]string{"Cookie": "s=1", "": "ignored", "X-Api-Key": "k"}
 	SetSessionAuth(ctx, orig)
 
-	got := getSessionAuth(ctx)
+	got := SessionAuthForContext(ctx)
 	if got == nil {
 		t.Fatal("expected non-nil auth")
 	}
@@ -88,14 +88,14 @@ func TestSetAndGetSessionAuth(t *testing.T) {
 
 	// Returned map must be a copy — mutating it must not affect the store.
 	got["Cookie"] = "TAMPERED"
-	again := getSessionAuth(ctx)
+	again := SessionAuthForContext(ctx)
 	if again["Cookie"] != "s=1" {
-		t.Fatal("getSessionAuth must return a defensive copy")
+		t.Fatal("SessionAuthForContext must return a defensive copy")
 	}
 
 	// Mutating the original input after Set must not affect the store either.
 	orig["Cookie"] = "MUTATED"
-	third := getSessionAuth(ctx)
+	third := SessionAuthForContext(ctx)
 	if third["Cookie"] != "s=1" {
 		t.Fatal("SetSessionAuth must copy the input map")
 	}
@@ -104,11 +104,11 @@ func TestSetAndGetSessionAuth(t *testing.T) {
 func TestSetSessionAuthClears(t *testing.T) {
 	const ctx = "scan-ctx-2"
 	SetSessionAuth(ctx, map[string]string{"Cookie": "s=1"})
-	if getSessionAuth(ctx) == nil {
+	if SessionAuthForContext(ctx) == nil {
 		t.Fatal("precondition: auth should be set")
 	}
 	SetSessionAuth(ctx, nil) // clear
-	if getSessionAuth(ctx) != nil {
+	if SessionAuthForContext(ctx) != nil {
 		t.Fatal("passing empty map must clear the context's auth")
 	}
 }
@@ -132,9 +132,9 @@ func TestSetAndGetSessionAuthB(t *testing.T) {
 	if a := SessionAuthForContext(ctx); a["Authorization"] != "Bearer A" {
 		t.Fatalf("role A store affected by role B write: %v", a)
 	}
-	// http_request applies only role A (getSessionAuth), never role B.
-	if getSessionAuth(ctx)["Authorization"] != "Bearer A" {
-		t.Fatal("getSessionAuth (the http_request path) must return role A")
+	// http_request applies only role A (SessionAuthForContext), never role B.
+	if SessionAuthForContext(ctx)["Authorization"] != "Bearer A" {
+		t.Fatal("SessionAuthForContext (the http_request path) must return role A")
 	}
 	// Returned map must be a defensive copy.
 	b["Authorization"] = "TAMPER"

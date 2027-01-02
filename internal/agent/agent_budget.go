@@ -129,10 +129,7 @@ func (b *scanBudget) reserveToolCalls(requested, cap int) int {
 		if remaining <= 0 {
 			return 0
 		}
-		allowed := int64(requested)
-		if allowed > remaining {
-			allowed = remaining
-		}
+		allowed := min(int64(requested), remaining)
 		if b.toolCalls.CompareAndSwap(used, used+allowed) {
 			return int(allowed)
 		}

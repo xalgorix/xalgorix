@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"log"
+	"maps"
 )
 
 func knownPlanCounters(present bool, total, completed, skipped, unfinished int) (*int, *int, *int, *int) {
@@ -223,9 +224,7 @@ func cloneSessionUsage(usage map[string]sessionUsage) map[string]sessionUsage {
 		return nil
 	}
 	copy := make(map[string]sessionUsage, len(usage))
-	for id, counters := range usage {
-		copy[id] = counters
-	}
+	maps.Copy(copy, usage)
 	return copy
 }
 

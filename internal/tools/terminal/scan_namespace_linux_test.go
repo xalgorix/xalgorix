@@ -277,7 +277,7 @@ func TestTerminalCommandsRunInTheScanNamespace(t *testing.T) {
 	})
 
 	self := strconv.Itoa(os.Getpid())
-	out, code := runShellInternal(sc.ID, `printf 'pwd=%s\n' "$PWD"; test -e /proc/`+self+` && echo host=visible || echo host=hidden; nohup sleep 300 >/dev/null 2>&1 & echo started`)
+	out, code := runShellWithContext(sc.ID, `printf 'pwd=%s\n' "$PWD"; test -e /proc/`+self+` && echo host=visible || echo host=hidden; nohup sleep 300 >/dev/null 2>&1 & echo started`)
 	if code != 0 {
 		t.Fatalf("exit=%d output=%q", code, out)
 	}
@@ -287,7 +287,7 @@ func TestTerminalCommandsRunInTheScanNamespace(t *testing.T) {
 		}
 	}
 
-	out, code = runShellInternal(sc.ID, `ps -e -o comm= | grep -c '^sleep$'`)
+	out, code = runShellWithContext(sc.ID, `ps -e -o comm= | grep -c '^sleep$'`)
 	if code != 0 || !strings.Contains(out, "1") {
 		t.Fatalf("background process from the previous command not visible: exit=%d %q", code, out)
 	}

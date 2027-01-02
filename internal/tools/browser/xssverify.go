@@ -307,8 +307,8 @@ func parseFormBody(data string) [][2]string {
 			continue
 		}
 		key, val := pair, ""
-		if i := strings.IndexByte(pair, '='); i >= 0 {
-			key, val = pair[:i], pair[i+1:]
+		if before, after, ok := strings.Cut(pair, "="); ok {
+			key, val = before, after
 		}
 		if dk, err := url.QueryUnescape(key); err == nil {
 			key = dk

@@ -3,6 +3,7 @@ package providers
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -41,10 +42,5 @@ func OpenAICompatibleURL(apiBase, resource string) string {
 }
 
 func hasAPIVersionSegment(path string) bool {
-	for _, segment := range strings.Split(strings.Trim(path, "/"), "/") {
-		if apiVersionSegmentPattern.MatchString(segment) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(strings.Split(strings.Trim(path, "/"), "/"), apiVersionSegmentPattern.MatchString)
 }

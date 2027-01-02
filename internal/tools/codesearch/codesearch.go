@@ -41,16 +41,12 @@ func SetSourceRoot(contextID, path string) {
 	sourceRoots[contextID] = path
 }
 
-func getSourceRoot(contextID string) string {
-	rootMu.RLock()
-	defer rootMu.RUnlock()
-	return sourceRoots[contextID]
-}
-
 // GetSourceRoot returns the resolved source directory for a scan context, or
 // "" when whitebox source is not configured/resolved.
 func GetSourceRoot(contextID string) string {
-	return getSourceRoot(contextID)
+	rootMu.RLock()
+	defer rootMu.RUnlock()
+	return sourceRoots[contextID]
 }
 
 // sinkPatterns maps a vulnerability class to a ripgrep regex covering common
@@ -89,7 +85,7 @@ func Register(r *tools.Registry) {
 }
 
 func executeWithContext(contextID string, args map[string]string) (tools.Result, error) {
-	root := getSourceRoot(contextID)
+	root := GetSourceRoot(contextID)
 	if root == "" {
 		return tools.Result{Output: "❌ Whitebox source not available for this scan (set XALGORIX_SOURCE_REPO to a git URL or local path). Fall back to black-box testing (fetch and read client-side JS bundles with http_request/browser to discover endpoints)."}, nil
 	}
@@ -203,7 +199,7 @@ type SinkMatch struct {
 // deterministically populate source->sink hypotheses. A single class whose
 // search times out is skipped rather than failing the whole sweep.
 func SinkScan(contextID string, maxPerClass int) (map[string][]SinkMatch, error) {
-	root := getSourceRoot(contextID)
+	root := GetSourceRoot(contextID)
 	if root == "" {
 		return nil, fmt.Errorf("whitebox source not configured for scan %q", contextID)
 	}
@@ -360,7 +356,7 @@ var routePatterns = []routePattern{
 // internal/admin routes a black-box crawler can't reach — so each route becomes
 // a reachable endpoint to test and a correlation anchor for co-located sinks.
 func RouteScan(contextID string, max int) ([]RouteMatch, error) {
-	root := getSourceRoot(contextID)
+	root := GetSourceRoot(contextID)
 	if root == "" {
 		return nil, fmt.Errorf("whitebox source not configured for scan %q", contextID)
 	}

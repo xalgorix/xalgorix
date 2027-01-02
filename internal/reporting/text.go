@@ -167,10 +167,7 @@ func PrepareCodeBlock(content string, maxLines, maxCols int) string {
 				truncated = true
 				break
 			}
-			take := maxCols
-			if len(runes) < take {
-				take = len(runes)
-			}
+			take := min(len(runes), maxCols)
 			out = append(out, string(runes[:take]))
 			runes = runes[take:]
 		}

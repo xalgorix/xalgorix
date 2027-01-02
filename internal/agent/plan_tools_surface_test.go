@@ -109,7 +109,7 @@ func TestBuildPlanKeepsApplicabilityLanesForObservedRoutes(t *testing.T) {
 	hookPlanner(a.state, map[string]string{})
 
 	for _, task := range a.state.Plan.Tasks {
-		if normalizeCoverageClass(task.VulnClass) == "file-upload" {
+		if CanonicalVulnClassID(task.VulnClass) == "file-upload" {
 			return
 		}
 	}

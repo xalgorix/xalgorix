@@ -17,6 +17,7 @@
   - Stopping, deleting and running a schedule by hand now ask first. A setting that could not be saved says why.
   - Fonts and icons ship with the scanner, so the dashboard still loads nothing from outside.
   - Addresses, API calls, settings and scan behavior are unchanged.
+- **The scanner's code is easier to work on.** Copies of the same logic were merged into one, and the largest functions are split into named steps. Scans, reports, settings and saved scans work as before.
 
 ### Removed
 - **Code and files that nothing used.** Functions, settings fields, dashboard components, translations, packages and pictures that no part of the scanner referred to any more. Scans, addresses, settings and saved scans work as before.

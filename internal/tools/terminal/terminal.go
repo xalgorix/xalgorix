@@ -180,11 +180,11 @@ func contentDiscoveryRuns(command string) (runs int, repeated bool) {
 		}
 		chain := invokedCommandChain(simple)
 		for i, name := range chain {
-			if !containsString(contentDiscoveryTools, name) {
+			if !slices.Contains(contentDiscoveryTools, name) {
 				continue
 			}
 			runs++
-			if loopDepth > 0 || containsString(chain[:i], "xargs") || containsString(chain[:i], "parallel") {
+			if loopDepth > 0 || slices.Contains(chain[:i], "xargs") || slices.Contains(chain[:i], "parallel") {
 				repeated = true
 			}
 		}
@@ -192,18 +192,9 @@ func contentDiscoveryRuns(command string) (runs int, repeated bool) {
 	return runs, repeated
 }
 
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 // NormalizeCommandForRequestRatePolicy rewrites known scanner flags so terminal
 // commands honor the effective per-scan request-rate policy. It is exported so
-// callers can normalize before broadcasting the tool event, while runShellInternal
+// callers can normalize before broadcasting the tool event, while runShellWithContext
 // calls it again as a defense in depth for direct terminal execution paths.
 func NormalizeCommandForRequestRatePolicy(contextID string, command string) (string, string) {
 	policy := requestRatePolicyForContext(contextID)
@@ -1548,13 +1539,6 @@ func ensureVenv() {
 	}
 }
 
-// runShellWithContext executes a shell command using the terminal store for the
-// given context ID. This ensures streaming callbacks and process tracking are
-// routed through the correct per-session store instead of the global default.
-func runShellWithContext(contextID string, command string) (string, int) {
-	return runShellInternal(contextID, command)
-}
-
 // effectiveWorkDirForContext resolves the working directory for a terminal
 // command. Resolution order (R8.6, R8.10):
 //
@@ -1773,7 +1757,9 @@ cd() {
 	return b.String()
 }
 
-func runShellInternal(contextID string, command string) (string, int) {
+// runShellWithContext runs a shell command with the terminal state of the given
+// scan context, which holds its streaming callback and process tracking.
+func runShellWithContext(contextID string, command string) (string, int) {
 	contextID = normalizeContextID(contextID)
 	// Ensure venv exists
 	ensureVenv()
@@ -1811,10 +1797,7 @@ func runShellInternal(contextID string, command string) (string, int) {
 	}
 	cleanCmd = wordlistCmd
 	commandNotice := ratePolicyNotice + dirbusterNotice + wordlistNotice
-	timeout := computeTimeout(cleanCmd)
-	if timeout > hardMaxTimeout {
-		timeout = hardMaxTimeout
-	}
+	timeout := min(computeTimeout(cleanCmd), hardMaxTimeout)
 	rateRuntime, err := prepareRequestRateRuntime(workDir, requestRatePolicyForContext(contextID))
 	if err != nil {
 		return commandNotice + fmt.Sprintf("Failed to prepare request-rate runtime %s: %v", workDir, err), -1

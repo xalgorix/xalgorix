@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -275,106 +276,70 @@ type cliArgs struct {
 
 func parseArgs() cliArgs {
 	var args cliArgs
+	set := func(field *string) func(string) {
+		return func(value string) { *field = value }
+	}
+	add := func(list *[]string) func(string) {
+		return func(value string) { *list = append(*list, value) }
+	}
+	// Flags that take a value, as "--flag value" or "--flag=value".
+	values := map[string]func(string){
+		"--target":      add(&args.targets),
+		"--allow-host":  add(&args.allowHosts),
+		"--instruction": set(&args.instruction),
+		"--header":      add(&args.headers),
+		"--source":      set(&args.source),
+		"--code-scan":   set(&args.codeScan),
+		"--model":       set(&args.model),
+		"--bind":        set(&args.bind),
+		"--port": func(value string) {
+			port, err := strconv.Atoi(value)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Invalid --port value %q: %v\n", value, err)
+				os.Exit(1)
+			}
+			args.port = port
+		},
+	}
+	short := map[string]string{
+		"-t": "--target", "-i": "--instruction", "-H": "--header",
+		"-s": "--source", "-m": "--model", "-p": "--port",
+	}
+	switches := map[string]*bool{
+		"--web": &args.webUI, "-w": &args.webUI,
+		"--mcp":    &args.mcp,
+		"--update": &args.update, "-up": &args.update,
+		"--setup":   &args.setup,
+		"--version": &args.version, "-v": &args.version,
+		"--start":             &args.start,
+		"--stop":              &args.stop,
+		"--restart":           &args.restart,
+		"--restart-when-idle": &args.restartIdle, "--restart-idle": &args.restartIdle,
+		"--uninstall": &args.uninstall,
+	}
 
 	osArgs := os.Args[1:]
 	for i := 0; i < len(osArgs); i++ {
-		switch osArgs[i] {
-		case "--target", "-t":
-			if i+1 < len(osArgs) {
-				i++
-				args.targets = append(args.targets, osArgs[i])
-			}
-		case "--allow-host":
-			if i+1 < len(osArgs) {
-				i++
-				args.allowHosts = append(args.allowHosts, osArgs[i])
-			}
-		case "--instruction", "-i":
-			if i+1 < len(osArgs) {
-				i++
-				args.instruction = osArgs[i]
-			}
-		case "--header", "-H":
-			if i+1 < len(osArgs) {
-				i++
-				args.headers = append(args.headers, osArgs[i])
-			}
-		case "--source", "-s":
-			if i+1 < len(osArgs) {
-				i++
-				args.source = osArgs[i]
-			}
-		case "--code-scan":
-			if i+1 < len(osArgs) {
-				i++
-				args.codeScan = osArgs[i]
-			}
-		case "--model", "-m":
-			if i+1 < len(osArgs) {
-				i++
-				args.model = osArgs[i]
-			}
-		case "--port", "-p":
-			if i+1 < len(osArgs) {
-				i++
-				if p, err := strconv.Atoi(osArgs[i]); err == nil {
-					args.port = p
-				} else {
-					fmt.Fprintf(os.Stderr, "Invalid --port value %q: %v\n", osArgs[i], err)
-					os.Exit(1)
-				}
-			}
-		case "--web", "-w":
-			args.webUI = true
-		case "--mcp":
-			args.mcp = true
-		case "--bind":
-			if i+1 < len(osArgs) {
-				i++
-				args.bind = osArgs[i]
-			}
-		case "--update", "-up":
-			args.update = true
-		case "--setup":
-			args.setup = true
-		case "--version", "-v":
-			args.version = true
-		case "--start":
-			args.start = true
-		case "--stop":
-			args.stop = true
-		case "--restart":
-			args.restart = true
-		case "--restart-when-idle", "--restart-idle":
-			args.restartIdle = true
-		case "--uninstall":
-			args.uninstall = true
-		case "--help", "-h":
+		arg := osArgs[i]
+		if arg == "--help" || arg == "-h" {
 			printUsage()
 			os.Exit(0)
-		default:
-			if strings.HasPrefix(osArgs[i], "--target=") {
-				args.targets = append(args.targets, strings.TrimPrefix(osArgs[i], "--target="))
-			} else if strings.HasPrefix(osArgs[i], "--allow-host=") {
-				args.allowHosts = append(args.allowHosts, strings.TrimPrefix(osArgs[i], "--allow-host="))
-			} else if strings.HasPrefix(osArgs[i], "--instruction=") {
-				args.instruction = strings.TrimPrefix(osArgs[i], "--instruction=")
-			} else if strings.HasPrefix(osArgs[i], "--header=") {
-				args.headers = append(args.headers, strings.TrimPrefix(osArgs[i], "--header="))
-			} else if strings.HasPrefix(osArgs[i], "--source=") {
-				args.source = strings.TrimPrefix(osArgs[i], "--source=")
-			} else if strings.HasPrefix(osArgs[i], "--code-scan=") {
-				args.codeScan = strings.TrimPrefix(osArgs[i], "--code-scan=")
-			} else if strings.HasPrefix(osArgs[i], "--model=") {
-				args.model = strings.TrimPrefix(osArgs[i], "--model=")
-			} else if strings.HasPrefix(osArgs[i], "--port=") {
-				_, _ = fmt.Sscanf(strings.TrimPrefix(osArgs[i], "--port="), "%d", &args.port)
-			} else if strings.HasPrefix(osArgs[i], "--bind=") {
-				args.bind = strings.TrimPrefix(osArgs[i], "--bind=")
+		}
+		if on, ok := switches[arg]; ok {
+			*on = true
+		} else if setValue, ok := values[cmp.Or(short[arg], arg)]; ok {
+			if i+1 < len(osArgs) {
+				i++
+				setValue(osArgs[i])
+			}
+		} else if name, value, ok := strings.Cut(arg, "="); ok {
+			if name == "--port" {
+				_, _ = fmt.Sscanf(value, "%d", &args.port)
+			} else if setValue, ok := values[name]; ok {
+				setValue(value)
 			}
 		}
 	}
-
 	return args
 }
 

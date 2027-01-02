@@ -450,9 +450,9 @@ func TestRunShellScopesHomeAndBlocksCdOutsideWorkspace(t *testing.T) {
 		scanctx.Deactivate(sc.ID)
 	}()
 
-	out, code := runShellInternal(sc.ID, `printf 'home=%s\npwd=%s\ntmpdir=%s\n' "$HOME" "$PWD" "$TMPDIR"; cd /root; printf 'after=%s\n' "$PWD"`)
+	out, code := runShellWithContext(sc.ID, `printf 'home=%s\npwd=%s\ntmpdir=%s\n' "$HOME" "$PWD" "$TMPDIR"; cd /root; printf 'after=%s\n' "$PWD"`)
 	if code != 0 {
-		t.Fatalf("runShellInternal exit=%d output=%q", code, out)
+		t.Fatalf("runShellWithContext exit=%d output=%q", code, out)
 	}
 	if !strings.Contains(out, "home="+sc.ScanDir) {
 		t.Fatalf("HOME was not scoped to scan dir: %q", out)

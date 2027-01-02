@@ -19,10 +19,7 @@ func parsePageParams(pageStr, sizeStr string) (page, size int) {
 		page = v
 	}
 	if v, err := strconv.Atoi(strings.TrimSpace(sizeStr)); err == nil && v >= 1 {
-		size = v
-		if size > 500 {
-			size = 500
-		}
+		size = min(v, 500)
 	}
 	return page, size
 }
@@ -161,17 +158,8 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
 	}
 	page, size := parsePageParams(pageStr, sizeStr)
 	total := len(scans)
-	start := (page - 1) * size
-	if start < 0 {
-		start = 0
-	}
-	if start > total {
-		start = total
-	}
-	end := start + size
-	if end > total {
-		end = total
-	}
+	start := min(max((page-1)*size, 0), total)
+	end := min(start+size, total)
 	items := scans[start:end]
 	if items == nil {
 		items = []scanListItem{}

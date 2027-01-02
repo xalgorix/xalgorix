@@ -36,10 +36,7 @@ func RiskScore(vulns []Vuln) float64 {
 	}
 	sort.Float64s(scores)
 	n := len(scores)
-	top := 5
-	if n < top {
-		top = n
-	}
+	top := min(n, 5)
 	sum := 0.0
 	for i := 0; i < top; i++ {
 		sum += scores[n-1-i]

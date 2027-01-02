@@ -139,10 +139,3 @@ func TestHookOASTVerificationWorkflowEscalatesOnRepeatedPositivePolls(t *testing
 		t.Fatal("a new token must get the fresh nudge")
 	}
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

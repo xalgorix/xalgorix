@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"sort"
 	"strings"
@@ -319,9 +320,7 @@ func cloneWithout(m map[string]any, drop string) map[string]any {
 
 func cloneWith(m map[string]any, key string, val any) map[string]any {
 	out := make(map[string]any, len(m)+1)
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	out[key] = val
 	return out
 }

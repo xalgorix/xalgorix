@@ -65,10 +65,7 @@ func (p RequestRatePolicy) Delay() time.Duration {
 	if p.MaxRPS <= 0 {
 		return 0
 	}
-	ms := int(math.Ceil(1000 / p.MaxRPS))
-	if ms < 1 {
-		ms = 1
-	}
+	ms := max(int(math.Ceil(1000/p.MaxRPS)), 1)
 	return time.Duration(ms) * time.Millisecond
 }
 

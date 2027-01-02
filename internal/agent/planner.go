@@ -34,6 +34,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,12 +248,7 @@ func hasReDoSTask(p *Plan) bool {
 	if p == nil {
 		return false
 	}
-	for _, task := range p.Tasks {
-		if isReDoSTask(task) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Tasks, isReDoSTask)
 }
 
 func newReDoSTask() *Task {
@@ -477,7 +473,7 @@ func AutoPlanFromState(state *ScanState) *Plan {
 // request to the endpoint are deliberately insufficient: either shortcut can
 // make the planner silently skip untested class/endpoint pairs.
 func endpointTestedForClass(state *ScanState, endpoint, class string) bool {
-	if canonical := normalizeCoverageClass(class); canonical != "" {
+	if canonical := CanonicalVulnClassID(class); canonical != "" {
 		class = canonical
 	}
 	aliases := endpointCoverageLookupAliases(endpoint)
@@ -559,8 +555,8 @@ func endpointTemplateMatches(template, endpoint string) bool {
 		name := ""
 		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
 			name = strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-		} else if strings.HasPrefix(part, ":") {
-			name = strings.TrimPrefix(part, ":")
+		} else if after, ok := strings.CutPrefix(part, ":"); ok {
+			name = after
 		}
 		if name != "" && validParamName(name) {
 			if actual[i] == "" {
@@ -583,10 +579,8 @@ func endpointSetContains(set map[string]bool, aliases []string) bool {
 	}
 	for endpoint := range set {
 		for _, storedAlias := range endpointCoverageAliases(endpoint) {
-			for _, wanted := range aliases {
-				if storedAlias == wanted {
-					return true
-				}
+			if slices.Contains(aliases, storedAlias) {
+				return true
 			}
 		}
 	}
@@ -1156,17 +1150,17 @@ func classAllowedForState(state *ScanState, class string) bool {
 		return true
 	}
 	if state.DelegatedAgent {
-		canonical := normalizeCoverageClass(class)
+		canonical := CanonicalVulnClassID(class)
 		assigned := false
 		if state.LaneScoped {
 			for _, c := range state.AssignedClasses {
-				assigned = assigned || normalizeCoverageClass(c) == canonical
+				assigned = assigned || CanonicalVulnClassID(c) == canonical
 			}
 		} else if state.Plan != nil {
 			// A custom delegated task has its own model-authored contract;
 			// it does not inherit the coordinator's entire assessment floor.
 			for _, t := range state.Plan.Tasks {
-				assigned = assigned || normalizeCoverageClass(t.VulnClass) == canonical
+				assigned = assigned || CanonicalVulnClassID(t.VulnClass) == canonical
 			}
 		}
 		if !assigned {

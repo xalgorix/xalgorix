@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -316,12 +317,7 @@ func requireClassPhase(t *testing.T, class string, phase int) {
 }
 
 func hasPhase(phases []int, want int) bool {
-	for _, p := range phases {
-		if p == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(phases, want)
 }
 
 // TestPhasesInUseFollowsWorkWhileReconIsOpen reproduces the A/B run that found

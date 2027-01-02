@@ -18,6 +18,7 @@ package agent
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -168,12 +169,7 @@ func isScanArtifactHost(host string) bool {
 	if oastBaseHosts[host] {
 		return true
 	}
-	for _, legend := range probeLegendHosts {
-		if host == legend {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(probeLegendHosts, host)
 }
 
 // isScanArtifactURL reports whether the URL points at scanner-side payload

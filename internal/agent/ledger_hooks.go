@@ -521,22 +521,17 @@ func fencedCodeBlocks(output string) []string {
 	for _, fence := range []string{"```", "~~~"} {
 		rest := output
 		for {
-			start := strings.Index(rest, fence)
-			if start < 0 {
+			_, after, _ := strings.Cut(rest, fence)
+			inner, next, ok := strings.Cut(after, fence)
+			if !ok {
 				break
 			}
-			after := rest[start+len(fence):]
-			end := strings.Index(after, fence)
-			if end < 0 {
-				break
-			}
-			inner := after[:end]
 			// Allow an optional language tag line (```json, ```bash).
 			if nl := strings.IndexByte(inner, '\n'); nl >= 0 && !strings.ContainsAny(inner[:nl], " {=") {
 				inner = inner[nl+1:]
 			}
 			blocks = append(blocks, inner)
-			rest = after[end+len(fence):]
+			rest = next
 		}
 	}
 	return blocks

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,9 +293,7 @@ func GetAllNotesForContext(contextID string) map[string]string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make(map[string]string, len(s.store))
-	for k, v := range s.store {
-		result[k] = v
-	}
+	maps.Copy(result, s.store)
 	return result
 }
 

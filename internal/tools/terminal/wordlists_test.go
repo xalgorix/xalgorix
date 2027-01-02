@@ -244,9 +244,9 @@ printf 'WORDLIST=%s\n' "$wordlist"
 	}()
 
 	missing := "/opt/SecLists/Discovery/Web-Content/xalgorix-issue-630-missing.txt"
-	output, exitCode := runShellInternal(sc.ID, "ffuf -u https://example.test/FUZZ -w "+missing)
+	output, exitCode := runShellWithContext(sc.ID, "ffuf -u https://example.test/FUZZ -w "+missing)
 	if exitCode != 0 {
-		t.Fatalf("runShellInternal() exit = %d, output:\n%s", exitCode, output)
+		t.Fatalf("runShellWithContext() exit = %d, output:\n%s", exitCode, output)
 	}
 	if !strings.Contains(output, "[WORDLIST]") || !strings.Contains(output, "bundled fallback") {
 		t.Fatalf("output does not disclose portable fallback:\n%s", output)
