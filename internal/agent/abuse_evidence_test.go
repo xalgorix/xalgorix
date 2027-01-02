@@ -228,3 +228,16 @@ func TestEveryPlannedClassCanBeTested(t *testing.T) {
 		}
 	}
 }
+
+// A class filed as refused needs one test sent when its tests are recognized.
+// Business rules are judged by a note as well, so that class is exempt.
+func TestRefusalRuleCoversRecognizedClasses(t *testing.T) {
+	for class, want := range map[string]bool{
+		"nosqli": true, "mass-assignment": true, "privilege-escalation": true, "auth-bypass": true, "sqli": true,
+		"business-logic": false, "auth": false,
+	} {
+		if got := classNeedsRequestEvidence(class); got != want {
+			t.Errorf("%s needs a request = %v, want %v", class, got, want)
+		}
+	}
+}
