@@ -858,7 +858,10 @@ type Server struct {
 	// forceRestartFn performs an immediate restart for POST /api/restart?force=true.
 	// nil in production (the handler re-execs via restartNow); tests set it to a
 	// stub so the force path can be exercised without exec'ing the process.
-	forceRestartFn         func()
+	forceRestartFn func()
+	// hostAnswers replaces the check of a wildcard scan's hosts in tests. nil
+	// in production.
+	hostAnswers            func(ctx context.Context, host string) bool
 	dataDir                string
 	currentScanID          string
 	discordWebhook         string

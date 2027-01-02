@@ -700,6 +700,16 @@ function SubdomainsTab({ subScans }: { subScans: SubScanSummary[] }) {
                     {sub.id}
                   </div>
                 )}
+                {/* Listed as finished, yet never scanned: say so. */}
+                {!sub.id && sub.stop_reason === "target_unreachable" && (
+                  <div className="mt-0.5 text-[13px] text-muted-foreground">
+                    {t(
+                      sub.status === "pending" || sub.status === "running"
+                        ? "scanDetail.sub.retryLater"
+                        : "scanDetail.sub.noAnswer",
+                    )}
+                  </div>
+                )}
                 {/* The columns that do not fit a narrow list. */}
                 <div className="mt-0.5 flex flex-wrap gap-x-3 text-[13px] text-muted-foreground lg:hidden">
                   {sub.started_at && <span className="sm:hidden">{timeAgo(sub.started_at)}</span>}

@@ -70,7 +70,14 @@ func aggregateWildcardAssessment(rec *ScanRecord) {
 	incomplete := !isCompletedScanStatus(rec.Status)
 	total, completed, skipped, unfinished := 0, 0, 0, 0
 	seenIDs := make(map[string]bool)
+	assessed := 0
 	for _, child := range rec.SubScans {
+		// Its outcome is known, and it never had a plan to add up.
+		if child.neverAnswered() {
+			allFull, incomplete = false, true
+			continue
+		}
+		assessed++
 		knownPlan := knownSubScanPlan(child)
 		planClaimed := child.PlanPresent || child.PlanTasksTotal != 0 || child.PlanTasksCompleted != 0 || child.PlanTasksSkipped != 0 || child.PlanTasksUnfinished != 0
 		allPlans = allPlans && knownPlan
@@ -92,6 +99,7 @@ func aggregateWildcardAssessment(rec *ScanRecord) {
 		incomplete = incomplete || child.Completion == "partial" || !isCompletedScanStatus(child.Status) ||
 			(knownPlan && child.PlanTasksUnfinished > 0)
 	}
+	allPlans = allPlans && assessed > 0
 	rec.PlanPresent = allPlans
 	rec.PlanTasksTotal, rec.PlanTasksCompleted, rec.PlanTasksSkipped, rec.PlanTasksUnfinished = 0, 0, 0, 0
 	if allPlans {
