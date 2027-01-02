@@ -150,6 +150,10 @@ func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*mul
 	resumeReplaces := req.resumeReplaces
 	req.resumeReplaces = nil
 	placeholderDir := ""
+	if req.IsResume && len(cleanTargets) > 0 && len(safeTargets) == 0 {
+		log.Printf("[queue] refusing resume of %s: %v", instanceID, errNoAllowedTargets)
+		return nil, errNoAllowedTargets
+	}
 
 	// Register instance as pending initially
 	instance := &ScanInstance{
@@ -172,12 +176,19 @@ func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*mul
 		TargetAuthSecondary: req.TargetAuthSecondary,
 		SourceRepo:          req.SourceRepo,
 		ScanContext:         req.ScanContext,
+		modelChoice:         req.modelChoice(),
+		codeScanMode:        req.codeScanMode,
+		allowLoopbackPorts:  req.allowLoopbackPorts,
+		hadSecrets:          req.hadSecrets,
 		machineOrigin:       req.MachineOrigin,
 		SubScans:            make([]SubScanSummary, 0),
 		snapshotFinalizing:  true,
 		Iterations:          req.ResumeIterations,
 		TotalTokens:         req.ResumeTotalTokens,
 		ToolCalls:           req.ResumeToolCalls,
+	}
+	if len(req.Targets) == 0 {
+		instance.Targets = strings.Join(cleanTargets, ", ") // the run fails; show what was refused
 	}
 	s.seedResumeInstanceFromRecord(instance, req)
 	// Disk discovery is intentionally outside the global instance-map lock.
@@ -326,6 +337,10 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 		s.closeQueueRun(run, ranScan, r != nil)
 	}()
 
+	if len(run.req.Targets) == 0 {
+		s.failQueueWithoutTargets(run)
+		return
+	}
 	if !s.waitForScanSlot(run) {
 		return
 	}
@@ -973,6 +988,7 @@ func (s *Server) newScanSession(ctx context.Context, scanCfg *config.Config, req
 		sourceRepo:         req.SourceRepo,
 		scanContext:        req.ScanContext,
 		machineOrigin:      req.MachineOrigin,
+		lostSecrets:        req.lostSecrets(),
 		llmClient:          s.scanLLMClientForRequest(req, scanCfg),
 	}
 }

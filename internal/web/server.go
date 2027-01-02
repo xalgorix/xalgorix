@@ -382,7 +382,7 @@ func canStartInstanceStatus(status string) bool {
 func rerunRequestFromInstance(inst *ScanInstance, machineCaller bool) ScanRequest {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
-	return ScanRequest{
+	req := ScanRequest{
 		Targets:             strings.Split(inst.Targets, ", "),
 		Instruction:         inst.Instruction,
 		ScanMode:            inst.ScanMode,
@@ -399,7 +399,12 @@ func rerunRequestFromInstance(inst *ScanInstance, machineCaller bool) ScanReques
 		SourceRepo:          inst.SourceRepo,
 		ScanContext:         inst.ScanContext,
 		MachineOrigin:       inst.machineOrigin || machineCaller,
+		hadSecrets:          inst.hadSecrets,
+		codeScanMode:        inst.codeScanMode,
+		allowLoopbackPorts:  inst.allowLoopbackPorts,
 	}
+	req.setModelChoice(inst.modelChoice)
+	return req
 }
 
 // ─── Authentication ─────────────────────────────────────────────────────────
@@ -515,6 +520,10 @@ type ScanRequest struct {
 	// per-scan loopback allowlist the scope guard honors for provision scans.
 	codeScanMode       agent.CodeScanMode `json:"-"`
 	allowLoopbackPorts []int              `json:"-"`
+
+	// hadSecrets marks the secrets the scan was started with, also when a
+	// resume after a restart no longer has them (see lostSecrets).
+	hadSecrets scanSecretMarks
 }
 
 // WSEvent is a WebSocket message sent to clients.
@@ -716,6 +725,17 @@ type QueueState struct {
 	Iterations            int      `json:"iterations,omitempty"`
 	TotalTokens           int      `json:"total_tokens,omitempty"`
 	ToolCalls             int      `json:"tool_calls,omitempty"`
+
+	// What the scan was started with besides its targets, without secrets:
+	// see saveInputs.
+	ScanContext     string          `json:"scan_context,omitempty"`
+	SourceRepo      string          `json:"source_repo,omitempty"`
+	CodeScan        string          `json:"code_scan,omitempty"`
+	LoopbackPorts   []int           `json:"loopback_ports,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	APIBase         string          `json:"api_base,omitempty"`
+	ProviderProfile string          `json:"provider_profile,omitempty"`
+	HadSecrets      scanSecretMarks `json:"had_secrets,omitzero"`
 }
 
 // ScanInstance represents a running or completed scan instance.
@@ -761,6 +781,13 @@ type ScanInstance struct {
 	TargetAuthSecondary string `json:"-"`
 	SourceRepo          string `json:"-"`
 	ScanContext         string `json:"-"`
+	// More of the request, for the same purpose: the scan's own model provider
+	// (with its key), the code-scan mode with its local port, and which of the
+	// secrets above it was started with.
+	modelChoice        scanModelChoice
+	codeScanMode       agent.CodeScanMode
+	allowLoopbackPorts []int
+	hadSecrets         scanSecretMarks
 	// machineOrigin carries ScanRequest.MachineOrigin to saved-scan starts and
 	// paused resumes that rebuild the request from the instance.
 	machineOrigin bool
@@ -1880,6 +1907,9 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			TargetAuthSecondary: req.TargetAuthSecondary,
 			SourceRepo:          req.SourceRepo,
 			ScanContext:         req.ScanContext,
+			modelChoice:         req.modelChoice(),
+			codeScanMode:        req.codeScanMode,
+			allowLoopbackPorts:  req.allowLoopbackPorts,
 			machineOrigin:       req.MachineOrigin,
 		}
 		chatCfg := scanCfg
@@ -2889,6 +2919,7 @@ func (s *Server) restartInstance(w http.ResponseWriter, r *http.Request, inst *S
 	req := rerunRequestFromInstance(inst, isMachineCaller(r.Context()))
 
 	scanCfg := *s.cfg // shallow copy
+	s.applyScanLLMOverrides(context.WithoutCancel(r.Context()), &scanCfg, req)
 	go s.runMultiScan(req, &scanCfg)
 
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "restarted"})
@@ -2923,6 +2954,7 @@ func (s *Server) startInstance(w http.ResponseWriter, r *http.Request, instanceI
 	}
 
 	scanCfg := *s.cfg
+	s.applyScanLLMOverrides(context.WithoutCancel(r.Context()), &scanCfg, req)
 	newID := randomSlug()
 	go s.runMultiScan(req, &scanCfg, newID)
 
@@ -3037,7 +3069,7 @@ func (s *Server) resumeInstance(w http.ResponseWriter, r *http.Request, inst *Sc
 			s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: inst.ID})
 		}
 		code := http.StatusConflict
-		if !errors.As(err, &tombstoned) && !errors.Is(err, errPausedInstanceGone) &&
+		if !errors.As(err, &tombstoned) && !errors.Is(err, errPausedInstanceGone) && !errors.Is(err, errNoAllowedTargets) &&
 			!errors.Is(err, errInstanceIDInUse) && !errors.Is(err, errQueueOwnedElsewhere) {
 			code = http.StatusInternalServerError
 		}
@@ -3049,6 +3081,7 @@ func (s *Server) resumeInstance(w http.ResponseWriter, r *http.Request, inst *Sc
 	}
 
 	scanCfg := *s.cfg
+	s.applyScanLLMOverrides(context.WithoutCancel(r.Context()), &scanCfg, req)
 	go s.runRegisteredMultiScan(run, &scanCfg)
 
 	s.broadcastToInstance(inst.ID, WSEvent{Type: "resumed", Content: "Scan resumed"})
@@ -3108,6 +3141,7 @@ type scanSession struct {
 	machineOrigin       bool                 // started by a machine API token (see ScanRequest.MachineOrigin); persisted on the record
 	codeScanMode        agent.CodeScanMode   // code-first scan mode (see ScanRequest.CodeScan)
 	allowLoopbackPorts  []int                // per-scan loopback allowlist for provision scans (scope-guard exemption)
+	lostSecrets         scanSecretMarks      // what the scan was started with and a restart dropped (see ScanRequest.lostSecrets)
 
 	// llmClient, when non-nil, is a pre-built llm.Client carrying
 	// a per-scan endpoint resolver derived from the originating
@@ -3594,6 +3628,7 @@ func (s *Server) handleQueueResume(w http.ResponseWriter, r *http.Request) {
 		}
 		totalRemaining += len(req.Targets)
 		scanCfg := *s.cfg
+		s.applyScanLLMOverrides(context.WithoutCancel(r.Context()), &scanCfg, req)
 		instanceID := entry.state.InstanceID
 		resumeKey := queueResumeEntryKey(entry)
 		s.markQueueResumeLaunchingLocked(resumeKey)

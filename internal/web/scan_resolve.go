@@ -120,12 +120,13 @@ func (s *Server) isUploadPath(folder, p string) bool {
 
 // scanConfigForRun is the config a registered scan run uses: cfg itself for
 // operator scans, and cfg without the operator's global defaults for scans a
-// machine API token started.
+// machine API token started. A scan that lost its own login does not get the
+// global one instead.
 func scanConfigForRun(req ScanRequest, cfg *config.Config) *config.Config {
 	if req.MachineOrigin {
 		return withoutOperatorScanDefaults(cfg)
 	}
-	return cfg
+	return withoutDefaultsForLostSecrets(req, cfg)
 }
 
 // withoutOperatorScanDefaults returns a copy of cfg without the operator's
