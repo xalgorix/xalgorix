@@ -303,7 +303,7 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 		if reason := planSkipRejection(a.state, t, disposition, notes); reason != "" {
 			return tools.Result{Error: reason}, nil
 		}
-		if reason := a.unreachableClaimRejection(t, disposition); reason != "" {
+		if reason := a.unreachableClaimRejection(t, disposition, notes); reason != "" {
 			return tools.Result{Error: reason}, nil
 		}
 	}

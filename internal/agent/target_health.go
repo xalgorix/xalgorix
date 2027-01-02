@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ func (a *Agent) confirmTargetUnresponsive() bool {
 	return confirmed && a.ctx.Err() == nil
 }
 
+// operatorRuleRe matches a note that gives the operator's own rules, not the
+// target's behavior, as the reason.
+var operatorRuleRe = regexp.MustCompile(`(?i)\boperator\b|\binstruct(?:ion|ed)|\brules? of engagement|\bout[ -]of[ -]scope\b`)
+
 // unreachableClaimRejection returns why an engine-owned check cannot be closed
 // as blocked because of the target, or "" when it can.
 //
@@ -47,8 +52,9 @@ func (a *Agent) confirmTargetUnresponsive() bool {
 // check that, so it does: a target that answers is reachable, also when a
 // firewall refuses some requests. Once such a claim was wrong, the neighboring
 // label "blocked_policy" needs a request of the class to have been sent,
-// so that the same untested checks are not closed under another name.
-func (a *Agent) unreachableClaimRejection(t *Task, disposition string) string {
+// so that the same untested checks are not closed under another name. A test
+// the operator ruled out is never asked for.
+func (a *Agent) unreachableClaimRejection(t *Task, disposition, notes string) string {
 	if t == nil || t.Origin != "auto" || t.VulnClass == "" || a.state == nil {
 		return ""
 	}
@@ -63,11 +69,12 @@ func (a *Agent) unreachableClaimRejection(t *Task, disposition string) string {
 			"task %q (%s) cannot be closed as blocked_unreachable: %s answered just now with HTTP %d. Test the class on its applicable routes, at a slower pace if requests are being refused. A refused request (403, 406, 429) is an answer: if the target still refuses this class after you sent it, use blocked_policy and name the routes and the responses.",
 			t.ID, t.VulnClass, origin, status)
 	case DispositionBlockedPolicy:
-		if !a.state.UnreachableClaimRefuted || !classNeedsRequestEvidence(t.VulnClass) || classExercisedTargetWide(a.state, t.VulnClass) {
+		if !a.state.UnreachableClaimRefuted || operatorRuleRe.MatchString(notes) ||
+			!classNeedsRequestEvidence(t.VulnClass) || classExercisedTargetWide(a.state, t.VulnClass) {
 			return ""
 		}
 		return fmt.Sprintf(
-			"task %q (%s) cannot be closed as blocked_policy yet: the target answers, and no %s test has been sent to it. Send at least one to an applicable route, then record which route refused it and how.",
+			"task %q (%s) cannot be closed as blocked_policy yet: the target answers, and no %s test has been sent to it. Send at least one to an applicable route, then record which route refused it and how. If the operator ruled this test out, say so in the note.",
 			t.ID, t.VulnClass, t.VulnClass)
 	}
 	return ""
@@ -84,7 +91,7 @@ func classNeedsRequestEvidence(class string) bool {
 		return false
 	}
 	switch def.ID {
-	case "auth", "auth-bypass", "business-logic", "mass-assignment", "nosqli", "privilege-escalation":
+	case "auth", "business-logic":
 		return false
 	}
 	return true
