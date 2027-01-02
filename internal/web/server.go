@@ -1707,39 +1707,14 @@ func (s *Server) restartNow(httpServer *http.Server) {
 // config.resolveDataDir at startup, so the MkdirAll below is belt-and-
 // suspenders — it covers the narrow window where a test or operator
 // removes the directory between config load and Server.Start. The
-// function's real job is the per-startup cleanup of stale scan dirs and
-// the surfacing of any interrupted scan queues for auto-resume.
+// function's real job is the surfacing of any interrupted scan queues for
+// auto-resume. It deletes no scans: removing old ones is up to the retention
+// sweeper (retention.go), which dates each scan and honors
+// XALGORIX_SCAN_RETENTION_DAYS. A folder's own date says nothing about the
+// scans in it, because all https:// targets share one.
 func (s *Server) initDataDir() {
 	if err := os.MkdirAll(s.dataDir, 0o700); err != nil {
 		log.Printf("Error: failed to create data directory %s: %v", s.dataDir, err)
-	}
-
-	// Cleanup scans older than 30 days. Only folders that hold scan output
-	// age out here: reserved/system entries (upload stores, schedules, saved
-	// scans, dot-prefixed state) and folders without a scan record are kept.
-	entries, _ := os.ReadDir(s.dataDir)
-	cutoff := time.Now().AddDate(0, 0, -30)
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if strings.HasPrefix(name, "_") || reservedTopLevelEntry(name) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if !info.ModTime().Before(cutoff) {
-			continue
-		}
-		dir := filepath.Join(s.dataDir, name)
-		if !dirHoldsScanRecord(dir) {
-			continue
-		}
-		_ = os.RemoveAll(dir)
-		log.Printf("Cleaned up old scan: %s", name)
 	}
 
 	// Check for interrupted queues — will auto-resume after server starts
