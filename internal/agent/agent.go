@@ -294,6 +294,10 @@ type Agent struct {
 	// Touched only by the run loop goroutine.
 	providerRetry bool
 
+	// reachability is the last check of whether the targets answer, shared by
+	// the plan updates of one turn (targetAnswersNow).
+	reachability reachabilityCheck
+
 	// deferNoteSuppressed restores the specialist-wave defer detail latch
 	// across server restarts: a resumed run emits only compact defer notes
 	// instead of repeating the full-detail wall. Set from the persisted
