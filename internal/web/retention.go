@@ -11,10 +11,9 @@ import (
 )
 
 // reservedTopLevelNames are direct children of Data_Dir that hold system
-// state, not scan output. The data-dir delete endpoint and the startup sweep
-// never remove them, and the retention sweeper and DELETE /api/scans/{id}
-// never remove anything inside them except saved scans under _saved (see
-// safeToDeleteScanDir). This is the
+// state, not scan output. The data-dir delete endpoint never removes them, and
+// the retention sweeper and DELETE /api/scans/{id} never remove anything inside
+// them except saved scans under _saved (see safeToDeleteScanDir). This is the
 // single source of truth those destructive paths consult so they cannot
 // diverge on what is protected.
 var reservedTopLevelNames = map[string]struct{}{

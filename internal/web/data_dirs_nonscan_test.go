@@ -146,30 +146,35 @@ func TestHandleDeleteDataDir_ScanFolderStillDeletes(t *testing.T) {
 	}
 }
 
-// TestInitDataDir_StartupCleanupOnlyRemovesScanOutput: the startup sweep of
-// folders untouched for 30+ days must age out scan output only. Before the fix
-// it removed every top-level directory not starting with "_" and not named
-// "logos" — the uploaded scan-context and source stores, operator folders and
-// dot-prefixed state directories included.
-func TestInitDataDir_StartupCleanupOnlyRemovesScanOutput(t *testing.T) {
+// TestInitDataDir_DeletesNothing: a start keeps every scan, whatever the age of
+// its folder. It used to remove each top-level folder untouched for 30 days
+// that held a scan record. All https:// targets share the folder "https:",
+// whose date changes only when a new host is added, so that took today's scans
+// and paused ones along, with XALGORIX_SCAN_RETENTION_DAYS=0 too.
+func TestInitDataDir_DeletesNothing(t *testing.T) {
 	s := newTestServer(t, nil)
 	root := s.dataDir
-	keep := nonScanLayout(t, root)
-	lockDir := filepath.Join(root, ".queue-locks")
-	if err := os.MkdirAll(lockDir, 0o755); err != nil {
-		t.Fatalf("seed %q: %v", lockDir, err)
+	today := s.makeScanDir("https://busy.example.com/")
+	s.saveScanRecordTo(&ScanRecord{ID: filepath.Base(today), Target: "https://busy.example.com/", Status: "paused", StartedAt: time.Now().Format(time.RFC3339)}, today)
+	keep := []string{
+		filepath.Join(today, "scan.json"),
+		seedScanRecord(t, filepath.Join(root, "old.example.com")),
+		filepath.Join(root, "empty-folder"),
 	}
-	oldScan := filepath.Join(root, "old.example.com")
-	seedScanRecord(t, oldScan)
-	freshScan := filepath.Join(root, "fresh.example.com")
-	seedScanRecord(t, freshScan)
+	for _, p := range nonScanLayout(t, root) {
+		keep = append(keep, p)
+	}
 
-	// Age every top-level entry except the fresh scan past the 30-day cutoff.
-	// Children are seeded first: creating them bumps the parent's mtime.
+	// Age every top-level entry. Children are seeded first: creating them
+	// bumps the parent's mtime.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().AddDate(0, 0, -45)
-	for _, name := range []string{"context", "sources", "stray-folder", "empty-folder", ".queue-locks", "old.example.com"} {
-		if err := os.Chtimes(filepath.Join(root, name), old, old); err != nil {
-			t.Fatalf("age %q: %v", name, err)
+	for _, e := range entries {
+		if err := os.Chtimes(filepath.Join(root, e.Name()), old, old); err != nil {
+			t.Fatalf("age %q: %v", e.Name(), err)
 		}
 	}
 
@@ -177,12 +182,6 @@ func TestInitDataDir_StartupCleanupOnlyRemovesScanOutput(t *testing.T) {
 
 	for _, p := range keep {
 		mustExist(t, p)
-	}
-	mustExist(t, filepath.Join(root, "empty-folder"))
-	mustExist(t, lockDir)
-	mustExist(t, freshScan)
-	if _, err := os.Lstat(oldScan); !os.IsNotExist(err) {
-		t.Fatalf("old scan folder %q should be cleaned up, Lstat err = %v", oldScan, err)
 	}
 }
 
@@ -261,23 +260,6 @@ func TestResolveDeletableDataDir_ScanRecordShapes(t *testing.T) {
 		t.Fatal("URL-shaped nested target should hold a scan record")
 	}
 	mustExist(t, filepath.Join(real, "2026-01-01", "scan-1", "scan.json"))
-}
-
-// TestInitDataDir_KeepsReservedFolderHoldingScanJSON: an upload store that
-// happens to contain a file named scan.json is still reserved and survives the
-// startup sweep.
-func TestInitDataDir_KeepsReservedFolderHoldingScanJSON(t *testing.T) {
-	s := newTestServer(t, nil)
-	root := s.dataDir
-	writeScanJSON(t, filepath.Join(root, "context", "1700000000000_abc"), `{"id":"uploaded"}`)
-	old := time.Now().AddDate(0, 0, -45)
-	if err := os.Chtimes(filepath.Join(root, "context"), old, old); err != nil {
-		t.Fatal(err)
-	}
-
-	s.initDataDir()
-
-	mustExist(t, filepath.Join(root, "context", "1700000000000_abc", "scan.json"))
 }
 
 // TestPruneExpiredScans_SkipsUploadStores: the retention sweeper discovers
