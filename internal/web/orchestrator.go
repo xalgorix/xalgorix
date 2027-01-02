@@ -298,277 +298,104 @@ func (s *Server) registerMultiScan(req ScanRequest, instanceIDs ...string) (*mul
 // runRegisteredMultiScan runs a scan queue that registerMultiScan registered,
 // and releases its queue ownership lock when the queue ends.
 func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Config) {
-	req := run.req
-	instanceID := run.instanceID
-	instance := run.instance
 	defer run.ownership.release()
 	// Every scan path (new, saved, scheduled, resumed) passes through here,
 	// so this is where a machine-started scan drops the operator's global
 	// target credentials, scan context and source repo.
-	scanCfg = scanConfigForRun(req, scanCfg)
+	scanCfg = scanConfigForRun(run.req, scanCfg)
 
-	// Persist the queue state immediately, BEFORE the admission wait loop.
-	// Previously the first saveQueueState ran only after admission (well past
-	// the wait loop), so an instance parked at "pending" left ZERO disk trace.
-	// On server restart both rebuildInstancesFromDisk (scan.json) and the
-	// auto-resume goroutine (queue_state_*.json) found nothing → pending scans
-	// were silently dropped instead of re-queued. Writing it here at CurrentIdx=0
-	// means the existing auto-resume path (scanRequestFromQueueState →
-	// runMultiScan) re-enters the admission loop after a restart. Thread the
-	// instance ID onto the request now so the file lands at the right path.
-	req.InstanceID = instanceID
-	s.saveQueueState(0, req)
+	// Persist the queue state immediately, BEFORE the wait for a slot, so an
+	// instance parked at "pending" leaves a disk trace. Without it a server
+	// restart finds nothing (scan.json does not exist yet) and silently drops
+	// the pending scan; with CurrentIdx=0 saved here the auto-resume path
+	// (scanRequestFromQueueState → runMultiScan) re-queues it. The request
+	// carries the instance ID from now on so the file lands at the right path.
+	run.req.InstanceID = run.instanceID
+	s.saveQueueState(0, run.req)
+	s.broadcastDashboard(WSEvent{Type: "instance_started", Content: run.instanceID})
 
-	// Broadcast to dashboard
-	s.broadcastDashboard(WSEvent{Type: "instance_started", Content: instanceID})
-
-	// Register cleanup before the queue wait loop so pending instances that
+	// Register cleanup before the wait for a slot so pending instances that
 	// are stopped early still release server-side references.
 	ranScan := false
-	panicRecovered := false
 	defer func() {
-		if r := recover(); r != nil {
-			panicRecovered = true
+		r := recover()
+		if r != nil {
 			log.Printf("[CRITICAL] runMultiScan goroutine panicked: %v\n%s", r, debug.Stack())
-			s.broadcastToInstance(instanceID, WSEvent{Type: "error", Content: fmt.Sprintf("⛔ Scan goroutine crashed: %v — cleaning up", r)})
+			s.broadcastToInstance(run.instanceID, WSEvent{Type: "error", Content: fmt.Sprintf("⛔ Scan goroutine crashed: %v — cleaning up", r)})
 		}
-
-		// Mark instance as finished (if still running)
-		instance.mu.Lock()
-		if instance.Status == "running" {
-			if panicRecovered {
-				instance.Status = "stopped"
-				instance.StopReason = "panic_recovered"
-			} else if s.stopReq.Load() {
-				instance.Status = "stopped"
-				instance.StopReason = "server_shutdown"
-			} else {
-				instance.Status = "finished"
-			}
-		}
-		instance.FinishedAt = time.Now().Format(time.RFC3339)
-		normalizeTerminalWildcardInstanceLocked(instance)
-		instance.agent = nil
-		instance.cancel = nil
-		instance.sctx = nil
-		instance.mu.Unlock()
-
-		// Decide queue retention now, but do not unlink anything until the exact
-		// terminal aggregate has been durably committed below. A failed snapshot
-		// must leave enough state for a later GET retry or process restart.
-		instance.mu.RLock()
-		finalStatus := instance.Status
-		finalStopReason := instance.StopReason
-		instance.mu.RUnlock()
-		preserveQueue := shouldPreserveQueueStateOnExit(finalStatus, finalStopReason, panicRecovered)
-		if !ranScan {
-			preserveQueue = finalStopReason == "server_shutdown" || panicRecovered
-		}
-		if preserveQueue {
-			log.Printf("[AUTO-RESUME] Preserving queue state after interrupted scan %s", instanceID)
-		}
-
-		// Always clean up server references (safe even if never set)
-		s.mu.Lock()
-		if s.currentScanID == instanceID {
-			s.cancelScan = nil
-			delete(s.currentAgents, instanceID)
-		}
-		s.mu.Unlock()
-
-		if finalStatus == "paused" {
-			s.markQueueStatePaused(instanceID)
-		}
-		queueDoneEvt := WSEvent{Type: "queue_finished", Content: "Scan queue ended"}
-		switch finalStatus {
-		case "paused":
-			queueDoneEvt = WSEvent{Type: "paused", Content: "Scan queue paused"}
-		case "stopped":
-			if strings.HasPrefix(finalStopReason, "signal_") || finalStopReason == "panic_recovered" {
-				queueDoneEvt = WSEvent{Type: "stopped", Content: "Scan queue interrupted; resume state saved"}
-			} else {
-				queueDoneEvt = WSEvent{Type: "stopped", Content: "Scan queue stopped"}
-			}
-		default:
-			if phaseAllowed(req.Phases, 22) {
-				queueDoneEvt.CurrentPhase = 22
-			}
-		}
-		if finalStatus != "stopped" || !instanceHasExactStopEvent(instance) {
-			s.broadcastToInstance(instanceID, queueDoneEvt)
-		}
-		// The final event is buffered and every session cleanup has run, so a
-		// later exact-stop request may safely retry terminal persistence if the
-		// writes below encounter a transient disk failure.
-		instance.mu.Lock()
-		instance.snapshotReady = true
-		instance.mu.Unlock()
-		// Persist the coherent terminal aggregate before exposing it through the live API.
-		// A transient disk error keeps snapshotFinalizing true and is retried;
-		// terminal visibility never outruns durable findings/events.
-		var snapshotErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			snapshotErr = s.persistExactInstanceSnapshot(instance)
-			if snapshotErr == nil {
-				break
-			}
-			log.Printf("[scan] failed to persist exact terminal snapshot for %s (attempt %d/3): %v", instanceID, attempt+1, snapshotErr)
-			time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
-		}
-		if snapshotErr == nil {
-			instance.mu.Lock()
-			instance.snapshotFinalizing = false
-			instance.mu.Unlock()
-			if !preserveQueue {
-				if err := s.clearQueueStateDurable(instanceID); err != nil {
-					log.Printf("[queue] exact snapshot for %s is durable but queue deletion failed: %v", instanceID, err)
-				}
-			}
-		} else {
-			log.Printf("[queue] preserving queue state for %s because exact terminal persistence failed", instanceID)
-		}
-		// No session writes this queue's scan.json any more. A stop that
-		// landed after the last session ended, or before the first one started
-		// on a resumed scan, has not reached it; record it so a restart does
-		// not rebuild the stopped scan as paused. Read the status again: a
-		// paused run can be stopped while it exits. A stop after this point
-		// records itself once this run releases the queue lock.
-		instance.mu.RLock()
-		lastScanDir := instance.scanDir
-		currentStatus, currentStopReason, finishedAt := instance.Status, instance.StopReason, instance.FinishedAt
-		instance.mu.RUnlock()
-		if lastScanDir == "" {
-			lastScanDir = req.ResumeScanDir
-		}
-		s.persistStopToScanDir(lastScanDir, currentStatus, currentStopReason, finishedAt)
-		s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-		time.Sleep(500 * time.Millisecond)
-
-		// Only set running=false if no other instances are running
-		s.instancesMu.RLock()
-		stillRunning := false
-		for _, inst := range s.instances {
-			inst.mu.RLock()
-			isRunning := inst.Status == "running" && inst.ID != instanceID
-			inst.mu.RUnlock()
-			if isRunning {
-				stillRunning = true
-				break
-			}
-		}
-		s.instancesMu.RUnlock()
-		if !stillRunning {
-			s.running.Store(false)
-		}
-		// Wake exactly one admission waiter (if any) now that this
-		// instance has finished and a slot is free. Non-blocking send:
-		// the channel is buffered to len=1 so a single pending wake is
-		// always queued; additional terminate signals while a wake is
-		// already pending are intentionally collapsed (the recipient
-		// will re-check via runningCount and either admit or wait
-		// again on the safety-net ticker). This wake fires regardless
-		// of whether the scan finished, errored, was stopped, or
-		// panicked, because it lives in the unconditional defer.
-		s.notifyAdmissionWake()
-		log.Printf("[INFO] runMultiScan instance %s exited (ranScan=%v)", instanceID, ranScan)
+		s.closeQueueRun(run, ranScan, r != nil)
 	}()
 
-	// Wait in queue until slot is available.
-	// CRITICAL: The slot check + status transition MUST be atomic under a single
-	// Lock to prevent a TOCTOU race where two goroutines both see runningCount=0
-	// and start simultaneously, causing mutual process kills.
-	//
-	// Wakeup model (Task 11.2 / R3.2, R3.6): instead of busy-sleeping for 2s
-	// between admission attempts, we park on a select that wakes when
-	// (a) another instance terminates and signals s.admissionWake (fair
-	// wakeup — exactly one waiter per terminate), (b) the 2s ticker fires
-	// as a safety-net, or (c) the server is shutting down. The top of the
-	// loop re-checks per-instance and global stop flags after every wake.
-	admissionTicker := time.NewTicker(2 * time.Second)
-	defer admissionTicker.Stop()
+	if !s.waitForScanSlot(run) {
+		return
+	}
+	ranScan = true
+	// A resumed scan is running again: take its durable records out of the
+	// restart-recovery pending state now, not when a session next saves.
+	s.recordRestartResumeStarted(run)
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: run.instanceID})
+	s.running.Store(true)
+
+	webhook := strings.TrimSpace(run.req.DiscordWebhook)
+	if webhook == "" {
+		webhook = s.discordWebhook
+	}
+	s.announceQueueStart(run.req, webhook)
+	if !s.runQueuedTargets(run, scanCfg) {
+		log.Printf("[INFO] runMultiScan queue interrupted before completion")
+		return
+	}
+
+	// Use the instance's accumulated vulnerability count; inst.sctx.ID may
+	// point to a cleaned-up session context.
+	vulnCount := 0
+	if inst := s.instance(run.instanceID); inst != nil {
+		inst.mu.RLock()
+		vulnCount = inst.VulnCount
+		inst.mu.RUnlock()
+	}
+	s.sendScanCompletionSummary(webhook, len(run.req.Targets), vulnCount)
+	log.Printf("[INFO] runMultiScan main body complete")
+}
+
+// waitForScanSlot parks the queue until the server has room for another scan.
+// It reports false if the instance was stopped first.
+//
+// Wakeup model (Task 11.2 / R3.2, R3.6): instead of busy-sleeping for 2s
+// between admission attempts, we park on a select that wakes when
+// (a) another instance terminates and signals s.admissionWake (fair
+// wakeup — exactly one waiter per terminate), (b) the 2s ticker fires
+// as a safety-net, or (c) the server is shutting down. The top of the
+// loop re-checks the instance's status after every wake.
+func (s *Server) waitForScanSlot(run *multiScanRun) bool {
+	instance := run.instance
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
 	for {
-		// Check if THIS instance was stopped (via per-instance stop API,
-		// Stop All, pause, or delete — all of which flip instance.Status).
-		// We intentionally do NOT check the global stopReq here: it is a
-		// shared flag whose lifetime is decoupled from this scan (it stays
-		// true after a Stop All / SIGTERM until some other scan clears it).
-		// Checking it here caused pending scans to mark themselves
-		// "user_stopped" with no user action against THIS scan (the
-		// stopReq.Store(false) clear-at-start hack was a workaround that in
-		// turn broke Stop All). The per-instance status is the authoritative
-		// signal: every stop path sets it, and we observe it on every wake.
+		// The per-instance status is the authoritative stop signal: the stop
+		// API, Stop All, pause and delete all flip it. The global stopReq is
+		// intentionally NOT checked here: it stays true after a Stop All or
+		// SIGTERM until some other scan clears it, so pending scans would mark
+		// themselves "user_stopped" with no user action against THIS scan.
 		instance.mu.RLock()
 		stopped := instance.Status == "stopped"
 		instance.mu.RUnlock()
 		if stopped {
-			// Early return — defer is already registered and will clean up
-			return
+			return false
+		}
+		if s.tryAdmitScan(run) {
+			return true
 		}
 
-		// ATOMIC: Check resource availability AND transition to running under a single lock.
-		// This eliminates the TOCTOU race window between resource check and status update.
-		gotSlot := false
-		s.instancesMu.Lock()
-		runningCount := 0
-		recentAdmissions := 0
-		now := time.Now()
-		for _, inst := range s.instances {
-			inst.mu.RLock()
-			if inst.Status == "running" {
-				runningCount++
-				if admissionMemoryUnreflected(instanceAdmissionTime(inst), now) {
-					recentAdmissions++
-				}
-			}
-			inst.mu.RUnlock()
-		}
-		canAdmit, reason := resources.CanAdmitScanWithReservations(
-			runningCount,
-			recentAdmissions,
-		)
-		instance.mu.Lock()
-		if canAdmit && instance.Status == "pending" {
-			instance.Status = "running"
-			instance.AdmittedAt = time.Now().Format(time.RFC3339Nano)
-			if instance.StartedAt == "" {
-				instance.StartedAt = instance.AdmittedAt
-			} else if req.IsResume {
-				instance.ResumedAt = instance.AdmittedAt
-			}
-			gotSlot = true
-			log.Printf("[ADMIT] Scan %s started (running: %d) — %s", instanceID, runningCount+1, reason)
-		}
-		instance.mu.Unlock()
-		s.instancesMu.Unlock()
-
-		if gotSlot {
-			break
-		}
-		// Admission refused — record the event and emit a structured INFO log.
-		// Each refusal observation is a distinct event; ticker cadence keeps
-		// counter growth proportional to wait time, while admissionWake
-		// signals collapse multiple near-simultaneous terminates into a
-		// single fair wakeup for the next waiter.
-		safe.IncAdmissionRefusal()
-		ceiling, _ := resources.EffectiveMaxInstancesForAdmission(
-			runningCount,
-			recentAdmissions,
-		)
-		level, _ := resources.CurrentLevel()
-		log.Printf("[admission] refused level=%s reason=%q ceiling=%d running=%d recent_admissions=%d scan=%s",
-			level.String(), reason, ceiling, runningCount, recentAdmissions, instanceID)
-
-		// Park on the wake channel, the safety-net ticker, or shutdown.
 		select {
 		case <-s.admissionWake:
 			// A peer instance freed a slot — re-check immediately.
-		case <-admissionTicker.C:
+		case <-ticker.C:
 			// Periodic safety-net wake; prevents indefinite waits if a
 			// signal is ever missed (e.g. concurrent terminates collapse
 			// onto a single buffered slot).
 		case <-s.shutdownChan:
-			// Server is shutting down. Mark this pending instance stopped
-			// and exit; the defer will run the rest of cleanup.
+			// Server is shutting down. Mark this pending instance stopped.
 			instance.mu.Lock()
 			if instance.Status == "pending" {
 				instance.Status = "stopped"
@@ -576,99 +403,136 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 				instance.FinishedAt = time.Now().Format(time.RFC3339)
 			}
 			instance.mu.Unlock()
-			return
+			return false
 		}
 	}
+}
 
-	// Instance got a slot — mark that the scan ran for full cleanup
-	ranScan = true
-	// A resumed scan is running again: take its durable records out of the
-	// restart-recovery pending state now, not when a session next saves.
-	s.recordRestartResumeStarted(run)
-
-	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
-
-	// ── PRE-SESSION CLEANUP ──
-	// IMPORTANT: This runs AFTER the queue wait. Do not clear the queue file
-	// before the refreshed state is written; resumed scans rely on it if the
-	// process exits during admission/startup.
-	req.InstanceID = instanceID // (re)thread instance ID; also set before the admission wait
-	s.running.Store(true)
-	scanDiscordWebhook := strings.TrimSpace(req.DiscordWebhook)
-	if scanDiscordWebhook == "" {
-		scanDiscordWebhook = s.discordWebhook
+// tryAdmitScan moves the pending instance to running if resources allow it.
+// CRITICAL: the slot check and the status transition are atomic under a single
+// lock to prevent a TOCTOU race where two goroutines both see runningCount=0
+// and start simultaneously, causing mutual process kills.
+func (s *Server) tryAdmitScan(run *multiScanRun) bool {
+	instance := run.instance
+	gotSlot := false
+	s.instancesMu.Lock()
+	runningCount := 0
+	recentAdmissions := 0
+	now := time.Now()
+	for _, inst := range s.instances {
+		inst.mu.RLock()
+		if inst.Status == "running" {
+			runningCount++
+			if admissionMemoryUnreflected(instanceAdmissionTime(inst), now) {
+				recentAdmissions++
+			}
+		}
+		inst.mu.RUnlock()
+	}
+	canAdmit, reason := resources.CanAdmitScanWithReservations(runningCount, recentAdmissions)
+	instance.mu.Lock()
+	if canAdmit && instance.Status == "pending" {
+		instance.Status = "running"
+		instance.AdmittedAt = time.Now().Format(time.RFC3339Nano)
+		if instance.StartedAt == "" {
+			instance.StartedAt = instance.AdmittedAt
+		} else if run.req.IsResume {
+			instance.ResumedAt = instance.AdmittedAt
+		}
+		gotSlot = true
+		log.Printf("[ADMIT] Scan %s started (running: %d) — %s", run.instanceID, runningCount+1, reason)
+	}
+	instance.mu.Unlock()
+	s.instancesMu.Unlock()
+	if gotSlot {
+		return true
 	}
 
+	// Admission refused — record the event and emit a structured INFO log.
+	// Each refusal observation is a distinct event; ticker cadence keeps
+	// counter growth proportional to wait time, while admissionWake
+	// signals collapse multiple near-simultaneous terminates into a
+	// single fair wakeup for the next waiter.
+	safe.IncAdmissionRefusal()
+	ceiling, _ := resources.EffectiveMaxInstancesForAdmission(runningCount, recentAdmissions)
+	level, _ := resources.CurrentLevel()
+	log.Printf("[admission] refused level=%s reason=%q ceiling=%d running=%d recent_admissions=%d scan=%s",
+		level.String(), reason, ceiling, runningCount, recentAdmissions, run.instanceID)
+	return false
+}
+
+// announceQueueStart refreshes the saved queue state and tells the dashboard
+// and the notification channels that the queue starts.
+func (s *Server) announceQueueStart(req ScanRequest, webhook string) {
+	// Only this scan's state may be cleaned here: killing processes or other
+	// global resets would destroy another running instance's work. Per-context
+	// resets happen in executeScanSession.
 	if req.IsResume {
 		log.Printf("[AUTO-RESUME] Skipping state reset — preserving vulns, notes, and recon files from previous session")
-		// NOTE: Do NOT call terminal.KillAllProcesses() here — it kills ALL
-		// processes globally, which would destroy a running instance's tools.
-		// Per-context cleanup handles process termination on session boundaries.
 	} else {
-		// Fresh scan — only clean per-instance state, NOT global state.
-		// Global resets (terminal.KillAllProcesses) would destroy another queued instance's
-		// methodology workflow. Per-context resets happen in executeScanSession.
 		func() {
 			defer logRecover("multiScan.cleanTmpSubdomainFiles")
 			cleanTmpSubdomainFiles()
 		}()
 	}
-	totalTargets := len(req.Targets)
 
-	// Save queue state for persistence
+	// Write the refreshed state before clearing the file the scan was resumed
+	// from; a resume relies on it if the process exits during startup.
 	s.saveQueueState(0, req)
-	if req.ResumeQueueStatePath != "" && filepath.Clean(req.ResumeQueueStatePath) != filepath.Clean(s.queueStatePathForInstance(instanceID)) {
+	if req.ResumeQueueStatePath != "" && filepath.Clean(req.ResumeQueueStatePath) != filepath.Clean(s.queueStatePathForInstance(req.InstanceID)) {
 		s.clearQueueStatePath(req.ResumeQueueStatePath)
 	}
 
-	s.broadcastToInstance(instanceID, WSEvent{
+	total := len(req.Targets)
+	s.broadcastToInstance(req.InstanceID, WSEvent{
 		Type:         "queue_started",
-		Content:      fmt.Sprintf("Starting scan queue: %d target(s)", totalTargets),
-		TotalTargets: totalTargets,
+		Content:      fmt.Sprintf("Starting scan queue: %d target(s)", total),
+		TotalTargets: total,
 		CurrentPhase: firstSelectedPhase(req.Phases),
 	})
 
-	// Discord/Telegram: scan started. A resumed queue (after a restart or a
-	// pause) continues an existing scan, so say so rather than announcing a
-	// second start.
-	startTitle := "🚀 Scan Started"
+	// A resumed queue (after a restart or a pause) continues an existing scan,
+	// so say so rather than announcing a second start.
+	title := "🚀 Scan Started"
 	if req.IsResume {
-		startTitle = "🔁 Scan Resumed"
+		title = "🔁 Scan Resumed"
 	}
-	startDesc := fmt.Sprintf("**Targets:** %s\n**Mode:** %s\n**Total:** %d target(s)", strings.Join(req.Targets, ", "), req.ScanMode, totalTargets)
-	s.sendDiscordTo(scanDiscordWebhook, 0x00ff88, startTitle, startDesc)
+	desc := fmt.Sprintf("**Targets:** %s\n**Mode:** %s\n**Total:** %d target(s)", strings.Join(req.Targets, ", "), req.ScanMode, total)
+	s.sendDiscordTo(webhook, 0x00ff88, title, desc)
 	if s.telegramConfigured() {
-		s.sendTelegram(0x00ff88, startTitle, startDesc)
+		s.sendTelegram(0x00ff88, title, desc)
 	}
+}
 
-	interruptedQueue := false
+// runQueuedTargets scans the queue's targets one after the other. It reports
+// false if the queue was interrupted.
+func (s *Server) runQueuedTargets(run *multiScanRun, scanCfg *config.Config) bool {
+	req, instance := run.req, run.instance
+	total := len(req.Targets)
+	completed := true
 	for i, target := range req.Targets {
-		// Per-instance stop/pause: Stop All, single-stop, pause, and delete
-		// all flip instance.Status, which we observe here. The global stopReq
-		// is intentionally not consulted (see the admission-loop note above).
+		// Stop All, single-stop, pause, and delete all flip instance.Status.
+		// The global stopReq is intentionally not consulted (see
+		// waitForScanSlot).
 		instance.mu.RLock()
-		instStatus := instance.Status
+		status := instance.Status
 		instance.mu.RUnlock()
-		if instStatus == "stopped" || instStatus == "paused" {
-			interruptedQueue = true
-			if instStatus == "paused" {
-				s.broadcastToInstance(instanceID, WSEvent{Type: "paused", Content: "Scan queue paused"})
+		if isInterruptedInstanceStatus(status) {
+			if status == "paused" {
+				s.broadcastToInstance(run.instanceID, WSEvent{Type: "paused", Content: "Scan queue paused"})
 			} else if !instanceHasExactStopEvent(instance) {
-				s.broadcastToInstance(instanceID, WSEvent{Type: "stopped", Content: "Scan queue stopped by user"})
+				s.broadcastToInstance(run.instanceID, WSEvent{Type: "stopped", Content: "Scan queue stopped by user"})
 			}
-			break
+			return false
 		}
-
-		// Update queue state after each target
 		s.saveQueueState(i, req)
 
-		// No per-target timeout — let scans run indefinitely; user uses stop button
+		// No per-target timeout — let scans run indefinitely; user uses stop
+		// button, which cancels the scan context through the instance.
 		ctx, cancel := context.WithCancel(context.Background())
 		s.mu.Lock()
 		s.cancelScan = cancel
 		s.mu.Unlock()
-
-		// Store cancel on the instance so per-instance stop can cancel the scan context
 		instance.mu.Lock()
 		instance.cancel = cancel
 		instance.mu.Unlock()
@@ -676,44 +540,175 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 		if req.ScanMode == "wildcard" {
 			// Every target gets the full wildcard treatment, whether the user
 			// provides 1 or 300+ root domains.
-			s.runWildcardTarget(ctx, scanCfg, req, target, i, totalTargets)
+			s.runWildcardTarget(ctx, scanCfg, req, target, i, total)
 		} else {
-			s.runOneTarget(ctx, scanCfg, req, target, i, totalTargets)
+			s.runOneTarget(ctx, scanCfg, req, target, i, total)
 		}
 
 		instance.mu.RLock()
-		instStatusAfterTarget := instance.Status
+		status = instance.Status
 		instance.mu.RUnlock()
-		stopRequested := s.stopReq.Load() || s.instanceInterrupted(instanceID) || ctx.Err() != nil
-		if shouldAdvanceQueueAfterTarget(stopRequested, instStatusAfterTarget) {
+		stopRequested := s.stopReq.Load() || s.instanceInterrupted(run.instanceID) || ctx.Err() != nil
+		if shouldAdvanceQueueAfterTarget(stopRequested, status) {
 			s.saveQueueState(i+1, req)
 		} else {
-			interruptedQueue = true
+			completed = false
 		}
-
 		cancel() // always cancel context after target is done
 	}
+	return completed
+}
 
-	if interruptedQueue {
-		log.Printf("[INFO] runMultiScan queue interrupted before completion")
+// closeQueueRun gives the instance its final status, persists it, and releases
+// what the run held on the server.
+func (s *Server) closeQueueRun(run *multiScanRun, ranScan, panicked bool) {
+	instance, instanceID := run.instance, run.instanceID
+	instance.mu.Lock()
+	if instance.Status == "running" {
+		if panicked {
+			instance.Status = "stopped"
+			instance.StopReason = "panic_recovered"
+		} else if s.stopReq.Load() {
+			instance.Status = "stopped"
+			instance.StopReason = "server_shutdown"
+		} else {
+			instance.Status = "finished"
+		}
+	}
+	instance.FinishedAt = time.Now().Format(time.RFC3339)
+	normalizeTerminalWildcardInstanceLocked(instance)
+	instance.agent = nil
+	instance.cancel = nil
+	instance.sctx = nil
+	status, stopReason := instance.Status, instance.StopReason
+	instance.mu.Unlock()
+
+	// Decide queue retention now, but do not unlink anything until the exact
+	// terminal aggregate has been durably committed below. A failed snapshot
+	// must leave enough state for a later GET retry or process restart.
+	preserveQueue := shouldPreserveQueueStateOnExit(status, stopReason, panicked)
+	if !ranScan {
+		preserveQueue = stopReason == "server_shutdown" || panicked
+	}
+	if preserveQueue {
+		log.Printf("[AUTO-RESUME] Preserving queue state after interrupted scan %s", instanceID)
+	}
+
+	// Always clean up server references (safe even if never set)
+	s.mu.Lock()
+	if s.currentScanID == instanceID {
+		s.cancelScan = nil
+		delete(s.currentAgents, instanceID)
+	}
+	s.mu.Unlock()
+
+	if status == "paused" {
+		s.markQueueStatePaused(instanceID)
+	}
+	if status != "stopped" || !instanceHasExactStopEvent(instance) {
+		s.broadcastToInstance(instanceID, queueEndEvent(status, stopReason, run.req.Phases))
+	}
+	s.persistFinalSnapshot(run, preserveQueue)
+
+	// No session writes this queue's scan.json any more. A stop that
+	// landed after the last session ended, or before the first one started
+	// on a resumed scan, has not reached it; record it so a restart does
+	// not rebuild the stopped scan as paused. Read the status again: a
+	// paused run can be stopped while it exits. A stop after this point
+	// records itself once this run releases the queue lock.
+	instance.mu.RLock()
+	lastScanDir := instance.scanDir
+	status, stopReason, finishedAt := instance.Status, instance.StopReason, instance.FinishedAt
+	instance.mu.RUnlock()
+	if lastScanDir == "" {
+		lastScanDir = run.req.ResumeScanDir
+	}
+	s.persistStopToScanDir(lastScanDir, status, stopReason, finishedAt)
+	s.broadcastDashboard(WSEvent{Type: "instance_updated", Content: instanceID})
+	time.Sleep(500 * time.Millisecond)
+
+	if !s.otherInstanceRunning(instanceID) {
+		s.running.Store(false)
+	}
+	// Wake exactly one admission waiter (if any) now that this
+	// instance has finished and a slot is free. Non-blocking send:
+	// the channel is buffered to len=1 so a single pending wake is
+	// always queued; additional terminate signals while a wake is
+	// already pending are intentionally collapsed (the recipient
+	// will re-check via runningCount and either admit or wait
+	// again on the safety-net ticker). This wake fires regardless
+	// of whether the scan finished, errored, was stopped, or
+	// panicked.
+	s.notifyAdmissionWake()
+	log.Printf("[INFO] runMultiScan instance %s exited (ranScan=%v)", instanceID, ranScan)
+}
+
+// queueEndEvent is the last event of a queue that ended with this status.
+func queueEndEvent(status, stopReason string, phases []int) WSEvent {
+	switch status {
+	case "paused":
+		return WSEvent{Type: "paused", Content: "Scan queue paused"}
+	case "stopped":
+		if strings.HasPrefix(stopReason, "signal_") || stopReason == "panic_recovered" {
+			return WSEvent{Type: "stopped", Content: "Scan queue interrupted; resume state saved"}
+		}
+		return WSEvent{Type: "stopped", Content: "Scan queue stopped"}
+	}
+	evt := WSEvent{Type: "queue_finished", Content: "Scan queue ended"}
+	if phaseAllowed(phases, 22) {
+		evt.CurrentPhase = 22
+	}
+	return evt
+}
+
+// persistFinalSnapshot writes the coherent terminal aggregate before it is
+// exposed through the live API, then deletes the queue file unless it has to
+// stay. A transient disk error keeps snapshotFinalizing true and is retried;
+// terminal visibility never outruns durable findings/events.
+func (s *Server) persistFinalSnapshot(run *multiScanRun, preserveQueue bool) {
+	instance, instanceID := run.instance, run.instanceID
+	// The final event is buffered and every session cleanup has run, so a
+	// later exact-stop request may safely retry terminal persistence if the
+	// writes below encounter a transient disk failure.
+	instance.mu.Lock()
+	instance.snapshotReady = true
+	instance.mu.Unlock()
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err = s.persistExactInstanceSnapshot(instance); err == nil {
+			break
+		}
+		log.Printf("[scan] failed to persist exact terminal snapshot for %s (attempt %d/3): %v", instanceID, attempt, err)
+		time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
+	}
+	if err != nil {
+		log.Printf("[queue] preserving queue state for %s because exact terminal persistence failed", instanceID)
 		return
 	}
-
-	// Queue-level scan completion summary — use the instance's accumulated
-	// vulnerability count (don't read from inst.sctx.ID; it may point to a
-	// cleaned-up session context). The helper applies the same opt-in gate as
-	// the per-report Telegram notification.
-	vulnCount := 0
-	s.instancesMu.RLock()
-	if inst, ok := s.instances[instanceID]; ok {
-		inst.mu.RLock()
-		vulnCount = inst.VulnCount
-		inst.mu.RUnlock()
+	instance.mu.Lock()
+	instance.snapshotFinalizing = false
+	instance.mu.Unlock()
+	if preserveQueue {
+		return
 	}
-	s.instancesMu.RUnlock()
-	s.sendScanCompletionSummary(scanDiscordWebhook, totalTargets, vulnCount)
+	if err := s.clearQueueStateDurable(instanceID); err != nil {
+		log.Printf("[queue] exact snapshot for %s is durable but queue deletion failed: %v", instanceID, err)
+	}
+}
 
-	log.Printf("[INFO] runMultiScan main body complete")
+// otherInstanceRunning reports whether any instance but this one is running.
+func (s *Server) otherInstanceRunning(instanceID string) bool {
+	s.instancesMu.RLock()
+	defer s.instancesMu.RUnlock()
+	for _, inst := range s.instances {
+		inst.mu.RLock()
+		running := inst.Status == "running" && inst.ID != instanceID
+		inst.mu.RUnlock()
+		if running {
+			return true
+		}
+	}
+	return false
 }
 
 // sendScanCompletionSummary sends the queue-level completion notification to
@@ -724,17 +719,14 @@ func (s *Server) sendScanCompletionSummary(discordWebhook string, totalTargets, 
 		return
 	}
 
+	title := "✅ Scan Finished"
 	if vulnCount > 0 {
-		desc := fmt.Sprintf("**Targets:** %d completed\n**Vulnerabilities:** %d found\n**Completed at:** %s", totalTargets, vulnCount, time.Now().Format("15:04:05 MST"))
-		s.sendDiscordTo(discordWebhook, 0x3b82f6, "✅ Scan Finished - Vulnerabilities Found", desc)
-		if s.telegramConfigured() {
-			s.sendTelegram(0x3b82f6, "✅ Scan Finished - Vulnerabilities Found", desc)
-		}
-	} else {
-		s.sendDiscordTo(discordWebhook, 0x3b82f6, "✅ Scan Finished", fmt.Sprintf("**Targets:** %d completed\n**Vulnerabilities:** 0 found\n**Completed at:** %s", totalTargets, time.Now().Format("15:04:05 MST")))
-		if s.telegramConfigured() {
-			s.sendTelegram(0x3b82f6, "✅ Scan Finished", fmt.Sprintf("**Targets:** %d completed\n**Vulnerabilities:** 0 found\n**Completed at:** %s", totalTargets, time.Now().Format("15:04:05 MST")))
-		}
+		title = "✅ Scan Finished - Vulnerabilities Found"
+	}
+	desc := fmt.Sprintf("**Targets:** %d completed\n**Vulnerabilities:** %d found\n**Completed at:** %s", totalTargets, vulnCount, time.Now().Format("15:04:05 MST"))
+	s.sendDiscordTo(discordWebhook, 0x3b82f6, title, desc)
+	if s.telegramConfigured() {
+		s.sendTelegram(0x3b82f6, title, desc)
 	}
 }
 
@@ -1058,9 +1050,7 @@ func (s *Server) runOneTarget(ctx context.Context, scanCfg *config.Config, req S
 // and an exact stop. If dispatch wins, the stop snapshot includes immutable
 // positive evidence (ID + started_at). If stop wins, no new child can start.
 func (s *Server) beginWildcardSubScan(instanceID string, index int, target, childID string) bool {
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	if inst == nil {
 		return false
 	}

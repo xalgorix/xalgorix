@@ -54,9 +54,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routeChatMessage(instanceID, message string) (string, error) {
 	if instanceID != "" {
-		s.instancesMu.RLock()
-		inst := s.instances[instanceID]
-		s.instancesMu.RUnlock()
+		inst := s.instance(instanceID)
 		if inst == nil {
 			return "", fmt.Errorf("instance not found")
 		}

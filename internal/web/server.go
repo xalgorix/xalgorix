@@ -334,9 +334,7 @@ func (s *Server) reserveDispatchID(id string) (string, bool) {
 	if s.dispatchReservations[id] {
 		return "pending", false
 	}
-	s.instancesMu.RLock()
-	inst := s.instances[id]
-	s.instancesMu.RUnlock()
+	inst := s.instance(id)
 	if inst != nil {
 		inst.mu.RLock()
 		status := inst.Status
@@ -1169,9 +1167,7 @@ func (s *Server) queueResumeSkipReasonLocked(entry queueStateEntry) string {
 	if reserved {
 		return "a dispatch under this instance id is still starting"
 	}
-	s.instancesMu.RLock()
-	inst := s.instances[id]
-	s.instancesMu.RUnlock()
+	inst := s.instance(id)
 	if inst == nil || isReplaceableResumePlaceholder(inst) {
 		return ""
 	}
@@ -2617,10 +2613,7 @@ func (s *Server) resolveInstanceForAction(id string) (*ScanInstance, bool) {
 	if id == "" {
 		return nil, false
 	}
-	s.instancesMu.RLock()
-	inst, ok := s.instances[id]
-	s.instancesMu.RUnlock()
-	if ok {
+	if inst := s.instance(id); inst != nil {
 		return inst, true
 	}
 	// Not a live instance id — resolve only a provable persisted record
@@ -2690,9 +2683,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 // callers independent identity proof and prevents a terminal summary from being
 // paired with another run's bare event array.
 func (s *Server) serveInstanceSnapshot(w http.ResponseWriter, instanceID string) {
-	s.instancesMu.RLock()
-	exact := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	exact := s.instance(instanceID)
 	if exact != nil {
 		exact.mu.RLock()
 		terminalFinalizing := isTerminalScanStatus(exact.Status) && exact.snapshotFinalizing
@@ -2764,9 +2755,7 @@ func (s *Server) stopExactInstance(w http.ResponseWriter, instanceID string) {
 	// The stop is durable in the dispatch snapshot. A paused or rebuilt
 	// instance has no session left to write scan.json, so record the stop
 	// there too; restart recovery rebuilds instances from scan.json.
-	s.instancesMu.RLock()
-	stoppedInst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	stoppedInst := s.instance(instanceID)
 	s.persistIdleInstanceStop(stoppedInst)
 	if err := s.clearQueueStateDurable(instanceID); err != nil {
 		log.Printf("[queue] exact stop persisted for %s but queue deletion failed: %v", instanceID, err)
@@ -3342,9 +3331,7 @@ func (s *Server) handleDownloadReport(w http.ResponseWriter, r *http.Request) {
 
 	scanDir, rec := s.findScanByID(scanID)
 	if scanDir == "" || rec == nil {
-		s.instancesMu.RLock()
-		inst := s.instances[scanID]
-		s.instancesMu.RUnlock()
+		inst := s.instance(scanID)
 		if inst != nil {
 			rec = s.scanRecordFromInstance(inst)
 			inst.mu.RLock()
@@ -3745,9 +3732,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet {
-		s.instancesMu.RLock()
-		inst := s.instances[scanID]
-		s.instancesMu.RUnlock()
+		inst := s.instance(scanID)
 		if rec := s.scanRecordFromInstance(inst); rec != nil {
 			if dir, ok := s.resolveScanDirByIDFrom(scanID, summaries); ok {
 				if persisted, ok2 := s.loadScanRecordForDetail(dir); ok2 && persisted != nil {

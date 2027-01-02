@@ -643,9 +643,7 @@ func (w *wildcardRun) finish() {
 	debug.FreeOSMemory()
 	// Clean up this instance's processes before the next target. Only its
 	// own: terminal.KillAllProcesses would stop every other scan's processes.
-	s.instancesMu.RLock()
-	defer s.instancesMu.RUnlock()
-	if inst, ok := s.instances[w.req.InstanceID]; ok {
+	if inst := s.instance(w.req.InstanceID); inst != nil {
 		inst.mu.RLock()
 		defer inst.mu.RUnlock()
 		if inst.sctx != nil && inst.sctx.Terminal != nil {

@@ -244,9 +244,7 @@ func instanceHasExactStopEvent(inst *ScanInstance) bool {
 }
 
 func serverInstanceHasExactStopEvent(s *Server, instanceID string) bool {
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	return instanceHasExactStopEvent(inst)
 }
 
@@ -444,9 +442,7 @@ func (s *Server) cancelExactDispatch(instanceID string) (*ScanRecord, bool, erro
 	// first, then perform legacy/restart reconstruction only when no live owner
 	// exists, and recheck after reacquiring the lock.
 	s.dispatchMu.Lock()
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	if inst != nil {
 		rec, notifyListeners, err := s.stopLiveExactDispatchLocked(instanceID, inst)
 		s.dispatchMu.Unlock()
@@ -459,9 +455,7 @@ func (s *Server) cancelExactDispatch(instanceID string) (*ScanRecord, bool, erro
 
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	s.instancesMu.RLock()
-	inst = s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst = s.instance(instanceID)
 	if inst != nil {
 		return s.stopLiveExactDispatchLocked(instanceID, inst)
 	}

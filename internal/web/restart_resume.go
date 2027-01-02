@@ -219,9 +219,7 @@ func (s *Server) failRestartResume(instanceID string, cause error) {
 		return
 	}
 	log.Printf("[AUTO-RESUME] Resume of %s was refused: %v", instanceID, cause)
-	s.instancesMu.RLock()
-	inst := s.instances[instanceID]
-	s.instancesMu.RUnlock()
+	inst := s.instance(instanceID)
 	if inst == nil {
 		return
 	}

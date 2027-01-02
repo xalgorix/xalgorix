@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"errors"
 	"log"
 	"os"
@@ -1025,70 +1026,82 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 	if rec == nil || rec.ParentTarget != "" {
 		return
 	}
-
-	children := make(map[string]*SubScanSummary)
-	order := []string{}
-	add := func(key string, summary SubScanSummary) {
-		key = normalizeScanTarget(key)
-		if key == "" {
-			key = normalizeScanTarget(summary.Target)
-		}
-		if key == "" {
-			return
-		}
-		if existing := children[key]; existing != nil {
-			if summary.ID != "" {
-				existing.ID = summary.ID
-			}
-			if summary.Target != "" {
-				existing.Target = summary.Target
-			}
-			if summary.StartedAt != "" {
-				existing.StartedAt = summary.StartedAt
-			}
-			if summary.FinishedAt != "" {
-				existing.FinishedAt = summary.FinishedAt
-			}
-			if summary.Status != "" && (!isTerminalScanStatus(existing.Status) || !strings.EqualFold(summary.Status, "running")) {
-				existing.Status = summary.Status
-			}
-			if summary.VulnCount > 0 {
-				existing.VulnCount = summary.VulnCount
-			}
-			if summary.TotalTokens > 0 {
-				existing.TotalTokens = summary.TotalTokens
-			}
-			return
-		}
-		if summary.Status == "" {
-			summary.Status = "running"
-		}
-		children[key] = &summary
-		order = append(order, key)
-	}
-
-	total := max(rec.SubScanTotal, 0)
+	set := subScanSet{children: make(map[string]*SubScanSummary)}
 	for _, child := range rec.SubScans {
-		add(child.Target, child)
+		set.add(child)
 	}
+	useRecords := set.addChildRecords(rec, entries)
+	total := max(rec.SubScanTotal, 0, set.addEvents(rec))
+	// Event descriptors establish membership, but physical records own clocks,
+	// lifecycle and assessment facts. A discovery/coordinator event cannot
+	// replace a child's partial outcome or plan with a successful disposition.
+	useRecords()
+
+	if total = max(total, len(set.children)); total > 0 {
+		applySubScans(rec, set.sorted(), total)
+	}
+	aggregateWildcardAssessment(rec)
+}
+
+// subScanSet merges what is known about a wildcard scan's hosts, one summary
+// per target, in the order in which the targets were first seen.
+type subScanSet struct {
+	children map[string]*SubScanSummary
+	order    []string
+}
+
+func (c *subScanSet) get(target string) *SubScanSummary {
+	return c.children[normalizeScanTarget(target)]
+}
+
+// add merges a summary into the one for its target. Empty fields never
+// overwrite known ones, and "running" never reopens an ended host.
+func (c *subScanSet) add(summary SubScanSummary) {
+	key := normalizeScanTarget(summary.Target)
+	if key == "" {
+		return
+	}
+	existing := c.children[key]
+	if existing == nil {
+		summary.Status = cmp.Or(summary.Status, "running")
+		c.children[key] = &summary
+		c.order = append(c.order, key)
+		return
+	}
+	existing.ID = cmp.Or(summary.ID, existing.ID)
+	existing.Target = summary.Target
+	existing.StartedAt = cmp.Or(summary.StartedAt, existing.StartedAt)
+	existing.FinishedAt = cmp.Or(summary.FinishedAt, existing.FinishedAt)
+	if summary.Status != "" && (!isTerminalScanStatus(existing.Status) || !strings.EqualFold(summary.Status, "running")) {
+		existing.Status = summary.Status
+	}
+	if summary.VulnCount > 0 {
+		existing.VulnCount = summary.VulnCount
+	}
+	if summary.TotalTokens > 0 {
+		existing.TotalTokens = summary.TotalTokens
+	}
+}
+
+// addChildRecords adds the hosts that have a scan record of their own, and gives
+// the parent their findings and counters. The function it returns replaces the
+// summary of each of these hosts with the one its record gives.
+func (c *subScanSet) addChildRecords(rec *ScanRecord, entries []scanEntry) (useRecords func()) {
 	wantedIDs := make(map[string]string)
 	for _, child := range rec.SubScans {
 		wantedIDs[normalizeScanTarget(child.Target)] = child.ID
 	}
 	physical := make(map[string]ScanRecord)
 	ambiguous := make(map[string]bool)
-
-	childTokensSum := 0
-	childToolCallsSum := 0
-	childIterationsSum := 0
+	tokens, toolCalls, iterations := 0, 0, 0
 	for _, entry := range entries {
 		child := entry.rec
 		if !isChildOfScan(rec, &child) {
 			continue
 		}
-		childTokensSum += child.TotalTokens
-		childToolCallsSum += child.ToolCalls
-		childIterationsSum += child.Iterations
+		tokens += child.TotalTokens
+		toolCalls += child.ToolCalls
+		iterations += child.Iterations
 		for _, vuln := range child.Vulns {
 			// Reconstruct provenance for historical records and override stale
 			// promoted metadata with the physical child that owns the finding.
@@ -1103,7 +1116,7 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 			ambiguous[key] = true
 		}
 		physical[key] = child
-		add(child.Target, SubScanSummary{
+		c.add(SubScanSummary{
 			ID:          child.ID,
 			Target:      child.Target,
 			StartedAt:   child.StartedAt,
@@ -1113,46 +1126,44 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 			TotalTokens: child.TotalTokens,
 		})
 	}
-	if childTokensSum > rec.TotalTokens {
-		rec.TotalTokens = childTokensSum
-	}
-	if childToolCallsSum > rec.ToolCalls {
-		rec.ToolCalls = childToolCallsSum
-	}
-	if childIterationsSum > rec.Iterations {
-		rec.Iterations = childIterationsSum
-	}
+	rec.TotalTokens = max(rec.TotalTokens, tokens)
+	rec.ToolCalls = max(rec.ToolCalls, toolCalls)
+	rec.Iterations = max(rec.Iterations, iterations)
 
+	return func() {
+		for key, child := range physical {
+			summary := c.children[key]
+			switch {
+			case summary == nil:
+			case ambiguous[key]:
+				*summary = SubScanSummary{Target: summary.Target, Status: summary.Status}
+			default:
+				*summary = subScanSummaryFromRecord(&child)
+			}
+		}
+	}
+}
+
+// addEvents adds the hosts the parent's events mention, for scans whose child
+// records are missing. It returns the highest host total an event announced.
+func (c *subScanSet) addEvents(rec *ScanRecord) (total int) {
 	for _, evt := range rec.Events {
-		if evt.SubTargetTotal > total {
-			total = evt.SubTargetTotal
-		}
-		if evt.ParentTarget == "" && evt.SubTargetTotal == 0 {
-			continue
-		}
+		total = max(total, evt.SubTargetTotal)
 		target := strings.TrimSpace(evt.Target)
-		if target == "" {
+		if target == "" || (evt.ParentTarget == "" && evt.SubTargetTotal == 0) {
 			continue
 		}
-		status := ""
-		startedAt := ""
-		finishedAt := ""
+		child := SubScanSummary{ID: evt.AgentID, Target: target}
 		switch evt.Type {
 		case "target_started":
-			status = "running"
-			startedAt = evt.Timestamp
+			child.Status, child.StartedAt = "running", evt.Timestamp
 		case "target_completed":
-			status = "finished"
-			finishedAt = evt.Timestamp
+			child.Status, child.FinishedAt = "finished", evt.Timestamp
 		case "subdomains_discovered":
-			for _, line := range strings.Split(evt.Output, "\n") {
-				target := strings.TrimSpace(line)
-				if target == "" {
-					continue
-				}
+			for host := range strings.SplitSeq(evt.Output, "\n") {
 				// Discovery establishes membership, not a later lifecycle state.
-				if children[normalizeScanTarget(target)] == nil {
-					add(target, SubScanSummary{Target: target, Status: "pending"})
+				if host = strings.TrimSpace(host); host != "" && c.get(host) == nil {
+					c.add(SubScanSummary{Target: host, Status: "pending"})
 				}
 			}
 			continue
@@ -1166,42 +1177,20 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 		if rec.ID != "" && evt.AgentID == rec.ID {
 			continue
 		}
-		if existing := children[normalizeScanTarget(target)]; existing != nil && existing.ID != "" {
+		if existing := c.get(target); existing != nil && existing.ID != "" {
 			continue // Durable identity/lifecycle outrank replayed descriptors.
 		}
-		add(target, SubScanSummary{
-			ID:         evt.AgentID,
-			Target:     target,
-			StartedAt:  startedAt,
-			FinishedAt: finishedAt,
-			Status:     status,
-		})
+		c.add(child)
 	}
-	// Event descriptors establish membership, but physical records own clocks,
-	// lifecycle and assessment facts. A discovery/coordinator event cannot
-	// replace a child's partial outcome or plan with a successful disposition.
-	for key, child := range physical {
-		if summary := children[key]; summary != nil {
-			if ambiguous[key] {
-				*summary = SubScanSummary{Target: summary.Target, Status: summary.Status}
-			} else {
-				*summary = subScanSummaryFromRecord(&child)
-			}
-		}
-	}
+	return total
+}
 
-	if total < len(children) {
-		total = len(children)
-	}
-	if total == 0 {
-		aggregateWildcardAssessment(rec)
-		return
-	}
-
-	summaries := make([]SubScanSummary, 0, len(order))
-	for _, key := range order {
-		child := *children[key]
-		summaries = append(summaries, child)
+// sorted returns the summaries by start time, or by name for hosts that have not
+// started.
+func (c *subScanSet) sorted() []SubScanSummary {
+	summaries := make([]SubScanSummary, 0, len(c.order))
+	for _, key := range c.order {
+		summaries = append(summaries, *c.children[key])
 	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		if summaries[i].StartedAt == "" || summaries[j].StartedAt == "" {
@@ -1209,28 +1198,27 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 		}
 		return summaries[i].StartedAt < summaries[j].StartedAt
 	})
+	return summaries
+}
 
+// applySubScans writes the host list and its counters to the parent record. An
+// ended parent has no active hosts: they get its own outcome, and a parent that
+// called itself complete with hosts left over is recorded as stopped.
+func applySubScans(rec *ScanRecord, summaries []SubScanSummary, total int) {
+	now := time.Now().Format(time.RFC3339)
 	danglingActive := false
 	if isTerminalScanStatus(rec.Status) {
-		fallbackStatus := terminalSubScanStatus(rec.Status)
-		finishedAt := rec.FinishedAt
-		if finishedAt == "" {
-			finishedAt = time.Now().Format(time.RFC3339)
-		}
 		for i := range summaries {
 			if !isUnresolvedSubScanStatus(summaries[i].Status) {
 				continue
 			}
 			danglingActive = true
-			summaries[i].Status = fallbackStatus
-			if summaries[i].FinishedAt == "" {
-				summaries[i].FinishedAt = finishedAt
-			}
+			summaries[i].Status = terminalSubScanStatus(rec.Status)
+			summaries[i].FinishedAt = cmp.Or(summaries[i].FinishedAt, rec.FinishedAt, now)
 		}
 	}
 
-	completed := 0
-	running := 0
+	completed, running := 0, 0
 	for _, child := range summaries {
 		if isTerminalScanStatus(child.Status) {
 			completed++
@@ -1247,16 +1235,13 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 		if rec.StopReason == "" || rec.StopReason == stopReasonRestartResuming {
 			rec.StopReason = "incomplete_wildcard_subscans"
 		}
-		if rec.FinishedAt == "" {
-			rec.FinishedAt = time.Now().Format(time.RFC3339)
-		}
+		rec.FinishedAt = cmp.Or(rec.FinishedAt, now)
 	}
 	rec.SubScans = summaries
 	rec.SubScanTotal = total
 	rec.SubScanCompleted = completed
 	rec.SubScanRunning = running
 	rec.SubScanRemaining = remaining
-	aggregateWildcardAssessment(rec)
 }
 
 func finalizeScanRecordForResponse(rec *ScanRecord) {
