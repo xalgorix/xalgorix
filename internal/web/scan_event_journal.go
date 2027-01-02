@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,8 +136,30 @@ func appendScanEventJournal(dir string, event WSEvent) error {
 		return err
 	}
 	defer f.Close()
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	return appendJournalLine(f, append(data, '\n'))
+}
+
+// journalFile is the part of os.File that appending needs.
+type journalFile interface {
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Sync() error
+	Truncate(size int64) error
+}
+
+// appendJournalLine adds one line, or leaves the file as it was. A full disk can
+// take half a line; the next event would be joined to it, and the journal could
+// not be read any more.
+func appendJournalLine(f journalFile, line []byte) error {
+	info, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	return f.Sync()
+	if _, err = f.Write(line); err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		return errors.Join(err, f.Truncate(info.Size()))
+	}
+	return nil
 }

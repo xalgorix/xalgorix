@@ -478,10 +478,7 @@ func (s *Server) announceQueueStart(req ScanRequest, webhook string) {
 
 	// Write the refreshed state before clearing the file the scan was resumed
 	// from; a resume relies on it if the process exits during startup.
-	s.saveQueueState(0, req)
-	if req.ResumeQueueStatePath != "" && filepath.Clean(req.ResumeQueueStatePath) != filepath.Clean(s.queueStatePathForInstance(req.InstanceID)) {
-		s.clearQueueStatePath(req.ResumeQueueStatePath)
-	}
+	s.saveStartedQueueState(0, req)
 
 	total := len(req.Targets)
 	s.broadcastToInstance(req.InstanceID, WSEvent{
@@ -525,7 +522,7 @@ func (s *Server) runQueuedTargets(run *multiScanRun, scanCfg *config.Config) boo
 			}
 			return false
 		}
-		s.saveQueueState(i, req)
+		s.saveStartedQueueState(i, req)
 
 		// No per-target timeout — let scans run indefinitely; user uses stop
 		// button, which cancels the scan context through the instance.

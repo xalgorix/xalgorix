@@ -744,6 +744,10 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 							delegatedErr = fmt.Errorf("delegated agent aborted: %s", valueOr(evt.AbortReason, evt.Content))
 						}
 					}
+					if evt.Type == "paused" {
+						// Its work is not done: the resumed scan runs it again.
+						delegatedErr = context.Canceled
+					}
 					if a.events != nil {
 						parentEvt := evt
 						parentEvt.AgentID = agentID
@@ -1772,6 +1776,10 @@ func (a *Agent) Run(targets []string, instruction string) {
 		return
 	}
 	if _, err := a.RestoreExecutionCheckpoint(); err != nil {
+		if errors.Is(err, reporting.ErrNotSaved) {
+			a.pauseNotSaved(err)
+			return
+		}
 		scanID := ""
 		if a.scanCtx != nil {
 			scanID = a.scanCtx.ID
@@ -2269,8 +2277,8 @@ func (a *Agent) emit(evt Event) {
 		}
 	}
 	if a.events != nil {
-		// Critical events (finished, error) must never be dropped — use blocking send with timeout
-		if evt.Type == "finished" || evt.Type == "error" {
+		// Critical events (finished, paused, error) must never be dropped — use blocking send with timeout
+		if evt.Type == "finished" || evt.Type == "paused" || evt.Type == "error" {
 			if !safeSend(a.events, evt, 10*time.Second) {
 				log.Printf("⚠️ CRITICAL: Failed sending %s event (channel closed or full for 10s)", evt.Type)
 			}

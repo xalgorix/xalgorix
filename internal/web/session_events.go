@@ -50,7 +50,11 @@ func (s *Server) processEvent(evt agent.Event, sess *scanSession) {
 	s.countEvent(evt, sess)
 
 	// Thinking events only count; they are neither stored nor shown.
-	if evt.Type == "thinking" || !s.saveEvent(sess, &wsEvt) {
+	if evt.Type == "thinking" {
+		return
+	}
+	// The operator still has to see why the scan paused.
+	if !s.saveEvent(sess, &wsEvt) && evt.Type != "paused" {
 		return
 	}
 	log.Printf("[VULN] Broadcasting: type=%s, instanceID=%s, vulns=%d", evt.Type, sess.instanceID, len(wsEvt.Vulns))
@@ -197,12 +201,13 @@ func recordPhase(sess *scanSession, wsEvt *WSEvent) {
 // lane itself or use another specialist. Upstream provider unavailability (rate
 // limits, quota exhaustion, server overload) is different: it affects the shared
 // account and cannot be bypassed by switching agents, so it pauses the root too.
+// So does a disk that takes no more data.
 func recordAbort(evt agent.Event, sess *scanSession) {
-	isProviderPause := evt.Type == "paused" || isProviderPauseReason(evt.AbortReason)
-	if !evt.Aborted || (!isProviderPause && !isRootAgentEvent(sess, evt)) {
+	isPause := evt.Type == "paused" || isProviderPauseReason(evt.AbortReason)
+	if !evt.Aborted || (!isPause && !isRootAgentEvent(sess, evt)) {
 		return
 	}
-	if !isProviderPauseReason(sess.abortReason) || isProviderPause {
+	if !isPauseReason(sess.abortReason) || isPause {
 		sess.abortReason = evt.AbortReason
 		if sess.abortReason == "" {
 			sess.abortReason = "llm_aborted"
@@ -211,7 +216,7 @@ func recordAbort(evt agent.Event, sess *scanSession) {
 			}
 		}
 	}
-	if isProviderPause && sess.agent != nil {
+	if isPause && sess.agent != nil {
 		sess.agent.Stop()
 	}
 }
@@ -284,7 +289,7 @@ func (s *Server) countEvent(evt agent.Event, sess *scanSession) {
 
 // saveEvent adds the event to the scan's history, with a limited output size,
 // and saves the record every 10 events. It returns false when the event could
-// not be saved, which stops the scan.
+// not be saved, which pauses the scan.
 func (s *Server) saveEvent(sess *scanSession, wsEvt *WSEvent) bool {
 	saved := *wsEvt
 	if len(saved.Output) > 500 {
@@ -293,12 +298,8 @@ func (s *Server) saveEvent(sess *scanSession, wsEvt *WSEvent) bool {
 	if sess.record.EventsJournal {
 		saved.EventID = fmt.Sprintf("%s:%d", sess.id, sess.record.EventsTotal+1)
 		wsEvt.EventID = saved.EventID
-		if err := appendScanEventJournal(sess.scanDir, saved); err != nil {
-			sess.abortReason = "checkpoint_write_failed"
-			log.Printf("[checkpoint] event append failed: %v", err)
-			if sess.agent != nil {
-				sess.agent.Stop()
-			}
+		if err := s.retryWrite(sess, func() error { return appendScanEventJournal(sess.scanDir, saved) }); err != nil {
+			s.pauseNotSaved(sess, "event append", err)
 			return false
 		}
 		sess.record.EventsTotal++

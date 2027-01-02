@@ -73,3 +73,110 @@ func TestAsyncCheckpointFailureRemainsVisibleAtRootSafePoint(t *testing.T) {
 		t.Fatal("a later write hid the earlier asynchronous durability failure")
 	}
 }
+
+// blockGraphWrites makes every write of the graph fail until it is repaired.
+func blockGraphWrites(t *testing.T, g *Graph) (repair func()) {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	path := g.persistPath
+	g.persistPath = filepath.Join(filepath.Dir(path), "unavailable", "execution-graph.json")
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.persistPath = path
+	}
+}
+
+// A failure is reported once. It used to be reported forever, so trying again
+// was useless and one failed write ended the scan.
+func TestCheckpointCanBeSavedAfterAFailure(t *testing.T) {
+	g := NewWithConfig(context.Background(), 1, 1, nil)
+	t.Cleanup(g.Stop)
+	if err := g.RestoreCheckpoint(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	repair := blockGraphWrites(t, g)
+	for range 2 {
+		if err := g.SaveCheckpoint(); err == nil {
+			t.Fatal("the failed write was not reported")
+		}
+	}
+	repair()
+	if err := g.SaveCheckpoint(); err != nil {
+		t.Fatalf("the checkpoint cannot be saved any more: %v", err)
+	}
+}
+
+// The scan waits for its specialist agents before it finishes, so a failed write
+// must not leave one behind that never runs.
+func TestFailedWriteLeavesNoAgentBehind(t *testing.T) {
+	release := make(chan struct{})
+	g := NewWithConfig(context.Background(), 3, 1, func(context.Context, string, string, []string, string) (string, error) {
+		<-release
+		return "evidence", nil
+	})
+	t.Cleanup(g.Stop)
+	if err := g.RestoreCheckpoint(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	spawn := func(name string) string {
+		t.Helper()
+		result, err := g.spawnAgent(map[string]string{"name": name, "task": "test account boundaries"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := result.Metadata["agent_id"].(string)
+		return id
+	}
+	running, queued := spawn("running"), spawn("queued")
+	if running == "" || queued == "" {
+		t.Fatal("the agents were not accepted")
+	}
+	repair := blockGraphWrites(t, g)
+	if id := spawn("refused"); id != "" {
+		t.Fatal("an agent that could not be saved was accepted")
+	}
+	close(release)
+	if !g.WaitStopped(5*time.Second) || g.RunningCount() != 0 {
+		t.Fatal("an agent never ran")
+	}
+	repair()
+	for _, id := range []string{running, queued} {
+		if state, ok := g.snapshot(id, false); !ok || state.Status != "completed" {
+			t.Errorf("agent = %+v", state)
+		}
+	}
+	if g.DelegationCount() != 2 {
+		t.Errorf("a refused agent used up the allowance: %d", g.DelegationCount())
+	}
+}
+
+// The same holds for the agents a resumed scan starts again.
+func TestFailedWriteDoesNotKeepAResumedAgentWaiting(t *testing.T) {
+	dir := t.TempDir()
+	data, err := json.Marshal(graphCheckpoint{Version: 1, Counter: 1, Delegated: 1, Agents: []savedAgent{
+		{ID: "interrupted", Name: "remaining-lane", Task: "remaining task", Status: "running"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteAtomic(filepath.Join(dir, "execution-graph.json"), data); err != nil {
+		t.Fatal(err)
+	}
+	g := NewWithConfig(context.Background(), 1, 1, func(context.Context, string, string, []string, string) (string, error) {
+		return "evidence", nil
+	})
+	t.Cleanup(g.Stop)
+	if err := g.RestoreCheckpoint(dir); err != nil {
+		t.Fatal(err)
+	}
+	blockGraphWrites(t, g)
+	g.ResumeCheckpointedWork()
+	if !g.WaitStopped(5 * time.Second) {
+		t.Fatal("the agent is still running")
+	}
+	if state, ok := g.snapshot("interrupted", false); !ok || state.Status != "completed" {
+		t.Fatalf("agent = %+v", state)
+	}
+}
