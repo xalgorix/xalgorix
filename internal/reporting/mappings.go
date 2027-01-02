@@ -272,3 +272,27 @@ func InferMappings(v Vuln) Mappings {
 
 	return m
 }
+
+// PTESPhases are the phases of the Penetration Testing Execution Standard a
+// finding can map to, in order.
+var PTESPhases = []string{
+	"Intelligence Gathering",
+	"Vulnerability Analysis",
+	"Exploitation",
+	"Post-Exploitation",
+	"Reporting",
+}
+
+// CountMappings counts the findings per OWASP category ID and PTES phase.
+func CountMappings(mappings []Mappings) (owasp, ptes map[string]int) {
+	owasp, ptes = make(map[string]int), make(map[string]int)
+	for _, m := range mappings {
+		if m.OWASP != "" {
+			owasp[m.OWASP]++
+		}
+		if m.PTES != "" {
+			ptes[m.PTES]++
+		}
+	}
+	return owasp, ptes
+}
