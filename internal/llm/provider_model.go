@@ -26,7 +26,14 @@ func normalizeProviderModel(entry providers.Entry, model string) string {
 // This matters for existing installations that selected "Custom Provider"
 // before native Z.AI support existed: their provider ID remains "custom", but
 // the /api/(coding/)paas/v4 URL still identifies the target unambiguously.
+//
+// A request to OpenRouter's own API gets OpenRouter's model ID back; see
+// openRouterModelID. A request to its messages-protocol endpoint is left
+// exactly as it was.
 func normalizeEndpointModel(providerID, endpointURL, model string) string {
+	if isOpenRouterURL(endpointURL) && !hasMessagesPath(endpointURL) {
+		return openRouterModelID(model)
+	}
 	if inferred := zaiProviderFromURL(endpointURL); inferred != "" {
 		providerID = inferred
 	}
@@ -35,6 +42,42 @@ func normalizeEndpointModel(providerID, endpointURL, model string) string {
 		return strings.TrimSpace(model)
 	}
 	return normalizeProviderModel(entry, model)
+}
+
+// openRouterModelID returns model as OpenRouter names it. Every OpenRouter
+// model ID has an author part, and OpenRouter's own routers are named under
+// its own one: "openrouter/auto", "openrouter/free". Routing and saving a
+// model remove a leading "openrouter/" provider prefix, which leaves those
+// routers as "auto" or "free", IDs OpenRouter does not have. A model without
+// an author part is never an OpenRouter ID, so it gets "openrouter/" back.
+func openRouterModelID(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" || strings.Contains(model, "/") {
+		return model
+	}
+	return "openrouter/" + model
+}
+
+// isOpenRouterURL reports whether rawURL is on OpenRouter's own API host. A
+// proxy in front of OpenRouter may name models its own way, so only requests
+// that go to OpenRouter itself are rewritten.
+func isOpenRouterURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")
+}
+
+// hasMessagesPath reports whether rawURL's path ends in "/messages", the
+// messages-protocol endpoint.
+func hasMessagesPath(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(strings.ToLower(u.Path), "/"), "/messages")
 }
 
 func zaiProviderFromURL(rawURL string) string {

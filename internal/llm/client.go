@@ -330,10 +330,25 @@ func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, ke
 			prefixProvider, bareModel = candidate, model[idx+1:]
 		}
 	}
+	// A base URL on OpenRouter's own API selects OpenRouter. Its model IDs
+	// name the model's author ("deepseek/deepseek-chat", "qwen/..."), and
+	// many authors are provider IDs too: read as a provider prefix, the
+	// author would be removed and the ID sent would not exist. A model whose
+	// author's provider speaks the messages protocol still routes as before,
+	// to OpenRouter's messages-protocol endpoint.
+	inferred := explicit == "" && isOpenRouterURL(apiBase) &&
+		legacyHeaderStyle(prefixProvider, "") != "anthropic"
+	if inferred {
+		explicit = "openrouter"
+	}
 	if explicit == "custom" && (prefixProvider == "" || prefixProvider == "custom") {
 		return explicit, modelForProvider(model, explicit), ""
 	}
 	if prefixProvider != "" && prefixProvider != explicit && explicitOverridesPrefix(explicit, prefixProvider, apiBase) {
+		if inferred {
+			// No XALGORIX_LLM_PROVIDER to report as overriding the prefix.
+			return explicit, modelForProvider(model, explicit), ""
+		}
 		return explicit, modelForProvider(model, explicit), prefixProvider
 	}
 	if prefixProvider != "" {
