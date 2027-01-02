@@ -233,7 +233,7 @@ func TestMatchByParamsUpdatePlan(t *testing.T) {
 	}
 }
 
-// MatchByParams must NOT resolve a tie. This is the codeant.ai root cause:
+// MatchByParams must NOT resolve a tie. This is the root cause of a real incident:
 // terminal_execute, browser_action, str_replace_editor and pageagent all share
 // a single required "command" parameter, so a dropped-open-tag call that
 // recovers only {"command"} cannot uniquely identify the tool. The previous

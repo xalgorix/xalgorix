@@ -232,7 +232,7 @@ func (r *Registry) RequiresParams(name string) bool {
 // score is treated as ambiguous and resolves to nothing — executing a
 // randomly-chosen winner (e.g. browser_action vs terminal_execute when both
 // share a single required "command" param) has caused whole-scan force-stops
-// in production (codeant.ai), because the wrong tool then fails on every call.
+// in production, because the wrong tool then fails on every call.
 func (r *Registry) MatchByParams(paramNames []string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

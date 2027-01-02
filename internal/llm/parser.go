@@ -133,7 +133,7 @@ var (
 	// idempotent.
 	repairFnOpenRe = regexp.MustCompile(`(?s)(^|[^\w/<])<?(?:function\s*)?=\s*["']?([A-Za-z_][A-Za-z0-9_-]*)["'\s]*>(\s*(?:<parameter|</function>))`)
 
-	// Second repair for the codeant.ai shape: the model dropped the ENTIRE
+	// Second repair, for a shape seen in production: the model dropped the ENTIRE
 	// "<function=" prefix, leaving only the bare tool name + a STRAY QUOTE before
 	// the ">", then a well-formed body. E.g.
 	//     terminal_execute"><parameter=command>python3...</parameter></function>
@@ -394,7 +394,7 @@ func normalizeFormat(content string) string {
 	// Repair malformed function-open tags (missing leading "<" / "<function").
 	// ${1} is the leading boundary char (re-emitted so we don't eat punctuation).
 	content = repairFnOpenRe.ReplaceAllString(content, "${1}<function=${2}>${3}")
-	// Repair bare-name+quote drops (codeant.ai shape). Same ${1} boundary trick.
+	// Repair bare-name+quote drops (the second shape above). Same ${1} boundary trick.
 	content = repairBareNameQuotedRe.ReplaceAllString(content, "${1}<function=${2}>${3}")
 	content = malformedNestedParamRe.ReplaceAllString(content, "<parameter=${1}>")
 	content = malformedBareParamRe.ReplaceAllString(content, "<parameter=${1}>")

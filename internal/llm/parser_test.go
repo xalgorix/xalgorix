@@ -206,10 +206,10 @@ func TestFixIncomplete_LoneBareOpenDropped(t *testing.T) {
 
 // ParseOrphanedCalls must recover <parameter> blocks that have a trailing
 // </function> but NO <function=NAME> open tag — the malformation that force-
-// stopped the codeant.ai scan. The caller resolves the tool name via the
+// stopped a real scan. The caller resolves the tool name via the
 // registry schema.
 func TestParseOrphanedCallsDroppedOpenTag(t *testing.T) {
-	// Exact pattern from codeant.ai: open tag truncated to "_plan>", then
+	// Exact pattern from a real scan: open tag truncated to "_plan>", then
 	// well-formed params + close.
 	got := ParseOrphanedCalls("_plan>\n<parameter=task_id>dirbust</parameter>\n<parameter=status>completed</parameter>\n<parameter=notes>Done</parameter>\n</function>")
 	if len(got) != 1 {
