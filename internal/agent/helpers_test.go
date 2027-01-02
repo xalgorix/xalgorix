@@ -51,8 +51,8 @@ func (p *Plan) SetStatus(id string, status TaskStatus) *Task {
 // AutoPlan is the FULL-methodology entry (no phase restriction); the
 // phase-scoped variant is AutoPlanFromState, which consults
 // state.AllowedPhases and derives bounded technical prerequisites.
-func AutoPlan(endpoints []string, detectedTechs map[string]bool) *Plan {
-	return buildEnginePlan(nil, endpoints, detectedTechs, phaseScopeFor(nil))
+func AutoPlan(endpoints []string) *Plan {
+	return buildEnginePlan(nil, endpoints, phaseScopeFor(nil))
 }
 
 // MarkReconDimensionNA records a typed not-applicable disposition. Returns

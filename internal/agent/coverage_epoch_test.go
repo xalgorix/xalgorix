@@ -127,7 +127,7 @@ func TestReconcilePlanOpensEpochWhenFlagOn(t *testing.T) {
 	state := NewScanState()
 	state.EpochCoverage = true
 	state.DiscoveredEndpoints = []string{"/api/x", "/api/y"}
-	state.Plan = AutoPlan(state.DiscoveredEndpoints, nil)
+	state.Plan = AutoPlan(state.DiscoveredEndpoints)
 
 	reconcilePlan(state)
 	if state.CoverageEpoch != 1 {

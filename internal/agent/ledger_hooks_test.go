@@ -513,7 +513,7 @@ func TestHookDelegationCoordinatorFiresOnceWithLedger(t *testing.T) {
 	state.ReconDone = true
 	state.EndpointInventorySaved = true
 	state.Iteration = 6
-	state.Plan = AutoPlan([]string{"/api/orders"}, nil)
+	state.Plan = AutoPlan([]string{"/api/orders"})
 	state.PlanBuilt = true
 	state.LedgerSeeded = true
 	ctx.Ledger.Upsert(scanctx.Hypothesis{VulnClass: "idor", Endpoint: "/api/orders", Confidence: 0.7})
@@ -545,7 +545,7 @@ func TestHookDelegationCoordinatorWaitsForPlanAndLedger(t *testing.T) {
 	if got := fireDirectives(t, state, hookDelegationCoordinator); got.Nudge != "" || state.DelegationNudgeFired {
 		t.Fatal("delegation must wait until a plan and its ledger hypotheses exist")
 	}
-	state.Plan = AutoPlan([]string{"/api/orders"}, nil)
+	state.Plan = AutoPlan([]string{"/api/orders"})
 	state.PlanBuilt = true
 	if got := fireDirectives(t, state, hookDelegationCoordinator); got.Nudge != "" || state.DelegationNudgeFired {
 		t.Fatal("delegation must wait until the plan has been seeded into the ledger")
@@ -563,7 +563,7 @@ func TestHookDelegationCoordinatorWaitsForPlanAndLedger(t *testing.T) {
 	child.DelegatedAgent = true
 	child.ReconDone = true
 	child.Iteration = 20
-	child.Plan = AutoPlan([]string{"/api/orders"}, nil)
+	child.Plan = AutoPlan([]string{"/api/orders"})
 	child.PlanBuilt = true
 	child.LedgerSeeded = true
 	if got := hookDelegationCoordinator(child, nil); got.Nudge != "" || child.DelegationNudgeFired {

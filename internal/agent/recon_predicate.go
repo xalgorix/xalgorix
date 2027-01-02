@@ -486,6 +486,9 @@ func surfaceRevision(state *ScanState) string {
 	if state.CookieAuthObserved {
 		b.WriteString("|cookieauth=1")
 	}
+	if state.ClientRoutesDiscovered {
+		b.WriteString("|clientroutes=1")
+	}
 	extRefs := make([]string, 0, len(state.ExternalReferences))
 	for host := range state.ExternalReferences {
 		extRefs = append(extRefs, host)

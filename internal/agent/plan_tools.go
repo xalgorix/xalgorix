@@ -144,7 +144,7 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 		}
 	}
 	var floorClasses []string
-	for _, class := range defaultVulnClasses(a.state.DetectedTechs) {
+	for _, class := range defaultVulnClasses() {
 		if a.state.DelegatedAgent && !a.state.LaneScoped {
 			continue
 		}
@@ -161,6 +161,12 @@ func (a *Agent) buildPlanTool(args map[string]string) (tools.Result, error) {
 			t.ID += "-coverage"
 		}
 		if plan.add(t) {
+			floorClasses = append(floorClasses, class)
+		}
+	}
+	if class := "prototype-pollution"; !a.state.DelegatedAgent && !represented[class] &&
+		classAllowedForState(a.state, class) && prototypePollutionSurface(a.state) {
+		if t := wholeTargetTask(class); t != nil && plan.add(t) {
 			floorClasses = append(floorClasses, class)
 		}
 	}
@@ -309,7 +315,7 @@ func (a *Agent) updatePlanTool(args map[string]string) (tools.Result, error) {
 	}
 	t.Status = st
 	t.Disposition = disposition
-	t.DispositionSurface = ""
+	t.DispositionSurface, t.Recheck = "", false
 	if st == TaskSkipped && disposition == DispositionNotApplicable && t.Origin == "auto" && t.VulnClass != "" {
 		t.DispositionSurface = dispositionSurfaceSignature(a.state, t)
 	}
