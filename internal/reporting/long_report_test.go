@@ -1,4 +1,4 @@
-package web
+package reporting
 
 import (
 	"strings"
@@ -10,7 +10,7 @@ import (
 // kilobytes long took over six minutes, because titles and table cells were
 // cut one character at a time and every cut measured the whole value again.
 func TestReportHandlesVeryLongFindingFields(t *testing.T) {
-	scan := layoutScan(VulnSummary{
+	scan := layoutScan(Vuln{
 		Title:       strings.Repeat("Reflected XSS in the search box ", 6000), // about 190 KB
 		Severity:    "high",
 		CVSS:        8.1,
@@ -19,7 +19,7 @@ func TestReportHandlesVeryLongFindingFields(t *testing.T) {
 		OWASP:       strings.Repeat("A03:2021 Injection ", 8000),
 		Description: strings.Repeat("x **kwargs ", 3000),
 	})
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, _ func(string) string) {
 		found := false
 		for _, p := range texts {
 			if strings.HasPrefix(p.text, "#1  Reflected XSS") && strings.HasSuffix(p.text, "...") {
@@ -33,14 +33,14 @@ func TestReportHandlesVeryLongFindingFields(t *testing.T) {
 }
 
 func TestReportWithVeryLongFieldsIsFast(t *testing.T) {
-	scan := layoutScan(VulnSummary{
+	scan := layoutScan(Vuln{
 		Title:    strings.Repeat("Reflected XSS in the search box ", 6000),
 		Severity: "high",
 		CVE:      strings.Repeat("CVE-2024-12345 ", 12000),
 	})
 	start := time.Now()
-	forEachReportRenderer(t, scan, func(*testing.T, []pdfText) {})
+	forEachReportLanguage(t, scan, func(*testing.T, []pdfText, func(string) string) {})
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
-		t.Errorf("both reports took %v", elapsed)
+		t.Errorf("the two reports took %v", elapsed)
 	}
 }

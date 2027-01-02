@@ -3,6 +3,7 @@ package reporting
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -115,7 +116,7 @@ func CleanScan(scan *Scan, clean func(string) string) *Scan {
 // LogoPath is an OPTIONAL pre-resolved, pre-validated absolute path to a
 // PNG/JPEG logo for trusted local callers. The web layer supplies LogoData
 // and LogoType (png/jpeg) instead, so the renderer cannot reopen a user path.
-// LogoData takes precedence over LogoPath. With neither, branding uses initials.
+// LogoData takes precedence over LogoPath.
 //
 // ScanDir is the per-scan working directory. When non-empty the report
 // is written to <ScanDir>/<filename>; otherwise it is written to
@@ -123,12 +124,17 @@ func CleanScan(scan *Scan, clean func(string) string) *Scan {
 // previous (*Server).generateReport behavior exactly.
 //
 // FallbackDir is consulted only when ScanDir is empty.
+//
+// Language is the code of the language of the labels, such as zh-CN. The
+// report is in English when it is empty or unknown, and when this machine has
+// no font for it.
 type Options struct {
 	LogoPath    string
 	LogoData    []byte
 	LogoType    string
 	ScanDir     string
 	FallbackDir string
+	Language    string
 }
 
 // Generate renders the branded PDF report for scan and writes it to disk.
@@ -142,17 +148,21 @@ type Options struct {
 // severity coding) is unchanged from ThemePalette; only how it is applied
 // changed.
 func Generate(scan *Scan, opts Options) (string, error) {
-	// The PDF is rendered with fpdf's core cp1252 fonts, which mojibake raw
-	// UTF-8. Work from an ASCII-transliterated copy so every downstream write
-	// is safe; the caller's original struct (used by the UTF-8 HTML report) is
-	// left untouched.
-	scan = CleanScan(scan, sanitizeForPDF)
+	pdf := newCanvas()
+	// fpdf's core cp1252 fonts mojibake raw UTF-8. Work from an
+	// ASCII-transliterated copy so every downstream write is safe; the caller's
+	// original struct (used by the UTF-8 HTML report) is left untouched. An
+	// embedded font has the characters, so there the text stays as it is.
+	clean := sanitizeForPDF
+	if pdf.localize(opts.Language) {
+		clean = PDFText
+	}
+	scan = CleanScan(scan, clean)
 	mappings := make([]Mappings, len(scan.Vulns))
 	for i, v := range scan.Vulns {
 		mappings[i] = InferMappings(v)
 	}
 
-	pdf := newCanvas()
 	drawCover(pdf, scan, opts)
 	drawSummary(pdf, scan)
 	drawMethodology(pdf, scan)
@@ -207,7 +217,7 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 	pdf.SetX(marginX)
 	pdf.SetFont("Helvetica", "", 8.5)
 	pdf.setColor(gray)
-	pdf.CellFormat(150, 5, "Autonomous AI-powered security assessment", "", 1, "L", false, 0, "")
+	pdf.CellFormat(150, 5, pdf.tr("Autonomous AI-powered security assessment"), "", 1, "L", false, 0, "")
 
 	titleW := cardW
 	if opts.LogoPath != "" || len(opts.LogoData) > 0 {
@@ -218,10 +228,10 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 	pdf.SetXY(marginX, 42)
 	pdf.SetFont("Helvetica", "B", 30)
 	pdf.setColor(white)
-	pdf.MultiCell(titleW, 12, "SECURITY\nASSESSMENT", "", "L", false)
+	pdf.MultiCell(titleW, 12, pdf.tr("SECURITY\nASSESSMENT"), "", "L", false)
 	pdf.SetX(marginX)
 	pdf.setColor(accent)
-	pdf.CellFormat(titleW, 12, "REPORT", "", 1, "L", false, 0, "")
+	pdf.CellFormat(titleW, 12, pdf.tr("REPORT"), "", 1, "L", false, 0, "")
 	pdf.drawRect(marginX, pdf.GetY()+2, 34, 1, accent)
 	pdf.Ln(8)
 
@@ -230,13 +240,13 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 	pdf.SetXY(marginX+9, pdf.GetY())
 	pdf.SetFont("Helvetica", "", 10)
 	pdf.setColor(white)
-	pdf.CellFormat(titleW-9, 6.5, DisplayText(BrandName(scan), "Target", 60), "", 1, "L", false, 0, "")
+	pdf.CellFormat(titleW-9, 6.5, DisplayText(BrandName(scan), pdf.tr("Target"), 60), "", 1, "L", false, 0, "")
 	pdf.SetX(marginX)
 	pdf.iconCircled("link", marginX+3, pdf.GetY()+3, 3, accent, accent)
 	pdf.SetXY(marginX+9, pdf.GetY())
 	pdf.SetFont("Courier", "", 8.5)
 	pdf.setColor(accent)
-	pdf.CellFormat(titleW-9, 6.5, DisplayText(scan.Target, "No target recorded", 70), "", 1, "L", false, 0, "")
+	pdf.CellFormat(titleW-9, 6.5, DisplayText(scan.Target, pdf.tr("No target recorded"), 70), "", 1, "L", false, 0, "")
 	pdf.Ln(4)
 
 	coverScore := RiskScore(scan.Vulns)
@@ -251,10 +261,10 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 		iconKind, label, value string
 		color                  [3]int
 	}{
-		{"check", "STATUS", strings.ToUpper(DisplayText(scan.Status, "unknown", 14)), accent},
-		{"shield", "RISK", coverLabel, coverColor},
+		{"check", "STATUS", pdf.tr(strings.ToUpper(DisplayText(scan.Status, "unknown", 14))), accent},
+		{"shield", "RISK", pdf.tr(coverLabel), coverColor},
 		{"target", "FINDINGS", fmt.Sprintf("%d", len(scan.Vulns)), red},
-		{"calendar", "STARTED", FormatDate(ParseTime(scan.StartedAt)), white},
+		{"calendar", "STARTED", pdf.date(ParseTime(scan.StartedAt)), white},
 	}
 	for i, s := range coverStats {
 		x := marginX + float64(i)*(statW+statGap)
@@ -263,7 +273,7 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 		pdf.SetXY(x+2, statY+16.5)
 		pdf.SetFont("Helvetica", "", 7)
 		pdf.setColor(gray)
-		pdf.CellFormat(statW-4, 4, s.label, "", 1, "C", false, 0, "")
+		pdf.CellFormat(statW-4, 4, pdf.tr(s.label), "", 1, "C", false, 0, "")
 		pdf.hairline(x+statW/2-6, statY+21.5, x+statW/2+6, border)
 		pdf.SetXY(x+2, statY+23.5)
 		pdf.SetFont("Helvetica", "B", 11)
@@ -278,11 +288,11 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 	pdf.SetXY(marginX+31, scanIDY+4)
 	pdf.SetFont("Helvetica", "B", 7.5)
 	pdf.setColor(gray)
-	pdf.CellFormat(130, 4, "SCAN ID", "", 1, "L", false, 0, "")
+	pdf.CellFormat(130, 4, pdf.tr("SCAN ID"), "", 1, "L", false, 0, "")
 	pdf.SetXY(marginX+31, scanIDY+9.5)
 	pdf.SetFont("Courier", "", 9.5)
 	pdf.setColor(white)
-	pdf.CellFormat(130, 5, DisplayText(scan.ID, "not recorded", 60), "", 0, "L", false, 0, "")
+	pdf.CellFormat(130, 5, DisplayText(scan.ID, pdf.tr("not recorded"), 60), "", 0, "L", false, 0, "")
 	pdf.icon("copy", marginX+cardW-16, scanIDY+6, 8, gray)
 
 	pdf.SetY(258)
@@ -293,7 +303,7 @@ func drawCover(pdf *canvas, scan *Scan, opts Options) {
 	pdf.CellFormat(20, 5, "XALGORIX", "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.setColor(gray)
-	pdf.CellFormat(160, 5, "  |  AUTONOMOUS AI-POWERED SECURITY ASSESSMENT", "", 1, "L", false, 0, "")
+	pdf.CellFormat(160, 5, pdf.tagline(), "", 1, "L", false, 0, "")
 	pdf.SetFillColor(accent[0], accent[1], accent[2])
 	pdf.Polygon([]fpdf.PointType{
 		{X: marginX + cardW - 8, Y: 266}, {X: marginX + cardW, Y: 266}, {X: marginX + cardW, Y: 274},
@@ -360,7 +370,7 @@ func drawSummary(pdf *canvas, scan *Scan) {
 		pdf.SetXY(x+14, cy+4.5)
 		pdf.SetFont("Helvetica", "", 8)
 		pdf.setColor(gray)
-		pdf.CellFormat(sw-16, 5, c.label, "", 1, "L", false, 0, "")
+		pdf.CellFormat(sw-16, 5, pdf.tr(c.label), "", 1, "L", false, 0, "")
 		pdf.SetXY(x+5, cy+12.5)
 		pdf.SetFont("Helvetica", "B", 16)
 		pdf.setColor(c.color)
@@ -380,7 +390,7 @@ func drawSummary(pdf *canvas, scan *Scan) {
 	pdf.SetXY(marginX+22, riskY+6)
 	pdf.SetFont("Helvetica", "", 8.5)
 	pdf.setColor(gray)
-	pdf.CellFormat(halfW-22, 5, "OVERALL RISK SCORE", "", 1, "L", false, 0, "")
+	pdf.CellFormat(halfW-22, 5, pdf.tr("OVERALL RISK SCORE"), "", 1, "L", false, 0, "")
 	pdf.SetXY(marginX+22, riskY+12)
 	pdf.SetFont("Helvetica", "B", 19)
 	pdf.setColor(riskColor)
@@ -391,11 +401,11 @@ func drawSummary(pdf *canvas, scan *Scan) {
 	pdf.SetXY(marginX+halfW+24, riskY+6)
 	pdf.SetFont("Helvetica", "", 8.5)
 	pdf.setColor(gray)
-	pdf.CellFormat(halfW-26, 5, "RISK LEVEL", "", 1, "L", false, 0, "")
+	pdf.CellFormat(halfW-26, 5, pdf.tr("RISK LEVEL"), "", 1, "L", false, 0, "")
 	pdf.SetXY(marginX+halfW+24, riskY+12)
 	pdf.SetFont("Helvetica", "B", 19)
 	pdf.setColor(riskColor)
-	pdf.CellFormat(halfW-26, 9, label, "", 0, "L", false, 0, "")
+	pdf.CellFormat(halfW-26, 9, pdf.tr(label), "", 0, "L", false, 0, "")
 	pdf.SetY(riskY + 24 + 8)
 
 	// ── Executive Risk Narrative ──
@@ -403,7 +413,7 @@ func drawSummary(pdf *canvas, scan *Scan) {
 	pdf.SetFont("Helvetica", "", 9)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4.5, RiskNarrative(scan, rollup, score, label), "", "L", false)
+	pdf.MultiCell(cardW, 4.5, riskNarrative(pdf, scan, rollup, score, label), "", "L", false)
 	pdf.Ln(6)
 
 	// Scan metadata
@@ -412,13 +422,13 @@ func drawSummary(pdf *canvas, scan *Scan) {
 	startTime, endTime := ParseTime(scan.StartedAt), ParseTime(scan.FinishedAt)
 	metaItems := [][3]string{
 		{"globe", "Target", scan.Target},
-		{"check", "Status", strings.ToUpper(scan.Status)},
-		{"clock", "Duration", FormatDuration(startTime, endTime)},
+		{"check", "Status", pdf.tr(strings.ToUpper(scan.Status))},
+		{"clock", "Duration", pdf.tr(FormatDuration(startTime, endTime))},
 		{"refresh", "Iterations", fmt.Sprintf("%d", scan.Iterations)},
 		{"terminal", "Tool Calls", fmt.Sprintf("%d", scan.ToolCalls)},
 		{"database", "Total Tokens", fmt.Sprintf("%d", scan.TotalTokens)},
-		{"calendar", "Started", FormatTimestamp(startTime)},
-		{"calendarCheck", "Finished", FormatTimestamp(endTime)},
+		{"calendar", "Started", pdf.tr(FormatTimestamp(startTime))},
+		{"calendarCheck", "Finished", pdf.tr(FormatTimestamp(endTime))},
 	}
 	pdf.paginatedRows(9, len(metaItems), border, func(ry float64, i int) {
 		m := metaItems[i]
@@ -426,41 +436,39 @@ func drawSummary(pdf *canvas, scan *Scan) {
 		pdf.SetXY(textX+7, ry+2.2)
 		pdf.SetFont("Helvetica", "", 8.5)
 		pdf.setColor(gray)
-		pdf.CellFormat(42, 5, m[1], "", 0, "L", false, 0, "")
+		pdf.CellFormat(42, 5, pdf.tr(m[1]), "", 0, "L", false, 0, "")
 		pdf.SetFont("Helvetica", "", 8.5)
 		pdf.setColor(white)
 		pdf.CellFormat(textW-7-42, 5, DisplayText(m[2], naText, 90), "", 0, "L", false, 0, "")
 	})
 }
 
-// RiskNarrative puts the result of the scan in words.
-func RiskNarrative(scan *Scan, rollup SeverityCounts, score float64, label string) string {
-	narrative := fmt.Sprintf(
-		"The automated penetration test of %s identified %d vulnerabilities "+
-			"(%d critical, %d high, %d medium, %d low, %d informational). ",
-		scan.Target, len(scan.Vulns), rollup.Critical, rollup.High, rollup.Medium, rollup.Low, rollup.Info,
-	)
+// The sentences of the risk assessment: the counts, then one that depends on
+// the worst severity found.
+const (
+	narrativeCounts = "The automated penetration test of %s identified %d vulnerabilities " +
+		"(%d critical, %d high, %d medium, %d low, %d informational). "
+	narrativeSevere = "The overall risk is assessed as %s (%.1f/10). Immediate remediation is recommended for the %d critical " +
+		"and %d high severity findings, as they may allow unauthorized access, data exfiltration, or service disruption. "
+	narrativeMedium = "The overall risk is assessed as %s (%.1f/10). While no critical or high-severity issues were found, " +
+		"the %d medium findings should be addressed in the next maintenance cycle to reduce attack surface. "
+	narrativeMinor = "The overall risk is assessed as %s (%.1f/10). The target demonstrates a strong security posture " +
+		"with only low-severity or informational findings. Continuous monitoring is recommended. "
+)
+
+// riskNarrative puts the result of the scan in words.
+func riskNarrative(pdf *canvas, scan *Scan, rollup SeverityCounts, score float64, label string) string {
+	label = pdf.tr(label)
+	narrative := fmt.Sprintf(pdf.tr(narrativeCounts), scan.Target, len(scan.Vulns),
+		rollup.Critical, rollup.High, rollup.Medium, rollup.Low, rollup.Info)
 	switch {
 	case rollup.Critical > 0 || rollup.High > 0:
-		narrative += fmt.Sprintf(
-			"The overall risk is assessed as %s (%.1f/10). Immediate remediation is recommended for the %d critical "+
-				"and %d high severity findings, as they may allow unauthorized access, data exfiltration, or service disruption. ",
-			label, score, rollup.Critical, rollup.High,
-		)
+		return narrative + fmt.Sprintf(pdf.tr(narrativeSevere), label, score, rollup.Critical, rollup.High)
 	case rollup.Medium > 0:
-		narrative += fmt.Sprintf(
-			"The overall risk is assessed as %s (%.1f/10). While no critical or high-severity issues were found, "+
-				"the %d medium findings should be addressed in the next maintenance cycle to reduce attack surface. ",
-			label, score, rollup.Medium,
-		)
+		return narrative + fmt.Sprintf(pdf.tr(narrativeMedium), label, score, rollup.Medium)
 	default:
-		narrative += fmt.Sprintf(
-			"The overall risk is assessed as %s (%.1f/10). The target demonstrates a strong security posture "+
-				"with only low-severity or informational findings. Continuous monitoring is recommended. ",
-			label, score,
-		)
+		return narrative + fmt.Sprintf(pdf.tr(narrativeMinor), label, score)
 	}
-	return narrative
 }
 
 func drawMethodology(pdf *canvas, scan *Scan) {
@@ -470,9 +478,9 @@ func drawMethodology(pdf *canvas, scan *Scan) {
 	pdf.SetFont("Helvetica", "", 9)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4.5, "Xalgorix follows a comprehensive 22-phase penetration testing methodology "+
+	pdf.MultiCell(cardW, 4.5, pdf.tr("Xalgorix follows a comprehensive 22-phase penetration testing methodology "+
 		"aligned with OWASP, PTES, and industry best practices. Each phase is executed by an autonomous AI agent "+
-		"with tool access to terminal, browser, and specialized security utilities.", "", "L", false)
+		"with tool access to terminal, browser, and specialized security utilities."), "", "L", false)
 	pdf.Ln(5)
 
 	rows := MethodologyRows(scan)
@@ -488,7 +496,7 @@ func drawMethodology(pdf *canvas, scan *Scan) {
 		pdf.SetFont("Helvetica", "", 8.5)
 		pdf.CellFormat(4, 5, "|", "", 0, "L", false, 0, "")
 		pdf.setColor(textCol)
-		label := fmt.Sprintf("Phase %d: %s", p.Num, p.Name)
+		label := fmt.Sprintf(pdf.tr("Phase %d: %s"), p.Num, pdf.tr(p.Name))
 		if p.Reason != "" {
 			label += " - " + p.Reason
 		}
@@ -496,7 +504,7 @@ func drawMethodology(pdf *canvas, scan *Scan) {
 		pdf.CellFormat(textW-9-4-statusW, 5, label, "", 0, "L", false, 0, "")
 		pdf.SetFont("Helvetica", "B", 7.3)
 		pdf.setColor(col)
-		pdf.CellFormat(statusW, 5, p.Status, "", 0, "R", false, 0, "")
+		pdf.CellFormat(statusW, 5, pdf.tr(p.Status), "", 0, "R", false, 0, "")
 	})
 
 	pdf.SetFont("Helvetica", "", 7.5)
@@ -504,13 +512,13 @@ func drawMethodology(pdf *canvas, scan *Scan) {
 	pdf.SetX(marginX)
 	pdf.drawRect(marginX+2, pdf.GetY()+1.2, 2.6, 2.6, accent)
 	pdf.SetX(marginX + 8)
-	pdf.CellFormat(40, 5, "= Completed / Executed", "", 0, "L", false, 0, "")
+	pdf.CellFormat(40, 5, pdf.tr("= Completed / Executed"), "", 0, "L", false, 0, "")
 	pdf.drawRect(marginX+56, pdf.GetY()+1.2, 2.6, 2.6, gray)
 	pdf.SetX(marginX + 62)
-	pdf.CellFormat(40, 5, "= Not applicable / Not selected", "", 0, "L", false, 0, "")
+	pdf.CellFormat(40, 5, pdf.tr("= Not applicable / Not selected"), "", 0, "L", false, 0, "")
 	pdf.drawRect(marginX+112, pdf.GetY()+1.2, 2.6, 2.6, red)
 	pdf.SetX(marginX + 118)
-	pdf.CellFormat(35, 5, "= Blocked", "", 1, "L", false, 0, "")
+	pdf.CellFormat(35, 5, pdf.tr("= Blocked"), "", 1, "L", false, 0, "")
 }
 
 // methodologyColors returns the marker and text color of a phase status.
@@ -541,7 +549,7 @@ func drawRecon(pdf *canvas, scan *Scan) {
 	pdf.SetFont("Helvetica", "", 9)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4.5, "The following non-exploit reconnaissance observations were extracted from the scan feed and tool outputs. These are included for attack-surface documentation and operational handoff.", "", "L", false)
+	pdf.MultiCell(cardW, 4.5, pdf.tr("The following non-exploit reconnaissance observations were extracted from the scan feed and tool outputs. These are included for attack-surface documentation and operational handoff."), "", "L", false)
 	pdf.Ln(5)
 
 	pdf.listCard("globe", "DNS Records", recon.DNSRecords, 1, accent)
@@ -561,17 +569,17 @@ func drawTimestamps(pdf *canvas, scan *Scan) {
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.setColor(gray)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4, "The following RFC3339 timestamps enable Blue Team operators to correlate "+
-		"scan activity with SIEM/log sources for use-case development and alert tuning.", "", "L", false)
+	pdf.MultiCell(cardW, 4, pdf.tr("The following RFC3339 timestamps enable Blue Team operators to correlate "+
+		"scan activity with SIEM/log sources for use-case development and alert tuning."), "", "L", false)
 	pdf.Ln(4)
 
 	tsItems := [][2]string{
-		{"Scan Start", scan.StartedAt},
-		{"Scan End", scan.FinishedAt},
+		{pdf.tr("Scan Start"), scan.StartedAt},
+		{pdf.tr("Scan End"), scan.FinishedAt},
 	}
 	for i, v := range scan.Vulns[:min(len(scan.Vulns), 20)] { // more would fill pages
 		tsItems = append(tsItems, [2]string{
-			fmt.Sprintf("Vuln #%d: %s", i+1, v.Title),
+			fmt.Sprintf(pdf.tr("Vuln #%d: %s"), i+1, v.Title),
 			scan.StartedAt,
 		})
 	}
@@ -601,7 +609,7 @@ func drawFindingsTable(pdf *canvas, scan *Scan, mappings []Mappings) {
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4, "The following table summarizes all findings with their security framework mappings (CWE, OWASP Top 10 2021). Detailed write-ups follow in the Vulnerability Details section.", "", "L", false)
+	pdf.MultiCell(cardW, 4, pdf.tr("The following table summarizes all findings with their security framework mappings (CWE, OWASP Top 10 2021). Detailed write-ups follow in the Vulnerability Details section."), "", "L", false)
 	pdf.Ln(4)
 
 	cols := []tableCol{
@@ -622,7 +630,7 @@ func drawFindingsTable(pdf *canvas, scan *Scan, mappings []Mappings) {
 		case 1:
 			return DisplayText(v.Title, "", 42), white
 		case 2:
-			return strings.ToUpper(v.Severity), sevColor(v.Severity)
+			return pdf.tr(strings.ToUpper(v.Severity)), sevColor(v.Severity)
 		case 3:
 			if v.CVSS > 0 {
 				return fmt.Sprintf("%.1f", v.CVSS), white
@@ -656,6 +664,12 @@ type findingSection struct {
 	code        string
 	codeH       float64 // 0 for prose
 }
+
+// Font size and width of the text in a code box.
+const (
+	codeSize = 7.0
+	codeW    = cardW - 22
+)
 
 func drawFindings(pdf *canvas, scan *Scan, mappings []Mappings) {
 	pdf.newPage()
@@ -714,15 +728,20 @@ func findingSections(pdf *canvas, v Vuln) []findingSection {
 		if content == "" {
 			return
 		}
-		laid := LayoutProse(pdf.Fpdf, content, cardW-16, 9)
+		laid := LayoutProse(pdf, content, cardW-16, 9)
 		sections = append(sections, findingSection{label: label, icon: icon, prose: laid, height: 7 + laid.Height(5) + 4})
 	}
 	code := func(label, icon, content string) {
 		if content == "" {
 			return
 		}
-		content = PrepareCodeBlock(content, 34, 96)
-		h := min(max(float64(strings.Count(content, "\n")+1)*4+6, 15), 120)
+		cols := 96
+		if pdf.labels != nil { // characters differ in width: count lines after wrapping
+			pdf.SetFont("Courier", "", codeSize)
+			content, cols = strings.Join(pdf.wrap(content, codeW), "\n"), math.MaxInt
+		}
+		content = PrepareCodeBlock(content, 34, cols)
+		h := max(float64(strings.Count(content, "\n")+1)*4+6, 15)
 		sections = append(sections, findingSection{label: label, icon: icon, code: content, codeH: h, height: 7 + h + 4})
 	}
 	code("Endpoint", "link", v.Endpoint)
@@ -772,7 +791,7 @@ func drawFindingHeader(pdf *canvas, y float64, num int, v Vuln, m Mappings) floa
 	pdf.drawRect(marginX+cardW-4-badgeW, y-1, badgeW, 6, sc)
 	pdf.SetXY(marginX+cardW-4-badgeW, y-1)
 	pdf.SetTextColor(255, 255, 255)
-	pdf.CellFormat(badgeW, 6, strings.ToUpper(v.Severity), "", 0, "C", false, 0, "")
+	pdf.CellFormat(badgeW, 6, pdf.tr(strings.ToUpper(v.Severity)), "", 0, "C", false, 0, "")
 
 	y += 8
 	pdf.hairline(x, y, marginX+cardW-4, border)
@@ -784,10 +803,10 @@ func drawFindingHeader(pdf *canvas, y float64, num int, v Vuln, m Mappings) floa
 		method := strings.ToUpper(v.VerificationMethod)
 		if v.Verified {
 			pdf.setColor(accent)
-			pdf.CellFormat(cardW-8, 4.5, fmt.Sprintf("Verified via: %s", method), "", 1, "L", false, 0, "")
+			pdf.CellFormat(cardW-8, 4.5, fmt.Sprintf(pdf.tr("Verified via: %s"), method), "", 1, "L", false, 0, "")
 		} else {
 			pdf.SetTextColor(200, 120, 0)
-			pdf.CellFormat(cardW-8, 4.5, fmt.Sprintf("UNVERIFIED - manual review required (reported via %s)", method), "", 1, "L", false, 0, "")
+			pdf.CellFormat(cardW-8, 4.5, fmt.Sprintf(pdf.tr("UNVERIFIED - manual review required (reported via %s)"), method), "", 1, "L", false, 0, "")
 		}
 		y += 5
 	}
@@ -829,7 +848,7 @@ func drawScoreRow(pdf *canvas, v Vuln) {
 	if v.Method != "" {
 		pdf.setColor(gray)
 		pdf.SetFont("Helvetica", "", 8)
-		pdf.CellFormat(16, 5, "Method", "", 0, "L", false, 0, "")
+		pdf.CellFormat(16, 5, pdf.tr("Method"), "", 0, "L", false, 0, "")
 		pdf.setColor(white)
 		pdf.CellFormat(20, 5, v.Method, "", 0, "L", false, 0, "")
 	}
@@ -856,7 +875,7 @@ func drawMappingRow(pdf *canvas, m Mappings) {
 	if m.OWASP != "" {
 		label := m.OWASP
 		if m.OWASPName != "" {
-			label = m.OWASP + " - " + m.OWASPName
+			label = m.OWASP + " - " + pdf.tr(m.OWASPName)
 		}
 		badge(label)
 	}
@@ -876,23 +895,23 @@ func drawFindingSection(pdf *canvas, y float64, sec findingSection) float64 {
 	pdf.SetXY(marginX+11, y)
 	pdf.SetFont("Helvetica", "B", 8)
 	pdf.setColor(accent)
-	pdf.CellFormat(cardW-15, 5, strings.ToUpper(sec.label), "", 1, "L", false, 0, "")
+	pdf.CellFormat(cardW-15, 5, strings.ToUpper(pdf.tr(sec.label)), "", 1, "L", false, 0, "")
 	y += 6
 
 	if sec.codeH == 0 {
 		pdf.SetY(y)
-		sec.prose.Draw(pdf.Fpdf, marginX+8, 5, white, softWhite)
+		sec.prose.Draw(pdf, marginX+8, 5, white, softWhite)
 		return pdf.GetY() + 4
 	}
 	pdf.drawRect(marginX+8, y, cardW-16, sec.codeH, codeBg)
 	pdf.SetXY(marginX+11, y+3)
-	pdf.SetFont("Courier", "", 7)
+	pdf.SetFont("Courier", "", codeSize)
 	if sec.label == "Exploitation Proof" {
 		pdf.setColor([3]int{255, 200, 100})
 	} else {
 		pdf.setColor(gray)
 	}
-	pdf.MultiCell(cardW-22, 4, sec.code, "", "L", false)
+	pdf.MultiCell(codeW, 4, sec.code, "", "L", false)
 	return y + sec.codeH + 4
 }
 
@@ -938,12 +957,12 @@ func drawEndpoints(pdf *canvas, scan *Scan) {
 		more = len(displayEndpoints) - 40
 		displayEndpoints = displayEndpoints[:40]
 	}
-	pdf.listCard("link", fmt.Sprintf("%d endpoints observed", len(endpoints)), displayEndpoints, 1, accent)
+	pdf.listCard("link", fmt.Sprintf(pdf.tr("%d endpoints observed"), len(endpoints)), displayEndpoints, 1, accent)
 	if more > 0 {
 		pdf.SetFont("Helvetica", "", 8.5)
 		pdf.setColor(gray)
 		pdf.SetX(marginX)
-		pdf.CellFormat(cardW, 5, fmt.Sprintf("... and %d more endpoints", more), "", 1, "L", false, 0, "")
+		pdf.CellFormat(cardW, 5, fmt.Sprintf(pdf.tr("... and %d more endpoints"), more), "", 1, "L", false, 0, "")
 	}
 }
 
@@ -951,29 +970,10 @@ func drawDisclaimer(pdf *canvas) {
 	pdf.newPage()
 	pdf.pageHeader("Disclaimer", "Legal", red)
 
-	disclaimer := `This penetration test was conducted by Xalgorix, an autonomous AI-powered security assessment tool. The findings in this report are based on automated testing and manual verification where possible.
-
-IMPORTANT NOTICES:
-
-* Scope: This assessment was limited to the target systems explicitly listed in this report. Any systems or services outside the defined scope were not tested.
-
-* False Positives: While Xalgorix attempts to verify findings before reporting, some findings may require manual validation. We recommend validating all critical and high-severity findings before taking remediation actions.
-
-* Limitations: Automated testing cannot discover all vulnerabilities. Manual testing, code review, and other complementary security activities are recommended for comprehensive security coverage.
-
-* Legal: This assessment was conducted with authorization from the target owner. Unauthorized security testing is illegal. Ensure you have proper authorization before testing any system.
-
-* Report Accuracy: This report is provided "as is" without warranties of any kind. The testing methodology and findings are based on the tools and techniques available at the time of testing.
-
-* Remediation: For any vulnerabilities found, follow industry best practices for remediation. Consult with security professionals for complex vulnerabilities.
-
-Generated by Xalgorix - Autonomous AI Pentesting Engine
-https://github.com/xalgorix/xalgorix`
-
 	pdf.SetFont("Helvetica", "", 10)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 5, disclaimer, "", "L", false)
+	pdf.MultiCell(cardW, 5, pdf.tr(disclaimerText), "", "L", false)
 }
 
 // drawReferenceIndex closes the report with the findings grouped by CWE, OWASP
@@ -987,7 +987,7 @@ func drawReferenceIndex(pdf *canvas, scan *Scan, mappings []Mappings) {
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.setColor(white)
 	pdf.SetX(marginX)
-	pdf.MultiCell(cardW, 4, "The mappings below are inferred from each finding's vulnerability class and are provided as a consolidated index for traceability and compliance reporting.", "", "L", false)
+	pdf.MultiCell(cardW, 4, pdf.tr("The mappings below are inferred from each finding's vulnerability class and are provided as a consolidated index for traceability and compliance reporting."), "", "L", false)
 	pdf.Ln(5)
 
 	pdf.headingWithIcon("chip", "CWE Reference Table", accent, 12)
@@ -1046,9 +1046,9 @@ func drawOWASPCoverage(pdf *canvas, owaspCounts map[string]int) {
 			return cat.ID, gray
 		case 1:
 			if has {
-				return cat.Name, white
+				return pdf.tr(cat.Name), white
 			}
-			return cat.Name, gray
+			return pdf.tr(cat.Name), gray
 		case 2:
 			if has {
 				return fmt.Sprintf("%d", count), red
@@ -1056,9 +1056,9 @@ func drawOWASPCoverage(pdf *canvas, owaspCounts map[string]int) {
 			return "0", gray
 		default:
 			if has {
-				return "FOUND", red
+				return pdf.tr("FOUND"), red
 			}
-			return "CLEAR", accent
+			return pdf.tr("CLEAR"), accent
 		}
 	})
 }
@@ -1077,9 +1077,9 @@ func drawPTESMapping(pdf *canvas, ptesCounts map[string]int) {
 		switch col {
 		case 0:
 			if has {
-				return phase, white
+				return pdf.tr(phase), white
 			}
-			return phase, gray
+			return pdf.tr(phase), gray
 		case 1:
 			if has {
 				return fmt.Sprintf("%d", count), accent
@@ -1087,7 +1087,7 @@ func drawPTESMapping(pdf *canvas, ptesCounts map[string]int) {
 			return "0", gray
 		default:
 			if has {
-				return "TESTED", accent
+				return pdf.tr("TESTED"), accent
 			}
 			return naText, gray
 		}

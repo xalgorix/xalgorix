@@ -66,6 +66,9 @@
   - It now recognizes a takeover, a changed password, a forged login, a new admin role and writing files anywhere, and ignores wording such as "could lead to" or "is denied".
   - A lowered finding keeps at least a low impact. It is no longer turned into an informational note.
 - **Server-side request forgery and blind XSS proven by a callback are marked verified.** The proof was recorded but not matched to the report, so the finding could stay marked for manual review.
+- **The Chinese PDF report has the same design as the English one.** It was still drawn by the old layout. Severities, scan status, dates, the risk assessment and the OWASP categories are now in Chinese too.
+  - Without a font that has Chinese characters, the report is written in English. Before, its labels came out as unreadable characters. `XALGORIX_PDF_CJK_FONT` sets the font, as before.
+- **A long script stays in its box in the PDF report.** A proof-of-concept script of more than 28 lines ran out of its box onto the next page, and the sections after it landed in the wrong place.
 - **The browser starts when a tool memory limit is set.** With `XALGORIX_HEAVY_TOOL_MEM_LIMIT_MB` every browser launch failed with "browser connection closed", so a scan could not prove XSS in a browser or take screenshots. The limit now applies to command-line and Python tools only, as its description says. When memory runs out, the browser is still stopped before Xalgorix is.
 - **Menu tools work when Xalgorix runs more than once on a machine.** A second process started its browser without the page helper, and the way around it failed as well.
 - **Pages can no longer send WebRTC traffic past the scan's network guard.** The browser was started with a setting that current Chromium ignores. Pages can no longer carry data out in the name of a WebRTC server either.

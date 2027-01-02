@@ -1,4 +1,4 @@
-package web
+package reporting
 
 import (
 	"fmt"
@@ -7,9 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/xalgord/xalgorix/v4/internal/config"
-	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
 func TestReportPhaseReasonsAreReadable(t *testing.T) {
@@ -20,14 +17,8 @@ func TestReportPhaseReasonsAreReadable(t *testing.T) {
 		"2": "stopped early — work kept",
 		"3": "the café’s firewall refused us…",
 	}
-	dir := t.TempDir()
-	s := &Server{dataDir: dir, cfg: &config.Config{Language: config.DefaultLanguage}}
-	path, err := s.generateReportAt(scan, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var phases []string
-	for _, p := range readPDFText(t, path) {
+	for _, p := range englishReport(t, scan) {
 		if strings.HasPrefix(p.text, "Phase ") {
 			phases = append(phases, p.text)
 		}
@@ -51,10 +42,11 @@ func TestReportPhaseReasonsStayClearOfStatus(t *testing.T) {
 		scan.PhaseStatus[phase] = statuses[i%len(statuses)]
 		scan.PhaseReasons[phase] = "engine coverage evidence: " + strings.Repeat("WWWW, ", 30) + "exercised"
 	}
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, tr func(string) string) {
+		prefix, _, _ := strings.Cut(tr("Phase %d: %s"), "%")
 		rows := 0
 		for _, p := range texts {
-			if !strings.HasPrefix(p.text, "Phase ") {
+			if !strings.HasPrefix(p.text, prefix) {
 				continue
 			}
 			rows++
@@ -69,15 +61,14 @@ func TestReportPhaseReasonsStayClearOfStatus(t *testing.T) {
 	})
 }
 
-// Both report renderers have their own recon collector.
 func TestReportReconListsAreStable(t *testing.T) {
 	args := map[string]string{"cvss": "8.2", "description": "A valid token is exposed"}
 	for i := range 12 {
 		base := fmt.Sprintf("https://shop.acme.example/%02d", i)
 		args[fmt.Sprintf("arg%02d", i)] = strings.Join([]string{base, base + "/b", base + "/c", base + "/d", base + "/e"}, " ")
 	}
-	collect := func() reporting.ReconSummary {
-		return reporting.CollectReconSummary([]reporting.Event{{Type: "tool_call", ToolArgs: maps.Clone(args)}})
+	collect := func() ReconSummary {
+		return CollectReconSummary([]Event{{Type: "tool_call", ToolArgs: maps.Clone(args)}})
 	}
 	first := collect()
 	if len(first.URLs) != 50 {
@@ -97,10 +88,10 @@ func TestReportReconListsAreStable(t *testing.T) {
 // Output that only reads like a DNS record can hold a secret.
 func TestReportDNSRecordsHoldNoOtherText(t *testing.T) {
 	scan := layoutScan()
-	scan.Events = []WSEvent{{Type: "tool_result", Output: "Logged in at shop.acme.example a session token was returned: SECRET\n" +
+	scan.Events = []Event{{Type: "tool_result", Output: "Logged in at shop.acme.example a session token was returned: SECRET\n" +
 		"CVSS 8.2\nA valid token is exposed: SECRET\n" +
 		"shop.acme.example.\t300\tIN\tA\t192.0.2.7\tSECRET\n"}}
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, _ func(string) string) {
 		found := false
 		for _, p := range texts {
 			if strings.Contains(p.text, "SECRET") {

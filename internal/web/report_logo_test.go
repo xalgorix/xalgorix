@@ -8,7 +8,7 @@ import (
 )
 
 func TestLoadReportLogoUploadBoundary(t *testing.T) {
-	s := &Server{dataDir: t.TempDir(), currentScanDir: t.TempDir()}
+	s := &Server{dataDir: t.TempDir()}
 	logosDir := filepath.Join(s.dataDir, "logos")
 	if err := os.Mkdir(logosDir, 0700); err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestLoadReportLogoUploadBoundary(t *testing.T) {
 		})
 	}
 
-	other := filepath.Join(s.currentScanDir, "other.png")
+	other := filepath.Join(t.TempDir(), "other.png")
 	writeTestPNG(t, other)
 	for _, ref := range []string{
 		"", ".", "..", "other.png", other,
@@ -89,22 +89,22 @@ func TestLoadReportLogoRejectsInvalidFiles(t *testing.T) {
 	}
 }
 
-func TestLegacyReportEmbedsUploadedLogo(t *testing.T) {
-	s := &Server{dataDir: t.TempDir(), currentScanDir: t.TempDir()}
+func TestReportEmbedsUploadedLogo(t *testing.T) {
+	s := &Server{dataDir: t.TempDir()}
 	logosDir := filepath.Join(s.dataDir, "logos")
 	if err := os.Mkdir(logosDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	writeTestPNG(t, filepath.Join(logosDir, "brand.png"))
-	path, err := s.generateReport(&ScanRecord{
-		ID: "legacy-logo", Target: "example.com", Status: "finished",
+	path, err := s.generateReportAt(&ScanRecord{
+		ID: "logo", Target: "example.com", Status: "finished",
 		CompanyName: "Example", LogoPath: "/uploads/logos/brand.png",
-	})
+	}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	pdf, err := os.ReadFile(path)
 	if err != nil || !bytes.Contains(pdf, []byte("/Subtype /Image")) {
-		t.Fatalf("legacy renderer did not embed the uploaded logo: %v", err)
+		t.Fatalf("the report does not hold the uploaded logo: %v", err)
 	}
 }
