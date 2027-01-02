@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -70,6 +72,7 @@ type browserStore struct {
 	actionMu        sync.Mutex
 	transport       *browserTransport
 	mu              sync.Mutex
+	starting        atomic.Pointer[context.CancelFunc] // ends a start in progress, which holds mu
 	browser         *rod.Browser
 	browserLauncher *launcher.Launcher
 	profileGone     <-chan struct{} // closed once the browser's profile folder is removed
@@ -177,7 +180,7 @@ func CleanupContext(contextID string) {
 	if s == nil {
 		return
 	}
-	s.actionMu.Lock()
+	s.lockEndingStart(&s.actionMu)
 	defer s.actionMu.Unlock()
 	browserStoresMu.Lock()
 	if browserStores[contextID] != s {
@@ -227,8 +230,8 @@ func StartCookiesFailed(contextID string) int {
 
 // Interrupt kills a context's browser without waiting for the action that is
 // using it, which CleanupContext does. That action then fails on the lost
-// connection and releases the rest (see withBrowserTransportRecovery). It does
-// nothing when no browser is running.
+// connection and releases the rest (see withBrowserTransportRecovery). A start
+// in progress is given up. It does nothing when no browser is running.
 func Interrupt(contextID string) {
 	browserStoresMu.RLock()
 	s := browserStores[contextID]
@@ -236,7 +239,7 @@ func Interrupt(contextID string) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
+	s.lockEndingStart(&s.mu)
 	l := s.browserLauncher
 	s.mu.Unlock()
 	if l != nil {
@@ -373,7 +376,7 @@ func wellKnownBrowserPaths() []string {
 
 // getChromiumPath returns the path to a Chromium binary.
 // Priority: 1) XALGORIX_BROWSER_PATH env  2) System-installed browser  3) Rod auto-download (~170MB first run)
-func getChromiumPath(ctxID string) (string, error) {
+func getChromiumPath(ctx context.Context, ctxID string) (string, error) {
 	// 1. User override via config
 	if p := config.Get().BrowserPath; p != "" {
 		if _, err := os.Stat(p); err == nil {
@@ -416,10 +419,12 @@ func getChromiumPath(ctxID string) (string, error) {
 		return "", fmt.Errorf("failed to create browser cache dir: %w", err)
 	}
 
-	log.Printf("[browser] No system browser found, downloading Chromium to %s (first run)", cacheDir)
 	b := launcher.NewBrowser()
 	b.RootDir = cacheDir
-	path, err := b.Get()
+	path, err := downloadedBrowser(ctx, b)
+	if errors.Is(err, errStartCutShort) {
+		return "", err
+	}
 	if err != nil {
 		return "", fmt.Errorf("failed to get/download Chromium: %w\n\nFix: install a browser on your system:\n  Debian/Ubuntu: sudo apt install chromium-browser\n  Alpine:        apk add chromium\n  Or set XALGORIX_BROWSER_PATH=/path/to/chrome", err)
 	}
@@ -435,7 +440,11 @@ func getChromiumPath(ctxID string) (string, error) {
 // honor it. The authoritative check is the --version banner; when that cannot
 // be read the binary name is used as a fallback.
 func isGoogleChrome(path string) bool {
-	if out, err := exec.Command(path, "--version").Output(); err == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.WaitDelay = time.Second
+	if out, err := cmd.Output(); err == nil {
 		return strings.Contains(string(out), "Google Chrome")
 	}
 	base := strings.ToLower(filepath.Base(path))
@@ -530,7 +539,7 @@ func writeExtensionCopy(ctxID, rawRoot string, src fs.FS, bridgeURL string) (str
 	return extDir, nil
 }
 
-func ensureBrowser(ctxID, proxy string) error {
+func ensureBrowser(ctxID, proxy string) (err error) {
 	s := getBrowserStoreByID(ctxID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -549,6 +558,11 @@ func ensureBrowser(ctxID, proxy string) error {
 	if err := browserCtx.Err(); err != nil {
 		return fmt.Errorf("browser not started, the scan has stopped: %w", err)
 	}
+	// Ends with the scan, and when Interrupt or CleanupContext give this start up.
+	openCtx, giveUp := context.WithCancel(browserCtx)
+	defer giveUp()
+	s.starting.Store(&giveUp)
+	defer s.starting.Store(nil)
 	if requiredProxy {
 		// The agent's browser_action proxy argument must not override the
 		// operator's required outbound route. The loopback bridge handles
@@ -562,7 +576,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	}
 
 	// 1. Get Chromium binary (auto-download if needed)
-	path, err := getChromiumPath(ctxID)
+	path, err := getChromiumPath(openCtx, ctxID)
 	if err != nil {
 		return fmt.Errorf("chromium: %w", err)
 	}
@@ -711,7 +725,7 @@ func ensureBrowser(ctxID, proxy string) error {
 	leaseAcquired := false
 	var lease *resources.ToolLease
 	if bs == nil || bs.Lease() == nil {
-		l, err := resources.AcquireToolLeaseContext(browserCtx, false, "browser_action")
+		l, err := resources.AcquireToolLeaseContext(openCtx, false, "browser_action")
 		if err != nil {
 			return fmt.Errorf("browser launch canceled while waiting for resource capacity: %w", err)
 		}
@@ -725,11 +739,21 @@ func ensureBrowser(ctxID, proxy string) error {
 		}
 	}()
 
-	u, err := ln.Launch()
+	startCtx, startDone := context.WithTimeout(openCtx, browserStartLimit)
+	defer startDone()
+	defer func() {
+		if err != nil && startCtx.Err() != nil {
+			err = startCutShort(startCtx, browserStartLimit)
+		}
+	}()
+	u, err := launchWithin(startCtx, ln, profile)
 	if err != nil {
 		return fmt.Errorf("launch browser: %w", err)
 	}
 	launched = true
+	// From here on, ending the browser is what ends a call that waits for it.
+	stillWanted := context.AfterFunc(startCtx, ln.Kill)
+	defer stillWanted()
 	profileGone := make(chan struct{})
 	go func() {
 		defer close(profileGone)
@@ -781,6 +805,9 @@ func ensureBrowser(ctxID, proxy string) error {
 			s.startCookiesFailed++
 			log.Printf("[browser] could not set the start cookie %q: %v", c.Name, err)
 		}
+	}
+	if !stillWanted() {
+		return errStartCutShort // the browser is being ended
 	}
 
 	s.transport = transport
@@ -1018,6 +1045,10 @@ func launchBrowser(ctxID, rawURL, proxy string) (tools.Result, error) {
 // needs, and makes it the current tab. launch and new_tab both open tabs
 // through here so a new tab behaves like the first one.
 func openTab(ctxID string, s *browserStore) (*rod.Page, string, error) {
+	// A browser that does not open a tab is stuck. Ending it ends the wait.
+	if s.browserLauncher != nil {
+		defer time.AfterFunc(browserStartLimit, s.browserLauncher.Kill).Stop()
+	}
 	p := s.browser.MustPage()
 
 	// Present the same User-Agent as the agent's HTTP client, so headless and
