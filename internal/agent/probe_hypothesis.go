@@ -106,6 +106,10 @@ func (a *Agent) probeHypothesisTool(args map[string]string) (tools.Result, error
 		FollowRedirects: false, // a 3xx→login is itself a signal, not something to mask
 		TimeoutSec:      30,
 	})
+	if sErr != nil && a.ctx != nil && a.ctx.Err() != nil {
+		// The stop ended the request; that says nothing about the route.
+		return tools.Result{Error: "probe_hypothesis: scan is shutting down"}, nil
+	}
 	if sErr != nil {
 		l.AddEvidence(id, scanctx.Evidence{
 			Kind:    "probe",

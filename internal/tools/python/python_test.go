@@ -1,7 +1,9 @@
 package python
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -98,5 +100,23 @@ func TestExecutePython_RunsInSeparateProcessGroup(t *testing.T) {
 	}
 	if childPGID == parentPGID {
 		t.Fatalf("python_action used parent process group %d; cleanup could kill xalgorix", parentPGID)
+	}
+}
+
+func TestScriptOfAnEndedScanDoesNotRun(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python is not installed")
+	}
+	sc := scanctx.New(t.Name(), t.TempDir())
+	scanctx.Activate(sc)
+	scanctx.Deactivate(sc.ID)
+	sc.Close()
+	marker := filepath.Join(t.TempDir(), "ran")
+	res, err := executePythonForContext(sc.ID, map[string]string{"code": "open(" + strconv.Quote(marker) + ", 'w')"})
+	if err != nil || !strings.Contains(res.Output, "[CANCELED]") {
+		t.Errorf("result = %q, %v, want [CANCELED]", res.Output, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the script ran after the scan had stopped")
 	}
 }

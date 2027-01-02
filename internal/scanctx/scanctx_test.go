@@ -77,6 +77,32 @@ func TestRequestRatePolicyNormalizesSubOneRPS(t *testing.T) {
 	}
 }
 
+func TestCancelContextOfAnEndedScan(t *testing.T) {
+	ResetAll()
+	t.Cleanup(ResetAll)
+	sc := New("scan", "")
+	if err := CancelContext(sc.ID).Err(); err != nil {
+		t.Errorf("a scan that never started: %v", err)
+	}
+	Activate(sc)
+	if CancelContext(sc.ID) != sc.Ctx {
+		t.Error("a running scan must give its own context")
+	}
+	Deactivate("another scan")
+	Deactivate(sc.ID)
+	if CancelContext(sc.ID).Err() == nil {
+		t.Error("an ended scan must give a canceled context")
+	}
+	if err := CancelContext("another scan").Err(); err != nil {
+		t.Errorf("a scan that was never active: %v", err)
+	}
+	resumed := New(sc.ID, "")
+	Activate(resumed)
+	if CancelContext(sc.ID) != resumed.Ctx {
+		t.Error("a resumed scan must give its new context")
+	}
+}
+
 func TestActivateDeactivate(t *testing.T) {
 	resetRegistry(t)
 	defer resetRegistry(t)

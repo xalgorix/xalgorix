@@ -65,6 +65,7 @@ func executePythonForContext(contextID string, args map[string]string) (tools.Re
 	if code == "" {
 		return tools.Result{}, fmt.Errorf("code is required")
 	}
+	waitCtx := scanctx.CancelContext(contextID)
 
 	timeoutSec := 1800 // 30 minutes — exploit scripts can run long
 	if t := args["timeout"]; t != "" {
@@ -90,7 +91,6 @@ func executePythonForContext(contextID string, args map[string]string) (tools.Re
 		}
 	}
 
-	waitCtx := scanctx.CancelContext(contextID)
 	lease, err := resources.AcquireToolLeaseContext(waitCtx, false, "python_action")
 	if err != nil {
 		if errors.Is(err, resources.ErrToolLeaseWaitTimeout) {

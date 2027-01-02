@@ -394,12 +394,7 @@ func (s *Server) stopLiveExactDispatchLocked(instanceID string, inst *ScanInstan
 		inst.StopReason = "user_stopped"
 		inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
 		normalizeTerminalWildcardInstanceLocked(inst)
-		if inst.cancel != nil {
-			inst.cancel()
-		}
-		if inst.agent != nil {
-			inst.agent.Stop()
-		}
+		inst.interruptLocked()
 	}
 	ensureExactStopEvent(&inst.events, instanceID)
 	finalizing := inst.snapshotFinalizing

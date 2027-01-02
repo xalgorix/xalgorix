@@ -792,6 +792,27 @@ type ScanInstance struct {
 	wildcardAssessmentReady bool // unknown child plans have been reconciled, not silently treated as missing hydration
 }
 
+// interruptLocked ends the work of a stopped or paused scan. The caller holds
+// inst.mu.
+func (inst *ScanInstance) interruptLocked() {
+	if inst.cancel != nil {
+		inst.cancel()
+	}
+	inst.stopToolsLocked()
+}
+
+// stopToolsLocked stops the agent and the commands, scripts and browser it
+// started, and keeps the ones it was about to start from starting. The caller
+// holds inst.mu.
+func (inst *ScanInstance) stopToolsLocked() {
+	if inst.agent != nil {
+		inst.agent.Stop()
+	}
+	if inst.sctx != nil && inst.sctx.Cancel != nil {
+		inst.sctx.Cancel()
+	}
+}
+
 // maxConcurrentInstances removed — replaced by dynamic resource-aware
 // admission via resources.CanAdmitScan(). See internal/resources/.
 
@@ -1504,9 +1525,7 @@ func (s *Server) Start() error {
 				inst.FinishedAt = time.Now().Format(time.RFC3339)
 				normalizeTerminalWildcardInstanceLocked(inst)
 				_ = s.updateQueueStateCounters(inst.ID, inst.Iterations, inst.TotalTokens, inst.ToolCalls)
-				if inst.agent != nil {
-					inst.agent.Stop()
-				}
+				inst.stopToolsLocked()
 			}
 			inst.mu.Unlock()
 		}
@@ -2013,12 +2032,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 			inst.StopReason = "user_stopped"
 			inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
 			normalizeTerminalWildcardInstanceLocked(inst)
-			if inst.cancel != nil {
-				inst.cancel()
-			}
-			if inst.agent != nil {
-				inst.agent.Stop()
-			}
+			inst.interruptLocked()
 			stopped = append(stopped, inst)
 		}
 		inst.mu.Unlock()
@@ -2819,12 +2833,7 @@ func (s *Server) stopInstance(w http.ResponseWriter, instanceID string, inst *Sc
 		inst.StopReason = "user_stopped"
 		inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
 		normalizeTerminalWildcardInstanceLocked(inst)
-		if inst.cancel != nil {
-			inst.cancel()
-		}
-		if inst.agent != nil {
-			inst.agent.Stop()
-		}
+		inst.interruptLocked()
 	}
 	inst.mu.Unlock()
 
@@ -2932,12 +2941,7 @@ func (s *Server) pauseInstance(w http.ResponseWriter, instanceID string, inst *S
 	}
 	inst.Status = "paused"
 	inst.StopReason = "user_paused"
-	if inst.cancel != nil {
-		inst.cancel()
-	}
-	if inst.agent != nil {
-		inst.agent.Stop()
-	}
+	inst.interruptLocked()
 	inst.mu.Unlock()
 
 	s.broadcastToInstance(instanceID, WSEvent{Type: "paused", Content: "Scan paused by user"})
@@ -3137,6 +3141,9 @@ func (sess *scanSession) cleanup() {
 		func() {
 			defer logRecover("cleanup.agent.stop")
 			sess.agent.Stop()
+			if sess.sctx != nil {
+				sess.sctx.Cancel() // or a command could still start during the wait
+			}
 			if !sess.agent.WaitForDelegatedAgents(5 * time.Second) {
 				log.Printf("[cleanup] delegated agents for session %s did not unwind within 5s", sess.id)
 			}
@@ -3696,12 +3703,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 					inst.FinishedAt = time.Now().Format(time.RFC3339Nano)
 					normalizeTerminalWildcardInstanceLocked(inst)
 				}
-				if inst.cancel != nil {
-					inst.cancel()
-				}
-				if inst.agent != nil {
-					inst.agent.Stop()
-				}
+				inst.interruptLocked()
 				inst.mu.Unlock()
 			}
 			// Remove the persisted resume file so the startup auto-resume

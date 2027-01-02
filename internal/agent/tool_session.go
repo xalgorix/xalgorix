@@ -167,7 +167,6 @@ func NewToolSession(cfg *config.Config, opts ToolSessionOptions) (*ToolSession, 
 	sc.SetTargets(targets)
 	a.registry.SetDestinationGuard(scope.checkDestination)
 	a.registry.SetLeanSchema(true)
-	a.registry.SetRequestContext(func() context.Context { return a.ctx })
 	reporting.RegisterEngineProof(a.registry)
 	a.prepareScanEnvironment()
 	a.secretValues = append(a.secretValues, secretHeaderValues(cfg.ScanHeaders)...)

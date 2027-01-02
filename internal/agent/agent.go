@@ -674,6 +674,7 @@ func NewAgent(cfg *config.Config, name string, events chan Event, localGuard sco
 
 	// Create cancellable context
 	a.ctx, a.cancel = context.WithCancel(a.ctx)
+	reg.SetRequestContext(func() context.Context { return a.ctx })
 	// Wire context to LLM client so cancel interrupts pending HTTP requests
 	a.client.SetContext(a.ctx)
 	a.client.SetQueueWaitHook(a.excludeQueueWait)

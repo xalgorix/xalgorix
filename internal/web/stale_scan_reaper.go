@@ -200,18 +200,10 @@ func (s *Server) reapInstance(inst *ScanInstance, now time.Time) bool {
 	inst.StopReason = staleScanReapReason
 	inst.FinishedAt = now.Format(time.RFC3339Nano)
 	normalizeTerminalWildcardInstanceLocked(inst)
-	cancel := inst.cancel
-	agnt := inst.agent
+	// Unwind a still-live-but-blocked driver so it stops consuming resources.
+	inst.interruptLocked()
 	id := inst.ID
 	inst.mu.Unlock()
-
-	// Unwind a still-live-but-blocked driver so it stops consuming resources.
-	if cancel != nil {
-		cancel()
-	}
-	if agnt != nil {
-		agnt.Stop()
-	}
 
 	log.Printf("[stale-reaper] force-finalized scan %s: no work progress for %s (reason=%s)", id, staleScanReapAfter, staleScanReapReason)
 
