@@ -275,7 +275,7 @@ func (a *Agent) verifyFinding(req reporting.VerificationRequest) reporting.Verif
 //
 // The calls may arrive as structured tool calls or as tags in the text; both
 // are read, whichever channel was offered. A refused request (rate limit,
-// overload, quota) is retried until limit, because it says nothing about the
+// overload, outage, quota) is retried until limit, because it says nothing about the
 // finding. Any other failure gets one retry: more would multiply provider usage
 // while the main scan is blocked on report_vulnerability.
 func (a *Agent) verifierTurn(msgs []llm.Message, defs []llm.ToolDefinition, turn int, limit time.Time) (llm.Message, []llm.ToolCall, error) {
@@ -300,7 +300,7 @@ func (a *Agent) verifierTurn(msgs []llm.Message, defs []llm.ToolDefinition, turn
 
 		var wait time.Duration
 		switch llm.ClassifyErrorString(err.Error()).Class {
-		case llm.ErrorClassRateLimit, llm.ErrorClassOverloaded, llm.ErrorClassQuotaExhausted:
+		case llm.ErrorClassRateLimit, llm.ErrorClassOverloaded, llm.ErrorClassUnavailable, llm.ErrorClassQuotaExhausted:
 			refused++
 			wait = a.rateLimitBackoff(refused)
 		default:
