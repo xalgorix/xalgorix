@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // coverage_credit.go decides which checks one tool call completes. It runs on
@@ -62,6 +64,9 @@ var (
 // outcomeOfTest reads from a tool result whether the test reached the
 // application.
 func outcomeOfTest(args map[string]string) testOutcome {
+	if terminal.EndedWithoutOutput(args["output"]) {
+		return testNotRun
+	}
 	failure := strings.ToLower(args["error"])
 	text := strings.ToLower(args["output"]) + "\n" + failure
 	command := strings.ToLower(args["command"])

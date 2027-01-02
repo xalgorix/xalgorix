@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -80,6 +82,19 @@ func (ts *TerminalState) GetActiveCommand() (string, time.Duration) {
 		return "", 0
 	}
 	return ts.activeCommand, time.Since(ts.activeStart)
+}
+
+// EndAll ends the tracked commands but leaves it to each of them how: a shell
+// command then still returns what it printed so far. KillAll does not wait.
+func (ts *TerminalState) EndAll() {
+	ts.mu.RLock()
+	cancels := slices.Collect(maps.Values(ts.processGroup))
+	ts.mu.RUnlock()
+	for _, cancel := range cancels {
+		if cancel != nil {
+			cancel()
+		}
+	}
 }
 
 // KillAll kills all processes tracked by this session.

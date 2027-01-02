@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1639,6 +1640,7 @@ func commandEnv(homeDir, goPath, workDir string, rateRuntime requestRateRuntime)
 		"XDG_DATA_HOME":          true,
 		"XALGORIX_WORKSPACE":     true,
 		"PYTHONPATH":             true,
+		"PYTHONUNBUFFERED":       true,
 		"XALGORIX_RATE_LOCK_DIR": true,
 		"XALGORIX_RATE_DELAY_MS": true,
 	}
@@ -1695,6 +1697,7 @@ func commandEnv(homeDir, goPath, workDir string, rateRuntime requestRateRuntime)
 		"XDG_CONFIG_HOME="+filepath.Join(workDir, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(workDir, ".local", "share"),
 		"XALGORIX_WORKSPACE="+workDir,
+		"PYTHONUNBUFFERED=1", // a script that is ended has printed its lines
 	)
 	if rateRuntime.PythonPath != "" {
 		pythonPath := rateRuntime.PythonPath
@@ -1854,6 +1857,7 @@ func runShellWithContext(contextID string, command string) (string, int) {
 		}
 	}
 	cmd.Env = cmdEnv
+	started := time.Now()
 
 	// Create new process group for this command so we can kill the
 	// entire tree (bash + children like curl) on timeout.
@@ -1864,14 +1868,17 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	// Kill the entire process group on context cancellation/timeout.
 	// exec.CommandContext only sends SIGKILL to the parent bash process,
 	// but child processes (curl, for loops, etc.) in the new process group
-	// survive as orphans, keeping stdout/stderr pipes open. This causes
-	// wg.Wait() to block until the watchdog's 30-minute kill.
-	// Fix: use cmd.Cancel to send SIGKILL to the negative PGID, which
-	// kills the entire tree and closes all pipe write ends.
+	// survive as orphans, keeping stdout/stderr pipes open, and then
+	// wg.Wait() blocks until they end by themselves. endCommand ends all of
+	// them, in an order that keeps the output. Nobody reads the output of a
+	// scan that was stopped.
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
-			// Kill entire process group: negative PID = process group
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			grace := endGrace
+			if waitCtx.Err() != nil {
+				grace = 0
+			}
+			endCommand(cmd.Process.Pid, grace)
 		}
 		return os.ErrProcessDone
 	}
@@ -1902,6 +1909,17 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	TrackProcessForContext(contextID, cmd, cancel, cleanCmd)
 	defer UntrackProcessForContext(contextID, cmd)
 
+	var printed atomic.Int64 // bytes read from the command so far
+	var stuck atomic.Bool
+	if timeout > defaultCmdTimeout {
+		go func() {
+			if waitUntilStuck(ctx, cmd.Process.Pid, &printed) {
+				stuck.Store(true)
+				cancel()
+			}
+		}()
+	}
+
 	// Read output in goroutines with periodic streaming.
 	// Captured output is bounded at 1 MiB stdout / 512 KiB stderr by
 	// iolimit.LimitedBuffer; bytes past the limit are silently dropped and
@@ -1918,6 +1936,7 @@ func runShellWithContext(contextID string, command string) (string, int) {
 		for {
 			n, err := stdoutPipe.Read(buf)
 			if n > 0 {
+				printed.Add(int64(n))
 				_, _ = stdout.Write(buf[:n])
 
 				// Stream partial output every 10 seconds.
@@ -1945,6 +1964,7 @@ func runShellWithContext(contextID string, command string) (string, int) {
 		for {
 			n, err := stderrPipe.Read(buf)
 			if n > 0 {
+				printed.Add(int64(n))
 				_, _ = stderr.Write(buf[:n])
 			}
 			if err != nil {
@@ -1959,9 +1979,9 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	// completed" when using StdoutPipe — calling cmd.Wait() first would
 	// close the pipes and lose buffered data.
 	//
-	// On timeout: cmd.Cancel kills the entire process group (SIGKILL to
-	// -PGID), which closes all pipe write ends, causing the goroutines
-	// to get EOF → wg.Wait() returns → cmd.Wait() runs.
+	// On timeout: cmd.Cancel ends every process of the command, which closes
+	// all pipe write ends, causing the goroutines to get EOF → wg.Wait()
+	// returns → cmd.Wait() runs.
 	wg.Wait()
 	err = cmd.Wait()
 	// Note: process unregistration is handled by defer UntrackProcess(cmd) above
@@ -1981,17 +2001,23 @@ func runShellWithContext(contextID string, command string) (string, int) {
 
 	exitCode := 0
 	if err != nil {
+		// First: an ended command also reports an exit status, which alone
+		// does not tell that it was ended.
+		if ctx.Err() != nil {
+			why := "Command canceled."
+			switch {
+			case stuck.Load():
+				why = fmt.Sprintf("[STUCK] Command ended after %s: for the last %s it did nothing at all. It printed nothing and used no processor time, so it was waiting for something that did not come, such as input or an answer without a time limit. Do not run it again unchanged.",
+					time.Since(started).Round(time.Second), stuckAfter.Round(time.Second))
+			case waitCtx.Err() == nil:
+				why = fmt.Sprintf("[TIMEOUT] Command killed after %s. Use more targeted scans (fewer ports, specific paths, smaller scope) to stay within the time limit.",
+					time.Since(started).Round(time.Second))
+			}
+			return commandNotice + fmt.Sprintf("%s\nPartial stdout:\n%s\nPartial stderr:\n%s", why, truncate(stdoutStr), truncate(stderrStr)), -1
+		}
 		exitErr := &exec.ExitError{}
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
-		} else if ctx.Err() == context.DeadlineExceeded {
-			// Command was killed by timeout
-			return commandNotice + fmt.Sprintf("[TIMEOUT] Command killed after %s. Use more targeted scans (fewer ports, specific paths, smaller scope) to stay within the time limit.\nPartial stdout:\n%s\nPartial stderr:\n%s",
-				timeout.Round(time.Second), truncate(stdoutStr), truncate(stderrStr)), -1
-		} else if ctx.Err() == context.Canceled {
-			// Context was canceled (Stop or watchdog kill)
-			return commandNotice + fmt.Sprintf("Command canceled.\nPartial stdout:\n%s\nPartial stderr:\n%s",
-				truncate(stdoutStr), truncate(stderrStr)), -1
 		}
 	}
 
