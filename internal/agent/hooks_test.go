@@ -50,6 +50,10 @@ func TestExtractEndpointFromCmd(t *testing.T) {
 		// Edge cases
 		{"url in quotes", `curl "https://target.com/api/v1/data"`, "target.com/api/v1/data"},
 		{"ncat no url", `echo "GET / HTTP/1.1" | ncat target.com 80`, ""},
+		// A script passes the URL straight to the call.
+		{"url in a call", "import requests\nr = requests.post('https://target.com/api/users', json={'a': 1})", "target.com/api/users"},
+		{"f-string in a call", `requests.get(f"https://target.com/api/users/{uid}")`, "target.com/api/users/{uid}"},
+		{"callback url in a call", `register("https://abc.oast.fun/x")`, ""},
 	}
 
 	for _, tt := range tests {

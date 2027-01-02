@@ -891,6 +891,9 @@ func newCoverageTask(class string, endpoints []string) *Task {
 		t.Notes = fmt.Sprintf("Discovered endpoints to test for %s: %s", class, truncList(endpoints, 12))
 		t.Endpoint = truncList(endpoints, 1)
 	}
+	if hint := evidenceHints[class]; hint != "" {
+		t.Notes = strings.TrimSpace(t.Notes + " " + hint)
+	}
 	return t
 }
 
