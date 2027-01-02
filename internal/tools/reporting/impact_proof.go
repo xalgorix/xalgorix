@@ -23,21 +23,30 @@ func impactRes(patterns ...string) []*regexp.Regexp {
 
 const privileged = `(?:super[_ -]?)?admin\w*|root|superuser`
 
-// highIntegrityRes match full control over data or accounts: running code,
-// writing anywhere, or acting as somebody else.
-var highIntegrityRes = impactRes(
+// fullControlRes match running code or getting the rights of an administrator
+// or of a whole account.
+var fullControlRes = impactRes(
 	`(?:code|command)[ -]execution`,
 	`\b(?:root|web|reverse)[ -]?shell\b`,
-	`\barbitrary~(?:writ\w+|upload\w*|overwrit\w+|delet\w+|modif\w+)`,
-	`\b(?:anonymous|unauthenticated|unauthori[sz]ed)~(?:write|overwrite|put|delete|modif\w+)\b`,
 	`\bprivilege escalation|\bescalated~(?:`+privileged+`|privileges)|\b(?:self-)?promot\w+~(?:`+privileged+`|\w+-admin)`,
 	`\btake-?over\b|\btook over\b|\btaken over\b`,
+	`\b(?:gained|obtained|full|granted)~(?:`+privileged+`)~(?:access|control|rights|privileges|session|panel)\b`,
+)
+
+// actsAsOtherRes match using the application as somebody else.
+var actsAsOtherRes = impactRes(
 	`\b(?:logged|signed|log|sign|login|authenticated|acting|session|token|jwt|cookie)~(?:as|for)~(?:victim|another|any|arbitrary|`+privileged+`)\b`,
 	`\bforged? (?:an? |the )?(?:admin\w* |valid |unsigned )?(?:jwt|token|session|cookie)\b`,
-	`\b(?:gained|obtained|full|granted)~(?:`+privileged+`)~(?:access|control|rights|privileges|session|panel)\b`,
+)
+
+// highIntegrityRes match full control over data or accounts: running code,
+// writing anywhere, or acting as somebody else.
+var highIntegrityRes = slices.Concat(fullControlRes, actsAsOtherRes, impactRes(
+	`\barbitrary~(?:writ\w+|upload\w*|overwrit\w+|delet\w+|modif\w+)`,
+	`\b(?:anonymous|unauthenticated|unauthori[sz]ed)~(?:write|overwrite|put|delete|modif\w+)\b`,
 	`\bpassword~(?:changed|updated|overwritten|replaced)\b|\bpassword (?:was|has been) (?:successfully )?reset\b`,
 	`\bfull database write\b|\bmass modification\b|\bsystem configuration changed\b`,
-)
+))
 
 // claimedControl holds the kinds of control whose proof is usually raw output.
 // The title says what was taken over, the proof has to show that it worked.
@@ -92,10 +101,18 @@ var (
 
 // showsImpact reports whether text says that one of the impacts happened.
 func showsImpact(text string, impacts []*regexp.Regexp) bool {
+	return matchesImpact(text, impacts, func(before, _, after string) bool {
+		return !notDoneRe.MatchString(before) && !deniedRe.MatchString(after)
+	})
+}
+
+// matchesImpact reports whether one of the impacts is in text at a place that
+// counts accepts, given the lowercased text before, in and after the match.
+func matchesImpact(text string, impacts []*regexp.Regexp, counts func(before, match, after string) bool) bool {
 	lower := strings.ToLower(text)
 	for _, re := range impacts {
 		for _, at := range re.FindAllStringIndex(lower, -1) {
-			if !notDoneRe.MatchString(lower[max(0, at[0]-64):at[0]]) && !deniedRe.MatchString(lower[at[1]:]) {
+			if counts(lower[max(0, at[0]-64):at[0]], lower[at[0]:at[1]], lower[at[1]:]) {
 				return true
 			}
 		}

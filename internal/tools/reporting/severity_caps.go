@@ -27,6 +27,7 @@ type severityCap struct {
 	claims condition // the report is of this kind
 	max    string
 	unless condition // evidence that allows a higher severity; nil when none can
+	proven string    // the cap with that evidence; empty for none
 	reason string
 }
 
@@ -52,14 +53,27 @@ func classifySeverity(title, description, severity, proof string) (string, strin
 	if vulnType == "xss" && c.says("stored", "persistent", "stores", "persist", "permanent", "saved in") {
 		vulnType = "stored_xss"
 	}
-	if limit, ok := severityCapsByType[vulnType]; ok && rank > severityRank[limit.max] {
-		return limit.max, limit.reason
+	limit, ok := severityCapsByType[vulnType]
+	if !ok {
+		return severity, ""
+	}
+	highest := limit.max
+	if limit.unless != nil && limit.unless(c) {
+		highest = limit.proven
+	}
+	if highest != "" && rank > severityRank[highest] {
+		return highest, limit.reason
 	}
 	return severity, "" // no cap needed
 }
 
 // severityCaps follow the HackerOne standard. They are checked in order, the
 // lowest caps first.
+//
+// They match a word anywhere in the report, so they also meet reports that only
+// mention a kind of finding in passing. The words in their exceptions are
+// therefore broad; a report that is of the kind still has to pass
+// severityCapsByType.
 var severityCaps = []severityCap{
 	// ── Informational only ──
 	{
@@ -130,7 +144,7 @@ var severityCaps = []severityCap{
 	{
 		claims: says("cors", "cross-origin resource sharing", "access-control-allow-origin"),
 		max:    "low",
-		unless: proves("cookie", "token", "steal", "exfiltrate", "xmlhttprequest", "fetch(", "document.cookie"),
+		unless: anyOf(proves("cookie", "token", "steal", "exfiltrate", "xmlhttprequest", "fetch(", "document.cookie"), provesCORSImpact),
 		reason: "CORS alone is low severity (CVSS 2.0-3.9) — needs proven cookie/token theft for higher",
 	},
 	{
@@ -151,13 +165,13 @@ var severityCaps = []severityCap{
 	{
 		claims: says("open redirect", "url redirect", "unvalidated redirect"),
 		max:    "low",
-		unless: provesOrSays("oauth", "token", "ssrf", "chain", "steal", "authorization_code", "code="),
+		unless: anyOf(provesOrSays("oauth", "token", "ssrf", "chain", "steal", "authorization_code", "code="), provesRedirectImpact),
 		reason: "Open redirect is low severity (CVSS 2.0-3.9) per HackerOne — needs OAuth/token chain for higher",
 	},
 	{
 		claims: says("crlf injection", "http response splitting"),
 		max:    "low",
-		unless: provesOrSays("cache poison", "xss", "session fixation", "header injection"),
+		unless: anyOf(provesOrSays("cache poison", "xss", "session fixation", "header injection"), provesCRLFImpact),
 		reason: "CRLF injection is low severity (CVSS 2.0-3.9) per HackerOne — needs cache poisoning or XSS chain for higher",
 	},
 	{
@@ -178,25 +192,25 @@ var severityCaps = []severityCap{
 	{
 		claims: says("reflected xss"),
 		max:    "medium",
-		unless: proves("account takeover", "session hijack", "cookie stolen", "admin access", "document.cookie"),
+		unless: anyOf(proves("account takeover", "session hijack", "cookie stolen", "admin access", "document.cookie"), provesXSSImpact),
 		reason: "Reflected XSS is medium (CVSS 4.0-6.9) per HackerOne — needs proven session hijack for high",
 	},
 	{
 		claims: says("dom xss", "dom-based xss"),
 		max:    "medium",
-		unless: proves("account takeover", "session hijack", "cookie stolen", "admin access"),
+		unless: anyOf(proves("account takeover", "session hijack", "cookie stolen", "admin access"), provesXSSImpact),
 		reason: "DOM XSS is medium (CVSS 4.0-6.9) per HackerOne — needs proven session hijack for high",
 	},
 	{
 		claims: says("csrf", "cross-site request forgery"),
 		max:    "medium",
-		unless: provesOrSays("password", "admin", "delete account", "transfer", "payment", "email change", "role change"),
+		unless: anyOf(provesOrSays("password", "admin", "delete account", "transfer", "payment", "email change", "role change"), provesCSRFImpact),
 		reason: "CSRF is medium (CVSS 4.0-6.9) per HackerOne — needs critical action impact (password change, payment) for high",
 	},
 	{
 		claims: says("information disclosure", "info disclosure", "sensitive data exposure"),
 		max:    "medium",
-		unless: proves("password", "credential", "api key", "secret", "token", "pii", "ssn", "credit card"),
+		unless: anyOf(proves("password", "credential", "api key", "secret", "token", "pii", "ssn", "credit card"), provesDisclosureImpact),
 		reason: "Information disclosure is medium (CVSS 4.0-6.9) per HackerOne — needs PII/credential exposure for high",
 	},
 
@@ -204,31 +218,31 @@ var severityCaps = []severityCap{
 	{
 		claims: says("stored xss", "persistent xss"),
 		max:    "high",
-		unless: proves("admin", "rce", "mass", "worm", "all users", "account takeover"),
+		unless: anyOf(proves("admin", "rce", "mass", "worm", "all users", "account takeover"), provesStoredXSSImpact),
 		reason: "Stored XSS is high (CVSS 7.0-8.9) per HackerOne — needs admin access/mass ATO/RCE chain for critical",
 	},
 	{
 		claims: says("ssrf", "server-side request forgery", "server side request forgery"),
 		max:    "high",
-		unless: proves("aws", "metadata", "169.254", "cloud", "credentials", "rce", "internal network", "full access"),
+		unless: anyOf(proves("aws", "metadata", "169.254", "cloud", "credentials", "rce", "internal network", "full access"), provesSSRFImpact),
 		reason: "SSRF is high (CVSS 7.0-8.9) per HackerOne — needs cloud metadata/credential exposure or RCE for critical",
 	},
 	{
 		claims: says("idor", "insecure direct object"),
 		max:    "high",
-		unless: proves("all users", "mass", "database dump", "admin access", "full", "account takeover"),
+		unless: anyOf(proves("all users", "mass", "database dump", "admin access", "full", "account takeover"), provesIDORImpact),
 		reason: "IDOR is high (CVSS 7.0-8.9) per HackerOne — needs mass data dump or admin access for critical",
 	},
 	{
 		claims: says("file inclusion", "lfi", "local file inclusion", "path traversal", "directory traversal"),
 		max:    "high",
-		unless: proves("rce", "remote code", "shell", "/etc/shadow", "proc/self", "command execution"),
+		unless: anyOf(proves("rce", "remote code", "shell", "/etc/shadow", "proc/self", "command execution"), provesLFIImpact),
 		reason: "File inclusion is high (CVSS 7.0-8.9) per HackerOne — needs RCE or shadow file access for critical",
 	},
 	{
 		claims: says("authentication bypass", "auth bypass", "login bypass"),
 		max:    "high",
-		unless: proves("admin", "root", "superuser", "full access", "all accounts"),
+		unless: anyOf(proves("admin", "root", "superuser", "full access", "all accounts"), provesAuthBypassImpact),
 		reason: "Auth bypass is high (CVSS 7.0-8.9) per HackerOne — needs admin/root access for critical",
 	},
 }
@@ -236,18 +250,29 @@ var severityCaps = []severityCap{
 // severityCapsByType are the caps per canonical vulnerability type (see
 // extractVulnType).
 var severityCapsByType = map[string]severityCap{
-	"stored_xss":         {max: "high", reason: "Stored XSS is high (CVSS 7.0-8.9) per HackerOne — needs admin access/mass ATO/RCE chain for critical"},
-	"xss":                {max: "medium", reason: "Reflected/DOM XSS is medium (CVSS 4.0-6.9) per HackerOne — needs session hijack proof for high"},
-	"csrf":               {max: "medium", reason: "CSRF is medium (CVSS 4.0-6.9) per HackerOne — needs critical state change for high"},
-	"info_disclosure":    {max: "medium", reason: "Information disclosure is medium (CVSS 4.0-6.9) per HackerOne — needs PII/credential exposure for high"},
-	"ssrf":               {max: "high", reason: "SSRF is high (CVSS 7.0-8.9) per HackerOne — needs cloud metadata/RCE for critical"},
-	"idor":               {max: "high", reason: "IDOR is high (CVSS 7.0-8.9) per HackerOne — needs mass data dump for critical"},
-	"lfi":                {max: "high", reason: "File inclusion is high (CVSS 7.0-8.9) per HackerOne — needs RCE for critical"},
-	"auth_bypass":        {max: "high", reason: "Auth bypass is high (CVSS 7.0-8.9) per HackerOne — needs admin/root access for critical"},
-	"cors":               {max: "low", reason: "CORS alone is low severity (CVSS 2.0-3.9) — needs proven cookie/token theft for higher"},
-	"open_redirect":      {max: "low", reason: "Open redirect is low severity (CVSS 2.0-3.9) per HackerOne — needs OAuth/token chain for higher"},
-	"clickjacking":       {max: "low", reason: "Clickjacking is low severity (CVSS 2.0-3.9) per HackerOne"},
-	"crlf":               {max: "low", reason: "CRLF injection is low severity (CVSS 2.0-3.9) per HackerOne"},
+	"stored_xss": {max: "high", unless: provesStoredXSSImpact,
+		reason: "Stored XSS is high (CVSS 7.0-8.9) per HackerOne — needs admin access/mass ATO/RCE chain for critical"},
+	"xss": {max: "medium", unless: provesXSSImpact, proven: "high",
+		reason: "Reflected/DOM XSS is medium (CVSS 4.0-6.9) per HackerOne — needs session hijack proof for high"},
+	"csrf": {max: "medium", unless: provesCSRFImpact, proven: "high",
+		reason: "CSRF is medium (CVSS 4.0-6.9) per HackerOne — needs critical state change for high"},
+	"info_disclosure": {max: "medium", unless: provesDisclosureImpact, proven: "high",
+		reason: "Information disclosure is medium (CVSS 4.0-6.9) per HackerOne — needs PII/credential exposure for high"},
+	"ssrf": {max: "high", unless: provesSSRFImpact,
+		reason: "SSRF is high (CVSS 7.0-8.9) per HackerOne — needs cloud metadata/RCE for critical"},
+	"idor": {max: "high", unless: provesIDORImpact,
+		reason: "IDOR is high (CVSS 7.0-8.9) per HackerOne — needs mass data dump for critical"},
+	"lfi": {max: "high", unless: provesLFIImpact,
+		reason: "File inclusion is high (CVSS 7.0-8.9) per HackerOne — needs RCE for critical"},
+	"auth_bypass": {max: "high", unless: provesAuthBypassImpact,
+		reason: "Auth bypass is high (CVSS 7.0-8.9) per HackerOne — needs admin/root access for critical"},
+	"cors": {max: "low", unless: provesCORSImpact, proven: "high",
+		reason: "CORS alone is low severity (CVSS 2.0-3.9) — needs proven cookie/token theft for higher"},
+	"open_redirect": {max: "low", unless: provesRedirectImpact, proven: "high",
+		reason: "Open redirect is low severity (CVSS 2.0-3.9) per HackerOne — needs OAuth/token chain for higher"},
+	"clickjacking": {max: "low", reason: "Clickjacking is low severity (CVSS 2.0-3.9) per HackerOne"},
+	"crlf": {max: "low", unless: provesCRLFImpact, proven: "high",
+		reason: "CRLF injection is low severity (CVSS 2.0-3.9) per HackerOne — needs cache poisoning or XSS chain for higher"},
 	"missing_header":     {max: "info", reason: "Missing headers/version disclosure are informational"},
 	"version_disclosure": {max: "info", reason: "Missing headers/version disclosure are informational"},
 }
