@@ -1,4 +1,4 @@
-package web
+package reporting
 
 import (
 	"bytes"
@@ -19,9 +19,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/go-pdf/fpdf"
-
-	"github.com/xalgord/xalgorix/v4/internal/config"
-	"github.com/xalgord/xalgorix/v4/internal/reporting"
 )
 
 // pdfText is one string drawn on a report page. x, y and w are millimeters
@@ -84,7 +81,8 @@ func readPDFText(t *testing.T, path string) []pdfText {
 		nameByID[m[1]] = nameByObject[m[2]]
 	}
 
-	core, cjk := fpdf.New("P", "mm", "A4", ""), newReportPDF("zh-CN")
+	core, cjk := fpdf.New("P", "mm", "A4", ""), newCanvas()
+	cjk.localize("zh-CN")
 	const ptPerMM = 72.0 / 25.4
 	num := func(s string) float64 {
 		f, err := strconv.ParseFloat(s, 64)
@@ -165,25 +163,16 @@ func pdfRow(texts []pdfText, p pdfText) []pdfText {
 	return row
 }
 
-// forEachReportRenderer runs fn against both report renderers: the one the
-// download uses for English, and the one it uses for every other language.
-// The second runs without a language so that it draws with the core fonts,
-// whatever fonts the machine has.
-func forEachReportRenderer(t *testing.T, scan *ScanRecord, fn func(t *testing.T, texts []pdfText)) {
+// forEachReportLanguage runs fn on the report in English and in Chinese. tr
+// returns the label that the report shows for an English one.
+func forEachReportLanguage(t *testing.T, scan *Scan, fn func(t *testing.T, texts []pdfText, tr func(string) string)) {
 	t.Helper()
-	t.Run("english", func(t *testing.T) { fn(t, englishReport(t, scan)) })
-	t.Run("localized", func(t *testing.T) {
-		s := &Server{dataDir: t.TempDir()}
-		path, err := s.generateReport(scan)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fn(t, readPDFText(t, path))
-	})
+	t.Run("english", func(t *testing.T) { fn(t, englishReport(t, scan), (&canvas{}).tr) })
+	t.Run("chinese", func(t *testing.T) { fn(t, chineseReport(t, scan), (&canvas{labels: translations["zh-CN"]}).tr) })
 }
 
-func layoutScan(vulns ...VulnSummary) *ScanRecord {
-	return &ScanRecord{
+func layoutScan(vulns ...Vuln) *Scan {
+	return &Scan{
 		ID: "layout", Name: "Acme Shop", Target: "https://shop.acme.example", Status: "finished",
 		StartedAt: "2026-01-02T04:00:00Z", FinishedAt: "2026-01-02T06:12:09Z", Vulns: vulns,
 	}
@@ -191,14 +180,14 @@ func layoutScan(vulns ...VulnSummary) *ScanRecord {
 
 func TestReportFindingsSummaryColumnsFit(t *testing.T) {
 	scan := layoutScan(
-		VulnSummary{Title: "Search injection", Severity: "critical", CVSS: 9.8, CWE: "CWE-89", OWASP: "A03:2021 Injection"},
-		VulnSummary{Title: "Order lookup", Severity: "high", CVSS: 8.1, CWE: "CWE-639", OWASP: "A01:2021 Broken Access Control"},
-		VulnSummary{Title: "Session cookie", Severity: "medium", CVSS: 5.9, CWE: "CWE-326 Inadequate Encryption Strength",
+		Vuln{Title: "Search injection", Severity: "critical", CVSS: 9.8, CWE: "CWE-89", OWASP: "A03:2021 Injection"},
+		Vuln{Title: "Order lookup", Severity: "high", CVSS: 8.1, CWE: "CWE-639", OWASP: "A01:2021 Broken Access Control"},
+		Vuln{Title: "Session cookie", Severity: "medium", CVSS: 5.9, CWE: "CWE-326 Inadequate Encryption Strength",
 			CVE: "CVE-2020-10001, CVE-2020-10002", OWASP: "A07:2021 - Identification and Authentication Failures"},
-		VulnSummary{Title: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", Severity: "low", CVSS: 3.7,
+		Vuln{Title: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", Severity: "low", CVSS: 3.7,
 			OWASP: "API4:2023 Unrestricted Resource Consumption"},
 	)
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, tr func(string) string) {
 		for _, p := range texts {
 			if p.right() > reportRightEdge {
 				t.Errorf("page %d: %q ends at %.1f mm, past the right edge at %.0f mm", p.page, p.text, p.right(), reportRightEdge)
@@ -211,7 +200,7 @@ func TestReportFindingsSummaryColumnsFit(t *testing.T) {
 				if p.text != id {
 					continue
 				}
-				if r := pdfRow(texts, p); len(r) == 7 && r[2].text == severity {
+				if r := pdfRow(texts, p); len(r) == 7 && r[2].text == tr(severity) {
 					row = r
 				}
 			}
@@ -237,68 +226,67 @@ func TestReportRendersMarkdownInFindings(t *testing.T) {
 		"- **buildQuery()** joins `raw input`\n" +
 		"- payload 1/**/UNION/**/SELECT and __import__('os') pass the filter\n\n" +
 		"```python\ncursor.execute(\"SELECT 1\")\n```"
-	scan := layoutScan(VulnSummary{
+	scan := layoutScan(Vuln{
 		Title: "Search injection", Severity: "critical", CVSS: 9.8, CWE: "CWE-89", OWASP: "A03",
 		Description: prose, Impact: prose, TechnicalAnalysis: prose, PoCDescription: prose, Remediation: prose, Fix: prose,
 	})
 	const sections = 6
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
-		fonts := map[string][]string{}
-		payloads := 0
-		for _, p := range texts {
-			key := strings.TrimSpace(p.text)
-			fonts[key] = append(fonts[key], p.font)
-			if strings.Contains(p.text, "1/**/UNION/**/SELECT and __import__('os') pass") {
-				payloads++
-				continue
-			}
-			for _, marker := range []string{"**", "`", "## "} {
-				if strings.Contains(p.text, marker) {
-					t.Errorf("page %d: Markdown marker %q is printed in %q", p.page, marker, p.text)
-				}
+	texts := englishReport(t, scan)
+	fonts := map[string][]string{}
+	payloads := 0
+	for _, p := range texts {
+		key := strings.TrimSpace(p.text)
+		fonts[key] = append(fonts[key], p.font)
+		if strings.Contains(p.text, "1/**/UNION/**/SELECT and __import__('os') pass") {
+			payloads++
+			continue
+		}
+		for _, marker := range []string{"**", "`", "## "} {
+			if strings.Contains(p.text, marker) {
+				t.Errorf("page %d: Markdown marker %q is printed in %q", p.page, marker, p.text)
 			}
 		}
-		if payloads != sections {
-			t.Errorf("the payload text is intact in %d sections, want %d", payloads, sections)
+	}
+	if payloads != sections {
+		t.Errorf("the payload text is intact in %d sections, want %d", payloads, sections)
+	}
+	for text, want := range map[string]string{
+		"GET /products":              "Helvetica-Bold",
+		"Root cause":                 "Helvetica-Bold",
+		"buildQuery()":               "Helvetica-Bold",
+		"search":                     "Courier",
+		"raw input":                  "Courier",
+		`cursor.execute("SELECT 1")`: "Courier",
+	} {
+		got := fonts[text]
+		if len(got) != sections {
+			t.Errorf("%q is drawn %d times, want %d", text, len(got), sections)
 		}
-		for text, want := range map[string]string{
-			"GET /products":              "Helvetica-Bold",
-			"Root cause":                 "Helvetica-Bold",
-			"buildQuery()":               "Helvetica-Bold",
-			"search":                     "Courier",
-			"raw input":                  "Courier",
-			`cursor.execute("SELECT 1")`: "Courier",
-		} {
-			got := fonts[text]
-			if len(got) != sections {
-				t.Errorf("%q is drawn %d times, want %d", text, len(got), sections)
-			}
-			for _, font := range got {
-				if font != want {
-					t.Errorf("%q is drawn in %s, want %s", text, font, want)
-				}
+		for _, font := range got {
+			if font != want {
+				t.Errorf("%q is drawn in %s, want %s", text, font, want)
 			}
 		}
-	})
+	}
 }
 
 func TestReportOWASPCoverageCountsFindings(t *testing.T) {
 	scan := layoutScan(
-		VulnSummary{Title: "One", Severity: "critical", CVSS: 9.8, OWASP: "A03:2021 Injection"},
-		VulnSummary{Title: "Two", Severity: "high", CVSS: 7.4, OWASP: "A03:2021 - Injection"},
-		VulnSummary{Title: "Three", Severity: "high", CVSS: 7.4, OWASP: "A03"},
-		VulnSummary{Title: "Four", Severity: "high", CVSS: 8.1, OWASP: "A01:2021 Broken Access Control"},
-		VulnSummary{Title: "Five", Severity: "low", CVSS: 3.1, OWASP: "Security Misconfiguration"},
+		Vuln{Title: "One", Severity: "critical", CVSS: 9.8, OWASP: "A03:2021 Injection"},
+		Vuln{Title: "Two", Severity: "high", CVSS: 7.4, OWASP: "A03:2021 - Injection"},
+		Vuln{Title: "Three", Severity: "high", CVSS: 7.4, OWASP: "A03"},
+		Vuln{Title: "Four", Severity: "high", CVSS: 8.1, OWASP: "A01:2021 Broken Access Control"},
+		Vuln{Title: "Five", Severity: "low", CVSS: 3.1, OWASP: "Security Misconfiguration"},
 	)
 	want := map[string]string{"A01": "1", "A03": "3", "A05": "1"}
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
-		for _, cat := range reporting.OWASPCategories {
-			row := pdfRow(texts, findPDFText(t, texts, cat.Name))
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, tr func(string) string) {
+		for _, cat := range OWASPCategories {
+			row := pdfRow(texts, findPDFText(t, texts, tr(cat.Name)))
 			count, status := "0", "CLEAR"
 			if n := want[cat.ID]; n != "" {
 				count, status = n, "FOUND"
 			}
-			if len(row) != 4 || row[0].text != cat.ID || row[2].text != count || row[3].text != status {
+			if len(row) != 4 || row[0].text != cat.ID || row[2].text != count || row[3].text != tr(status) {
 				t.Errorf("%s row is %+v, want %s findings and %s", cat.ID, row, count, status)
 			}
 		}
@@ -309,23 +297,23 @@ func TestReportFindingsSummaryStartsOnPageWithRoom(t *testing.T) {
 	timestampsPage := func(texts []pdfText) int {
 		page := 0
 		for _, p := range texts {
-			if strings.HasPrefix(strings.TrimSpace(p.text), "Vuln #") {
+			if _, rest, ok := strings.Cut(p.text, " #"); ok && strings.Contains(rest, "Finding number") {
 				page = p.page
 			}
 		}
 		return page
 	}
-	makeVulns := func(n int) []VulnSummary {
-		vulns := make([]VulnSummary, n)
+	makeVulns := func(n int) []Vuln {
+		vulns := make([]Vuln, n)
 		for i := range vulns {
-			vulns[i] = VulnSummary{Title: fmt.Sprintf("Finding number %d", i+1), Severity: "medium", CVSS: 5, OWASP: "A05"}
+			vulns[i] = Vuln{Title: fmt.Sprintf("Finding number %d", i+1), Severity: "medium", CVSS: 5, OWASP: "A05"}
 		}
 		return vulns
 	}
 
 	t.Run("few findings", func(t *testing.T) {
-		forEachReportRenderer(t, layoutScan(makeVulns(5)...), func(t *testing.T, texts []pdfText) {
-			got, want := findPDFText(t, texts, "Findings Summary").page, timestampsPage(texts)
+		forEachReportLanguage(t, layoutScan(makeVulns(5)...), func(t *testing.T, texts []pdfText, tr func(string) string) {
+			got, want := findPDFText(t, texts, tr("Findings Summary")).page, timestampsPage(texts)
 			if got != want {
 				t.Errorf("Findings Summary starts on page %d, but page %d has room under the timestamps", got, want)
 			}
@@ -337,8 +325,13 @@ func TestReportFindingsSummaryStartsOnPageWithRoom(t *testing.T) {
 	// over the page footer.
 	for n := 1; n <= 20; n++ {
 		t.Run(fmt.Sprintf("%d findings", n), func(t *testing.T) {
-			forEachReportRenderer(t, layoutScan(makeVulns(n)...), func(t *testing.T, texts []pdfText) {
-				heading := findPDFText(t, texts, "Findings Summary")
+			forEachReportLanguage(t, layoutScan(makeVulns(n)...), func(t *testing.T, texts []pdfText, tr func(string) string) {
+				var heading pdfText
+				for _, p := range texts { // a new page also shows the name in its top corner
+					if p.text == tr("Findings Summary") {
+						heading = p
+					}
+				}
 				rows := 0
 				for _, p := range texts {
 					if !strings.HasPrefix(p.text, "F-") || len(pdfRow(texts, p)) != 7 {
@@ -388,34 +381,35 @@ func useTestCJKFont(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XALGORIX_PDF_CJK_FONT", path)
-	resetFont := func() { cjkFontOnce, cjkFontBytes = sync.Once{}, nil }
-	resetFont()
-	t.Cleanup(resetFont)
+	resetCJKFont()
+	t.Cleanup(resetCJKFont)
 
-	pdf := newReportPDF("zh-CN")
+	pdf := newCanvas()
+	pdf.localize("zh-CN")
 	pdf.SetFont("Helvetica", "", 10)
 	if got, want := pdf.GetStringWidth("安全"), 2*10*25.4/72; math.Abs(got-want) > 0.01 {
 		t.Fatalf("two Chinese characters are %.2f mm wide in the test font, want %.2f mm", got, want)
 	}
 }
 
-func englishReport(t *testing.T, scan *ScanRecord) []pdfText {
+// resetCJKFont makes the next report look for its font again.
+func resetCJKFont() { cjkFontOnce, cjkFontBytes = sync.Once{}, nil }
+
+func englishReport(t *testing.T, scan *Scan) []pdfText {
 	t.Helper()
-	return reportText(t, scan, config.DefaultLanguage)
+	return reportText(t, scan, "")
 }
 
-func chineseReport(t *testing.T, scan *ScanRecord) []pdfText {
+func chineseReport(t *testing.T, scan *Scan) []pdfText {
 	t.Helper()
 	useTestCJKFont(t)
 	return reportText(t, scan, "zh-CN")
 }
 
-// reportText renders the report that a download returns, and reads its text.
-func reportText(t *testing.T, scan *ScanRecord, language string) []pdfText {
+// reportText renders a report and reads its text.
+func reportText(t *testing.T, scan *Scan, language string) []pdfText {
 	t.Helper()
-	dir := t.TempDir()
-	s := &Server{dataDir: dir, cfg: &config.Config{Language: language}}
-	path, err := s.generateReportAt(scan, dir)
+	path, err := Generate(scan, Options{ScanDir: t.TempDir(), Language: language})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +450,7 @@ func TestChineseReportAcceptsEmoji(t *testing.T) {
 	}
 
 	t.Run("title", func(t *testing.T) {
-		scan := layoutScan(VulnSummary{Title: emoji, Severity: "high", CVSS: 8.1})
+		scan := layoutScan(Vuln{Title: emoji, Severity: "high", CVSS: 8.1})
 		// Timestamps, Findings Summary, Vulnerability Details and CWE table.
 		if got := count(chineseReport(t, scan)); got != 4 {
 			t.Errorf("the title is drawn %d times, want 4", got)
@@ -466,10 +460,10 @@ func TestChineseReportAcceptsEmoji(t *testing.T) {
 		}
 	})
 	t.Run("every field", func(t *testing.T) {
-		scan := layoutScan(VulnSummary{CVSS: 9.8}, VulnSummary{Verified: true})
+		scan := layoutScan(Vuln{CVSS: 9.8}, Vuln{Verified: true})
 		scan.PhaseStatus = map[string]string{"1": ""}
 		scan.PhaseReasons = map[string]string{"1": ""}
-		scan.Events = []WSEvent{{ToolArgs: map[string]string{"command": ""}}}
+		scan.Events = []Event{{ToolArgs: map[string]string{"command": ""}}}
 		setStrings(reflect.ValueOf(scan).Elem(), emoji)
 		scan.ID = "emoji"
 		scan.PhaseStatus["1"] = "blocked"
@@ -483,10 +477,10 @@ func TestChineseReportAcceptsEmoji(t *testing.T) {
 // fpdf's MultiCell drops the Chinese character at which it breaks a line.
 func TestChineseReportKeepsEveryCharacter(t *testing.T) {
 	long := strings.Repeat("攻击者无需登录即可读取其他用户的订单与地址信息", 8)
-	scan := layoutScan(VulnSummary{Title: "越权访问", Severity: "high", CVSS: 8.1, PoCScript: long, ExploitationProof: long})
+	scan := layoutScan(Vuln{Title: "越权访问", Severity: "high", CVSS: 8.1, PoCScript: long, ExploitationProof: long})
 	scan.CompanyName = "示例电子商务科技有限公司华东区域安全运营中心"
 	scan.Target = "https://shop.acme.example/订单查询"
-	scan.Events = []WSEvent{{Type: "tool_result", Output: "acme.example. 300 IN TXT \"" + long[:len("攻")*50] + "\""}}
+	scan.Events = []Event{{Type: "tool_result", Output: "acme.example. 300 IN TXT \"" + long[:len("攻")*50] + "\""}}
 
 	texts := chineseReport(t, scan)
 	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
@@ -496,12 +490,12 @@ func TestChineseReportKeepsEveryCharacter(t *testing.T) {
 	}
 	want := map[string]string{
 		"company name": scan.CompanyName,
-		"narrative":    "The automated penetration test of " + scan.Target + " identified 1 vulnerabilities",
-		"DNS record":   "- acme.example. TXT \"" + long[:len("攻")*50] + "\"",
+		"narrative":    "对 " + scan.Target + " 的自动化渗透测试共发现 1 个漏洞",
+		"DNS record":   "acme.example. TXT \"" + long[:len("攻")*50] + "\"",
 		"proof":        long,
 	}
-	for english, chinese := range reportTranslations["zh-CN"] {
-		if len(english) > 100 {
+	for english, chinese := range translations["zh-CN"] {
+		if len(english) > 100 && !strings.Contains(english, "%") {
 			want[english[:40]] = chinese
 		}
 	}
@@ -517,16 +511,26 @@ func TestChineseReportKeepsEveryCharacter(t *testing.T) {
 	}
 }
 
-// The box behind a code block is as tall as its text and never leaves the page,
-// so the limit on its lines must count them after Chinese text wraps.
-func TestChineseReportCodeFitsItsBox(t *testing.T) {
+// The box behind a code block is as tall as its text, wherever on the page it
+// starts, and the next section starts below it. The limit on the lines counts
+// them after Chinese text wraps.
+func TestReportCodeFitsItsBox(t *testing.T) {
 	line := strings.Repeat("打印返回的订单数量并与正常请求比较", 5) + "\n"
-	scan := layoutScan(VulnSummary{Title: "越权访问", Severity: "high", CVSS: 8.1,
-		PoCScript: strings.Repeat(line, 40), ExploitationProof: "id"})
-	texts := chineseReport(t, scan)
-	first, last := findPDFText(t, texts, "POC SCRIPT"), findPDFText(t, texts, "... (truncated)")
-	if height := last.y - first.y; last.page != first.page || height > 150 {
-		t.Errorf("the code runs from page %d at %.0f mm to page %d at %.0f mm, want one box of at most 150 mm", first.page, first.y, last.page, last.y)
+	for before := 0; before < 60; before += 6 {
+		scan := layoutScan(Vuln{Title: "Order lookup", Severity: "high", CVSS: 8.1,
+			Description: strings.Repeat("text\n", before) + "text", PoCScript: strings.Repeat(line, 40), ExploitationProof: "id"})
+		t.Run(fmt.Sprint(before), func(t *testing.T) {
+			forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, tr func(string) string) {
+				label := func(name string) pdfText { return findPDFText(t, texts, strings.ToUpper(tr(name))) }
+				first, last, next := label("PoC Script"), findPDFText(t, texts, "... (truncated)"), label("Exploitation Proof")
+				if last.page != first.page || last.y > reportBottomEdge {
+					t.Errorf("the code runs from page %d at %.0f mm to page %d at %.0f mm", first.page, first.y, last.page, last.y)
+				}
+				if next.page == last.page && next.y < last.y {
+					t.Errorf("the next section starts at %.0f mm, above the end of the code at %.0f mm", next.y, last.y)
+				}
+			})
+		})
 	}
 }
 
@@ -538,7 +542,7 @@ func TestReportKeepsWrappedURLTogether(t *testing.T) {
 	}
 	for skip := range 2 { // whichever line of a URL the page ends on
 		scan := layoutScan()
-		scan.Events = []WSEvent{{Type: "tool_call", ToolName: "terminal_execute",
+		scan.Events = []Event{{Type: "tool_call", ToolName: "terminal_execute",
 			ToolArgs: map[string]string{"command": strings.Repeat("curl http://a.example\n", skip) + command.String()}}}
 		texts := englishReport(t, scan)
 		pages := 0
@@ -561,11 +565,11 @@ func TestReportURLListsStayOnThePage(t *testing.T) {
 	huge := "https://shop.acme.example/search?q=" + strings.Repeat("A", 5000)
 	short := "https://shop.acme.example/login"
 	scan := layoutScan()
-	scan.Events = []WSEvent{{
+	scan.Events = []Event{{
 		Type: "tool_call", ToolName: "terminal_execute",
 		ToolArgs: map[string]string{"command": "curl " + long + "\ncurl " + huge + "\ncurl " + short},
 	}}
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
+	forEachReportLanguage(t, scan, func(t *testing.T, texts []pdfText, _ func(string) string) {
 		var all strings.Builder
 		for _, p := range texts {
 			all.WriteString(p.text)
@@ -588,7 +592,7 @@ func TestReportExploitationProofHasNoMarkdown(t *testing.T) {
 		"**Vulnerable code:**\n" +
 		"```python\n**not a label:** kept\nrun(**kwargs)\n```\n" +
 		"password=**** role=**admin**"
-	scan := layoutScan(VulnSummary{Title: "Search injection", Severity: "critical", CVSS: 9.8, ExploitationProof: proof})
+	scan := layoutScan(Vuln{Title: "Search injection", Severity: "critical", CVSS: 9.8, ExploitationProof: proof})
 	want := []string{
 		"SQL injection in the search field:",
 		"GET /products?q=1/**/OR/**/1 HTTP/1.1",
@@ -597,20 +601,19 @@ func TestReportExploitationProofHasNoMarkdown(t *testing.T) {
 		"run(**kwargs)",
 		"password=**** role=**admin**",
 	}
-	forEachReportRenderer(t, scan, func(t *testing.T, texts []pdfText) {
-		var got []string
-		for i, p := range texts {
-			if p.text == "EXPLOITATION PROOF" {
-				for _, line := range texts[i+1:] {
-					if line.font != "Courier" {
-						break
-					}
-					got = append(got, line.text)
+	texts := englishReport(t, scan)
+	var got []string
+	for i, p := range texts {
+		if p.text == "EXPLOITATION PROOF" {
+			for _, line := range texts[i+1:] {
+				if line.font != "Courier" {
+					break
 				}
+				got = append(got, line.text)
 			}
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("the box prints\n%q\nwant\n%q", got, want)
-		}
-	})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the box prints\n%q\nwant\n%q", got, want)
+	}
 }

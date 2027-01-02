@@ -24,13 +24,13 @@ func ParseTime(value string) time.Time {
 	return time.Time{}
 }
 
-// FormatDate renders a date for cover-page display. Zero values produce the
+// date renders a date for the cover page. The zero time produces the
 // "Not recorded" placeholder used throughout the report.
-func FormatDate(t time.Time) string {
+func (pdf *canvas) date(t time.Time) string {
 	if t.IsZero() {
-		return "Not recorded"
+		return pdf.tr("Not recorded")
 	}
-	return t.Format("January 2, 2006")
+	return t.Format(pdf.tr("January 2, 2006"))
 }
 
 // FormatTimestamp renders a timestamp suitable for the metadata table and

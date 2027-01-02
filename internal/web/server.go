@@ -860,7 +860,6 @@ type Server struct {
 	// stub so the force path can be exercised without exec'ing the process.
 	forceRestartFn         func()
 	dataDir                string
-	currentScanDir         string
 	currentScanID          string
 	discordWebhook         string
 	discordMinSeverity     string      // minimum severity to send to Discord ("info", "low", "medium", "high", "critical")

@@ -172,7 +172,6 @@ func (s *Server) registerSessionAgent(sess *scanSession, sctx *scanctx.ScanConte
 	}
 
 	s.mu.Lock()
-	s.currentScanDir = sess.scanDir
 	s.currentScanID = sess.id
 	s.currentAgents[sess.id] = agnt
 	s.mu.Unlock()

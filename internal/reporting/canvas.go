@@ -38,12 +38,13 @@ var (
 // canvas is an A4 document with the report's own drawing primitives.
 type canvas struct {
 	*fpdf.Fpdf
+	labels map[string]string // translations of the labels; nil in English
 }
 
 // newCanvas starts a document whose every page gets the report's background
 // and, from page 2 on, its footer.
 func newCanvas() *canvas {
-	pdf := &canvas{fpdf.New("P", "mm", "A4", "")}
+	pdf := &canvas{Fpdf: fpdf.New("P", "mm", "A4", "")}
 	pdf.SetAutoPageBreak(true, 22)
 	// fpdf can create pages implicitly when MultiCell content crosses a page
 	// boundary. Paint every implicit page before content lands on it.
@@ -270,10 +271,15 @@ func (pdf *canvas) footer() {
 	pdf.CellFormat(20, 5, "XALGORIX", "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "", 7)
 	pdf.setColor(gray)
-	pdf.CellFormat(140, 5, "  |  AUTONOMOUS AI-POWERED SECURITY ASSESSMENT", "", 0, "L", false, 0, "")
+	pdf.CellFormat(140, 5, pdf.tagline(), "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "B", 8)
 	pdf.setColor(accent)
 	pdf.CellFormat(cardW-160, 5, fmt.Sprintf("%02d", pdf.PageNo()), "", 0, "R", false, 0, "")
+}
+
+// tagline is the text after the brand name at the bottom of a page.
+func (pdf *canvas) tagline() string {
+	return "  |  " + strings.ToUpper(pdf.tr("Autonomous AI-powered security assessment"))
 }
 
 // roomLeft returns the height still free above the footer band.
@@ -304,12 +310,12 @@ func (pdf *canvas) pageHeader(title, sectionLabel string, accentColor [3]int) {
 	pdf.CellFormat(90, 5, fmt.Sprintf("%02d", pdf.PageNo()), "", 0, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.setColor(gray)
-	pdf.CellFormat(cardW-90, 5, strings.ToUpper(sectionLabel), "", 1, "R", false, 0, "")
+	pdf.CellFormat(cardW-90, 5, strings.ToUpper(pdf.tr(sectionLabel)), "", 1, "R", false, 0, "")
 	pdf.hairline(marginX, pdf.GetY()+1, marginX+cardW, border)
 	pdf.SetXY(marginX, 24)
 	pdf.SetFont("Helvetica", "B", 20)
 	pdf.setColor(white)
-	pdf.CellFormat(cardW, 10, title, "", 1, "L", false, 0, "")
+	pdf.CellFormat(cardW, 10, pdf.tr(title), "", 1, "L", false, 0, "")
 	pdf.drawRect(marginX, pdf.GetY()+1, 26, 0.8, accentColor)
 	pdf.Ln(9)
 }
@@ -323,7 +329,7 @@ func (pdf *canvas) headingWithIcon(kind, title string, accentColor [3]int, size 
 	pdf.SetXY(marginX+9, y+0.5)
 	pdf.SetFont("Helvetica", "B", size)
 	pdf.setColor(white)
-	pdf.CellFormat(cardW-9, 7, title, "", 1, "L", false, 0, "")
+	pdf.CellFormat(cardW-9, 7, pdf.tr(title), "", 1, "L", false, 0, "")
 	pdf.drawRect(marginX+9, pdf.GetY()+0.5, 18, 0.7, accentColor)
 	pdf.Ln(6)
 }
@@ -419,7 +425,7 @@ func (pdf *canvas) paginatedTable(accentColor [3]int, cols []tableCol, n int, ce
 		pdf.setColor(accentColor)
 		for _, c := range cols {
 			pdf.SetXY(cx, y+2.6)
-			pdf.CellFormat(c.w-2, 4, strings.ToUpper(c.header), "", 0, c.align, false, 0, "")
+			pdf.CellFormat(c.w-2, 4, strings.ToUpper(pdf.tr(c.header)), "", 0, c.align, false, 0, "")
 			cx += c.w
 		}
 	}
@@ -530,7 +536,7 @@ func (pdf *canvas) listCard(kind, title string, items []string, cols int, accent
 			pdf.SetXY(marginX+30, y+7)
 			pdf.SetFont("Helvetica", "B", 9)
 			pdf.setColor(white)
-			pdf.CellFormat(cardW-40, 5, strings.ToUpper(title), "", 1, "L", false, 0, "")
+			pdf.CellFormat(cardW-40, 5, strings.ToUpper(pdf.tr(title)), "", 1, "L", false, 0, "")
 		}
 		pdf.SetFont("Helvetica", "", 8)
 		for r := 0; r < rows; r++ {

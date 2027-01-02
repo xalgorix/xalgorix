@@ -192,27 +192,10 @@ func toReportingScan(scan *ScanRecord) *pdfreport.Scan {
 
 // generateReportAt generates a PDF report, saving it to a specific directory.
 func (s *Server) generateReportAt(scan *ScanRecord, scanDir string) (string, error) {
-	// The redesigned reporting package currently renders with Latin core
-	// fonts. Preserve the localized/CJK renderer added on main for non-English
-	// reports until that support is moved into internal/reporting.
-	language := config.DefaultLanguage
+	language := ""
 	if s.cfg != nil {
 		language = config.NormalizeLanguage(s.cfg.Language)
 	}
-	if language != config.DefaultLanguage {
-		// The localized renderer still uses currentScanDir for its output path.
-		s.mu.Lock()
-		prevDir := s.currentScanDir
-		s.currentScanDir = scanDir
-		s.mu.Unlock()
-		defer func() {
-			s.mu.Lock()
-			s.currentScanDir = prevDir
-			s.mu.Unlock()
-		}()
-		return s.generateReport(scan)
-	}
-
 	logoData, logoType := s.loadReportLogo(scan.LogoPath)
 
 	return pdfreport.Generate(toReportingScan(scan), pdfreport.Options{
@@ -220,6 +203,7 @@ func (s *Server) generateReportAt(scan *ScanRecord, scanDir string) (string, err
 		LogoType:    logoType,
 		ScanDir:     scanDir,
 		FallbackDir: s.dataDir,
+		Language:    language,
 	})
 }
 

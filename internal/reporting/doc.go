@@ -10,7 +10,6 @@
 // Generate. This keeps the package consumable from any execution context —
 // the web server at internal/web or future CLI report exporters.
 //
-// Behavior is byte-identical to the previous in-package implementation in
-// internal/web/report.go. This package is a pure structural move; no
-// behavioral drift is introduced here.
+// The report is drawn in English, or in another language when translations.go
+// has its labels and the machine has a font for it (cjk.go).
 package reporting
