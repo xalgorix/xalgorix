@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -204,6 +205,11 @@ func FormatForContextID(contextID string) string {
 	return formatStore(s)
 }
 
+// maxNoteBytesInContext is how much of one note goes back into a shortened
+// context. Saved session tokens and proofs are often longer than 500 bytes, and
+// a token that is cut off is useless.
+const maxNoteBytesInContext = 2000
+
 func formatStore(s *noteStore) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -214,9 +220,11 @@ func formatStore(s *noteStore) string {
 
 	var b strings.Builder
 	b.WriteString("=== YOUR SAVED NOTES (from add_note) ===\n")
-	for k, v := range s.store {
-		if len(v) > 500 {
-			v = v[:500] + "... (truncated)"
+	for _, k := range slices.Sorted(maps.Keys(s.store)) {
+		v := s.store[k]
+		if len(v) > maxNoteBytesInContext {
+			v = strings.ToValidUTF8(v[:maxNoteBytesInContext], "") +
+				fmt.Sprintf("... (truncated — read_notes(key=%q) has all of it)", k)
 		}
 		b.WriteString(fmt.Sprintf("• %s: %s\n", k, v))
 	}
