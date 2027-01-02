@@ -75,7 +75,7 @@ func TestDurableExactSnapshotOwnsMultiTargetDispatch(t *testing.T) {
 		t.Fatalf("persist exact aggregate: %v", err)
 	}
 
-	_, rec := s.findScanByInstanceID(id)
+	rec := s.findScanByInstanceID(id)
 	if rec == nil || rec.ID != id || rec.Target != inst.Targets || !rec.WorkStarted {
 		t.Fatalf("exact aggregate did not own duplicated target records: %#v", rec)
 	}

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func writeZip(t *testing.T, entries map[string]string) (string, int64) {
+func writeZip(t *testing.T, entries map[string]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "src.zip")
 	f, err := os.Create(path)
@@ -28,18 +28,17 @@ func writeZip(t *testing.T, entries map[string]string) (string, int64) {
 		t.Fatal(err)
 	}
 	f.Close()
-	info, _ := os.Stat(path)
-	return path, info.Size()
+	return path
 }
 
 func TestUnzipInto_HappyPath(t *testing.T) {
-	arc, size := writeZip(t, map[string]string{
+	arc := writeZip(t, map[string]string{
 		"app/main.py":     "print('hi')",
 		"app/routes/x.py": "x = 1",
 		"README.md":       "# app",
 	})
 	dest := t.TempDir()
-	n, err := unzipInto(arc, size, dest)
+	n, err := unzipInto(arc, dest)
 	if err != nil {
 		t.Fatalf("unzipInto: %v", err)
 	}
@@ -52,11 +51,11 @@ func TestUnzipInto_HappyPath(t *testing.T) {
 }
 
 func TestUnzipInto_RejectsZipSlip(t *testing.T) {
-	arc, size := writeZip(t, map[string]string{
+	arc := writeZip(t, map[string]string{
 		"../../etc/evil": "pwned",
 	})
 	dest := t.TempDir()
-	if _, err := unzipInto(arc, size, dest); err == nil {
+	if _, err := unzipInto(arc, dest); err == nil {
 		t.Fatal("expected zip-slip entry to be rejected, got nil error")
 	}
 	// The traversal target must NOT exist outside dest.

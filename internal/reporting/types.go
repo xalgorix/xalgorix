@@ -5,7 +5,6 @@ package reporting
 // web layer can convert by direct copy, but this package owns the
 // definition for any non-web consumer (cloud Worker_Pool, future CLI).
 type Vuln struct {
-	ID                 string
 	Title              string
 	Severity           string
 	Target             string
@@ -54,7 +53,6 @@ type Scan struct {
 	FinishedAt  string
 	Status      string
 	CompanyName string
-	LogoPath    string
 	Phases      []int
 	// PhasesWorked lists phases the engine observed concrete work for.
 	PhasesWorked []int

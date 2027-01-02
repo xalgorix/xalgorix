@@ -109,14 +109,6 @@ func (p Profile) Key() string {
 // Validates: Requirement 4.8 — Store.Put consults Get to reject
 // unknown providers before persisting.
 type CatalogResolver interface {
-	// IsEmpty reports whether the catalog currently has zero
-	// entries. Used by upstream callers (the LLM resolver in
-	// Wave D task 4.1) to decide Legacy_Fallback eligibility;
-	// Store.Put itself does not need this, but the interface is
-	// shared so callers can hold a single CatalogResolver
-	// reference.
-	IsEmpty() bool
-
 	// Get returns the catalog entry for id with a (entry, found,
 	// error) tuple matching providers.Service.Get. Store.Put uses
 	// found==false to surface ErrUnknownProvider per Requirement

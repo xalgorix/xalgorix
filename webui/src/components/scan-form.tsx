@@ -70,7 +70,7 @@ export function OptionalSection({
 
 /** One answer out of a few, each with a line of explanation. Real radio
  * buttons, so the arrow keys work. */
-export function ChoiceGroup<T extends string>({
+function ChoiceGroup<T extends string>({
   label,
   value,
   onChange,

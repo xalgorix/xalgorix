@@ -3,7 +3,6 @@ package browser
 import (
 	"strings"
 	"sync"
-	"time"
 )
 
 // ExecSignal is a captured client-side JavaScript execution signal. Today that
@@ -13,10 +12,8 @@ import (
 // is what turns an XSS candidate into a confirmed finding and is exactly the
 // gap that keeps reflection-only scanners' XSS precision low.
 type ExecSignal struct {
-	Kind    string    // "dialog:alert" | "dialog:confirm" | "dialog:prompt" | "dialog:beforeunload"
-	Message string    // the dialog text (carries the payload's nonce)
-	URL     string    // page URL that raised it
-	At      time.Time // capture time
+	Kind    string // "dialog:alert" | "dialog:confirm" | "dialog:prompt" | "dialog:beforeunload"
+	Message string // the dialog text (carries the payload's nonce)
 }
 
 const maxExecSignalsPerCtx = 50

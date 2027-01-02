@@ -11,12 +11,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/tools"
 )
 
-func discoverClientRoutesAtURL(ctxID, rawURL, proxy string) (tools.Result, error) {
-	return withBrowserTransportRecovery(ctxID, func() (tools.Result, error) {
-		return discoverClientRoutesAtURLAction(ctxID, rawURL, proxy)
-	})
-}
-
 func discoverClientRoutesAtURLAction(ctxID, rawURL, proxy string) (tools.Result, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

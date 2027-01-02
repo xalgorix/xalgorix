@@ -69,10 +69,7 @@ func TestSqliErrorVerdict(t *testing.T) {
 
 func TestWithQueryParam(t *testing.T) {
 	u, _ := url.Parse("http://t.example/internal/report?x=9")
-	got, err := withQueryParam(u, "uid", "1'")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	got := withQueryParam(u, "uid", "1'")
 	// The single quote must be percent-encoded and the existing param preserved.
 	if !strings.Contains(got, "uid=1%27") {
 		t.Errorf("expected encoded quote in %q", got)

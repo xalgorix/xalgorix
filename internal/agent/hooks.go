@@ -167,7 +167,6 @@ type ScanState struct {
 	AuthContextKnown             bool // engine evaluated operator/ingested auth before planning
 	AuthContextAvailable         bool // at least one legitimate account/session is available
 	AllowedPhases                []int
-	PassiveReconGuardActive      bool
 	PassiveReconGuardDone        bool
 	PassiveReconSourceKeys       map[string]bool
 	PassiveReconPassiveLookups   int
@@ -196,9 +195,8 @@ type ScanState struct {
 	CompletionStopReason string
 
 	// Coverage counters — track UNIQUE endpoints per test category.
-	// These replace the old boolean flags (InjectionTested, etc.) which
-	// fired after a single command, allowing the agent to finish after
-	// testing only 1 out of 20 discovered endpoints.
+	// A single tested endpoint must not
+	// let the agent finish with 19 of 20 discovered endpoints untested.
 	InjectionEndpoints     map[string]bool // unique endpoints with injection payloads
 	AccessControlEndpoints map[string]bool // unique endpoints with auth/IDOR tests
 	DirBustingHosts        map[string]bool // unique hosts/paths fuzzed
@@ -216,10 +214,8 @@ type ScanState struct {
 	// Used to nudge the agent to test missing classes before finishing.
 	VulnClassesTested map[string]bool // e.g. "ssti", "crlf", "cmdi", "xxe"
 
-	// Backward-compat booleans — derived from map lengths in hookWorkTracker
-	InjectionTested     bool
-	DirBustingDone      bool
-	AccessControlTested bool
+	// Set by hookWorkTracker when a directory brute-force run was seen.
+	DirBustingDone bool
 
 	// Tool preference tracking
 	SendRequestCalls   int  // total send_request uses (should be low)
@@ -440,10 +436,9 @@ type ScanState struct {
 	CookieAuthObserved bool
 
 	// New enrichment hooks
-	WAFDetected          bool
-	RedirectDetected     bool
-	DetectedTechs        map[string]bool // e.g. "php", "nodejs", "java"
-	SkillSuggestionFired bool            // first skill recommendation was delivered (advisory history; no longer a global off-switch)
+	WAFDetected      bool
+	RedirectDetected bool
+	DetectedTechs    map[string]bool // e.g. "php", "nodejs", "java"
 	// LoadedSkills records every SUCCESSFULLY loaded canonical skill with the
 	// request context, replacing the old blind SkillsLoaded counter (which
 	// incremented on every read_skill call — failures and duplicates
@@ -1305,7 +1300,6 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 			if endpoint != "" {
 				state.InjectionEndpoints[endpoint] = true
 			}
-			state.InjectionTested = true
 		}
 
 		// Record the exact endpoint × class pairs represented by this request.
@@ -1328,7 +1322,6 @@ func hookWorkTracker(state *ScanState, args map[string]string) HookResult {
 			if endpoint != "" {
 				state.AccessControlEndpoints[endpoint] = true
 			}
-			state.AccessControlTested = true
 			markEndpointClassCoverage(state, endpoint, "idor")
 		}
 
@@ -1764,13 +1757,11 @@ func markEndpointClassCoverage(state *ScanState, endpoint, class string) {
 			state.InjectionEndpoints = make(map[string]bool)
 		}
 		state.InjectionEndpoints[endpoint] = true
-		state.InjectionTested = true
 	case "idor":
 		if state.AccessControlEndpoints == nil {
 			state.AccessControlEndpoints = make(map[string]bool)
 		}
 		state.AccessControlEndpoints[endpoint] = true
-		state.AccessControlTested = true
 	}
 }
 
@@ -4048,7 +4039,6 @@ func hookAutoSkillSuggester(state *ScanState, args map[string]string) HookResult
 		// Mark suggested only when the recommendation verifiably reached the
 		// model. A dropped directive leaves every suggestion eligible again.
 		OnDelivered: func(s *ScanState) {
-			s.SkillSuggestionFired = true
 			for _, rec := range pending {
 				s.SkillSuggestionsSent[rec.Skill] = true
 			}
@@ -4155,29 +4145,6 @@ func hookPlanner(state *ScanState, args map[string]string) HookResult {
 		}
 	}
 	return HookResult{}
-}
-
-// observedEndpointsForPlanning turns the request tracker into a deterministic,
-// bounded provisional attack surface. The tracker contains only endpoints that
-// were actually exercised, so this never invents routes or trusts fixture
-// metadata. Sorting prevents map iteration order from changing the plan/prompt
-// between otherwise identical runs.
-func observedEndpointsForPlanning(observed map[string]bool, limit int) []string {
-	if limit <= 0 || len(observed) == 0 {
-		return nil
-	}
-	endpoints := make([]string, 0, minInt(limit, len(observed)))
-	for endpoint, seen := range observed {
-		endpoint = strings.TrimSpace(endpoint)
-		if seen && endpoint != "" {
-			endpoints = append(endpoints, endpoint)
-		}
-	}
-	sort.Strings(endpoints)
-	if len(endpoints) > limit {
-		endpoints = endpoints[:limit]
-	}
-	return endpoints
 }
 
 // reconcilePlan marks a plan's tasks completed when their vuln class shows

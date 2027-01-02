@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -455,20 +454,6 @@ func TestHookPlannerWaitsForEndpointInventory(t *testing.T) {
 	}
 	if !strings.Contains(result.Nudge, "Endpoint Inventory") {
 		t.Fatalf("planner should request a grounded route inventory: %q", result.Nudge)
-	}
-}
-
-func TestObservedEndpointsForPlanningIsSortedAndBounded(t *testing.T) {
-	observed := map[string]bool{
-		"example.test/z":  true,
-		"example.test/a":  true,
-		"example.test/m":  true,
-		"example.test/no": false,
-	}
-	got := observedEndpointsForPlanning(observed, 2)
-	want := []string{"example.test/a", "example.test/m"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("observed endpoints = %v, want %v", got, want)
 	}
 }
 

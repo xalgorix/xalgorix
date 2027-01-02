@@ -21,9 +21,6 @@ func TestCoverageStoreSharesExactPairsConcurrently(t *testing.T) {
 	if !store.Has("example.test/api/users", "sqli") {
 		t.Fatal("recorded endpoint/class pair is missing")
 	}
-	if !store.HasEndpoint("example.test/api/users") {
-		t.Fatal("recorded endpoint should have matrix evidence")
-	}
 	if store.Has("example.test/api/users", "xss") {
 		t.Fatal("coverage for one class must not imply another class")
 	}

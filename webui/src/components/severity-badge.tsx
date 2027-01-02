@@ -42,20 +42,3 @@ export function SeverityBadge({
   );
 }
 
-/** A dot and the word, for legends and dense lists. */
-export function SeverityDot({
-  severity,
-  className,
-}: {
-  severity?: string;
-  className?: string;
-}) {
-  const { t } = useI18n();
-  const sev = normalizeSeverity(severity);
-  return (
-    <span className={cn("inline-flex items-center gap-2 whitespace-nowrap text-[13px]", className)}>
-      <span aria-hidden="true" className={cn("size-1.5 rounded-full", SEVERITY_SOLID[sev])} />
-      {t(`severity.${sev}`)}
-    </span>
-  );
-}

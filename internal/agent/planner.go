@@ -199,16 +199,6 @@ func (p *Plan) Get(id string) *Task {
 	return p.index[id]
 }
 
-// SetStatus transitions a task and returns the task (or nil if not found).
-func (p *Plan) SetStatus(id string, status TaskStatus) *Task {
-	t := p.Get(id)
-	if t == nil {
-		return nil
-	}
-	t.Status = status
-	return t
-}
-
 // Counts returns aggregate status counts for the plan.
 func (p *Plan) Counts() (pending, active, completed, skipped int) {
 	if p == nil {
@@ -365,7 +355,6 @@ func (p *Plan) dependenciesSatisfied(t *Task) bool {
 type CoverageGap struct {
 	VulnClass string
 	Endpoint  string
-	Reason    string
 }
 
 // requiredCoverageClasses is the single contract shared by gap detection and
@@ -418,7 +407,7 @@ func CoverageGaps(state *ScanState, discoveredEndpoints []string) []CoverageGap 
 	if len(discoveredEndpoints) == 0 {
 		for _, class := range classes {
 			if !state.VulnClassesTested[class] {
-				gaps = append(gaps, CoverageGap{VulnClass: class, Endpoint: "", Reason: fmt.Sprintf("vuln class %q not tested on any endpoint yet", class)})
+				gaps = append(gaps, CoverageGap{VulnClass: class})
 			}
 		}
 		return gaps
@@ -433,11 +422,7 @@ func CoverageGaps(state *ScanState, discoveredEndpoints []string) []CoverageGap 
 				continue
 			}
 			if !endpointTestedForClass(state, ep, class) {
-				gaps = append(gaps, CoverageGap{
-					VulnClass: class,
-					Endpoint:  ep,
-					Reason:    fmt.Sprintf("endpoint %q not tested for %s", ep, class),
-				})
+				gaps = append(gaps, CoverageGap{VulnClass: class, Endpoint: ep})
 			}
 		}
 	}
@@ -925,28 +910,9 @@ func FormatGaps(gaps []CoverageGap) string {
 	return sb.String()
 }
 
-// AutoPlan builds a coverage-grounded plan from the seeded attack surface and
-// the methodology, without needing the LLM to call build_plan. It is the
-// fallback when the operator supplied an OpenAPI/HAR/Postman context (so the
-// engine already knows the real endpoints) or when recon has surfaced
-// endpoints via notes. Tasks are grouped per vuln class across endpoints to
-// keep the graph tractable.
-//
-// endpoints may be empty (pure black-box): the plan then covers the methodology
-// phases as whole-target tasks, which the model refines once it discovers
-// surface. detectedTechs nudges the tech-specific classes (e.g. java → ssti).
-//
-// AutoPlan is the FULL-methodology entry (no phase restriction); the
-// phase-scoped variant is AutoPlanFromState, which consults
-// state.AllowedPhases and derives bounded technical prerequisites.
-func AutoPlan(endpoints []string, detectedTechs map[string]bool) *Plan {
-	return buildEnginePlan(nil, endpoints, detectedTechs, phaseScopeFor(nil))
-}
-
 // buildEnginePlan is the single engine plan constructor. scope carries the
-// operator's phase selection (empty = full methodology). state may be nil
-// (bare AutoPlan): the applicability layer and target-level obligations then
-// contribute nothing, exactly like the historical AutoPlan behavior.
+// operator's phase selection (empty = full methodology). state may be nil:
+// the applicability layer and target-level obligations then contribute nothing.
 //
 // Phase 20 (exploit verification) and Phase 22 (final report) are deliberately
 // NOT plan tasks: verification is performed inline by the deterministic

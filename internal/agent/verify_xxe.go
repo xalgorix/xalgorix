@@ -541,20 +541,6 @@ func looksLikeXXEBlockMessage(value string) bool {
 	return false
 }
 
-// xxeLeakVerdict confirms XXE when the probe response reveals local-file content
-// that the benign baseline did not — proof the parser resolved the external
-// SYSTEM entity. A baseline that already shows the markers is rejected (the
-// content is not controlled by the entity).
-func xxeLeakVerdict(baseline, probe, file string) (confirmed bool, note string) {
-	if looksLikeFileLeak(baseline, file) {
-		return false, "the benign baseline ALREADY contains the file-content markers, so the response is not controlled by the external entity — not a proven XXE (pick a target file whose content is not already on the page)."
-	}
-	if looksLikeFileLeak(probe, file) {
-		return true, "the file content appeared only on the external-entity payload and not on the benign baseline — the parser resolved a SYSTEM file:// entity (classic in-band XXE)."
-	}
-	return false, "the XXE payload did not return recognizable file content — external entities may be disabled (safe), the entity may be resolved out-of-band only (use verify_oob with an http(s):// entity for blind XXE), or the endpoint may want a different Content-Type (try text/xml) or XML shape."
-}
-
 // passwdLineRe extracts complete /etc/passwd-style lines. Comparing the
 // normalized line set across repeated probes prevents a stable-looking verdict
 // from two different error pages that happen to contain passwd-shaped text.

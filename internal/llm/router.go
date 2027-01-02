@@ -33,17 +33,6 @@ func NewRouter(catalog *providers.Service, keys *KeyStore) *Router {
 	}
 }
 
-// WithModel returns a copy of the Router configured for a specific
-// model string. This is used when the resolver needs to route a
-// specific model rather than the default from config.
-func (r *Router) WithModel(model string) *Router {
-	return &Router{
-		catalog:  r.catalog,
-		keys:     r.keys,
-		modelCfg: model,
-	}
-}
-
 // RouteResult contains the resolution details for display/debugging.
 type RouteResult struct {
 	ProviderID  string `json:"provider_id"`

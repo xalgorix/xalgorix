@@ -204,19 +204,14 @@ func (h *HAR) InScopeEndpoints(targetHost string) []EndpointInfo {
 	if i := strings.IndexByte(targetHost, '/'); i >= 0 {
 		targetHost = targetHost[:i]
 	}
-	if h2, _, err := splitHostPort(targetHost); err == nil {
-		targetHost = h2
-	}
+	targetHost = stripPort(targetHost)
 	all := h.Endpoints()
 	if targetHost == "" {
 		return all
 	}
 	out := make([]EndpointInfo, 0, len(all))
 	for _, e := range all {
-		host := strings.ToLower(e.Host)
-		if hh, _, err := splitHostPort(host); err == nil {
-			host = hh
-		}
+		host := stripPort(strings.ToLower(e.Host))
 		if host == targetHost || strings.HasSuffix(host, "."+targetHost) {
 			out = append(out, e)
 		}
@@ -262,12 +257,11 @@ func topLevelJSONKeys(pd *PostData) []string {
 	return keys
 }
 
-// splitHostPort is net.SplitHostPort with a nil-safe wrapper that returns the
-// host unchanged when there is no port.
-func splitHostPort(hostport string) (host, port string, err error) {
-	if !strings.Contains(hostport, ":") {
-		return hostport, "", nil
+// stripPort drops everything from the last colon of a host:port pair. A host
+// without a colon is returned unchanged.
+func stripPort(hostport string) string {
+	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
+		return hostport[:i]
 	}
-	i := strings.LastIndexByte(hostport, ':')
-	return hostport[:i], hostport[i+1:], nil
+	return hostport
 }

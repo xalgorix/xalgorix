@@ -66,7 +66,7 @@ func NewLimited(stdoutMax, stderrMax int) (stdout, stderr *LimitedBuffer) {
 // Write always reports len(p) as the number of bytes "written" so that
 // io.Copy and friends do not error out.
 //
-// Write is safe to call concurrently with other Write/Bytes/Len/Truncated
+// Write is safe to call concurrently with other Write/String/Len/Truncated
 // calls on the same buffer.
 func (b *LimitedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
@@ -100,21 +100,6 @@ func (b *LimitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Bytes returns a defensive copy of the bytes captured so far. Mutating the
-// returned slice does not affect the buffer.
-func (b *LimitedBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	src := b.buf.Bytes()
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]byte, len(src))
-	copy(out, src)
-	return out
-}
-
 // String returns the captured bytes as a string. It is primarily intended for
 // tests and structured logging.
 func (b *LimitedBuffer) String() string {
@@ -128,16 +113,6 @@ func (b *LimitedBuffer) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Len()
-}
-
-// Limit returns the configured byte ceiling.
-func (b *LimitedBuffer) Limit() int {
-	// limit is set at construction time and never mutated; no lock needed,
-	// but we take it anyway to keep the API consistent and avoid surprising
-	// future maintainers who add reconfiguration.
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.limit
 }
 
 // Truncated reports whether at least one byte has been dropped because of the

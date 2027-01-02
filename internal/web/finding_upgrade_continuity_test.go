@@ -70,7 +70,7 @@ func TestRotatedUpgradeReceiptRepairsPhysicalAndExactSnapshots(t *testing.T) {
 	if len(rec.Vulns) != 2 || rec.Vulns[0].Replaces == nil {
 		t.Fatal("physical recovery lost the rotated upgrade receipt")
 	}
-	_, recovered := s.findScanByInstanceID(exact.InstanceID)
+	recovered := s.findScanByInstanceID(exact.InstanceID)
 	if recovered == nil || len(recovered.Vulns) != 2 || recovered.Vulns[0].Replaces == nil {
 		t.Fatal("exact snapshot retained the candidate after journal recovery")
 	}

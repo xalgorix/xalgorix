@@ -60,7 +60,7 @@ func TestUpstreamWaitHasOneRequestPerAgentAttempt(t *testing.T) {
 			if got := requests.Load(); got != 1 {
 				t.Fatalf("requests = %d, want 1", got)
 			}
-			if got := ClassifyError(err).Class; got == ErrorClassGeneric || got == ErrorClassAuth {
+			if got := ClassifyErrorString(err.Error()).Class; got == ErrorClassGeneric || got == ErrorClassAuth {
 				t.Fatalf("lost upstream wait class: %s (%s)", got, strings.TrimSpace(err.Error()))
 			}
 		})

@@ -288,11 +288,9 @@ type Config struct {
 	NativeToolCalls bool
 
 	// Runtime settings
-	RuntimeBackend string // XALGORIX_RUNTIME_BACKEND — always "native"
 	Workspace      string // XALGORIX_WORKSPACE — workspace root dir
 	DataDir        string // Active per-installation data root. Defaults to ~/.xalgorix/data/. Override via XALGORIX_DATA_DIR.
 	WorkspaceRoot  string // Resolution root used by Filesystem_Tools when no Scan_Context.ScanDir is in effect. Equals DataDir.
-	legacyCWD      string // Captured os.Getwd() at config load time. Used only by the migration warning.
 	DisableBrowser bool   // XALGORIX_DISABLE_BROWSER
 	MaxIterations  int    // XALGORIX_MAX_ITERATIONS — 0 = unlimited
 	MinIterations  int    // XALGORIX_MIN_ITERATIONS — minimum testing floor (default 50)
@@ -658,11 +656,9 @@ func load() *Config {
 		GeminiSafetyThreshold: envOr("XALGORIX_GEMINI_SAFETY", "BLOCK_NONE"),
 
 		// Runtime
-		RuntimeBackend:          "native", // Always native in Go version
 		Workspace:               workspace,
 		DataDir:                 dataDir,
 		WorkspaceRoot:           dataDir,
-		legacyCWD:               cwd,
 		DisableBrowser:          envOrBool("XALGORIX_DISABLE_BROWSER", false),
 		MaxIterations:           envOrInt("XALGORIX_MAX_ITERATIONS", 0),
 		MinIterations:           envOrInt("XALGORIX_MIN_ITERATIONS", 50),
@@ -883,34 +879,6 @@ func (c *Config) providerAllowsNoAuth() bool {
 		}
 	}
 	return false
-}
-
-// CheckEnvFile checks whether the per-user configuration is ready for a scan.
-// It uses the same rules as Config.Validate, including profile-based and
-// credential-free local providers.
-func CheckEnvFile() error {
-	envPath := EnvFilePath()
-	if _, err := os.Stat(envPath); os.IsNotExist(err) {
-		return fmt.Errorf("configuration file not found: %s\n\nRun: xalgorix --setup", envPath)
-	} else if err != nil {
-		return fmt.Errorf("inspect configuration file: %w", err)
-	}
-
-	values, err := ReadEnvFile(envPath)
-	if err != nil {
-		return err
-	}
-	candidate := &Config{
-		DataDir:     "configured",
-		LLM:         values["XALGORIX_LLM"],
-		LLMProvider: values["XALGORIX_LLM_PROVIDER"],
-		APIKey:      values["XALGORIX_API_KEY"],
-		LLMProfile:  values["XALGORIX_LLM_PROFILE"],
-	}
-	if err := candidate.Validate(); err != nil {
-		return fmt.Errorf("configuration file %s is incomplete: %w\n\nRun: xalgorix --setup", envPath, err)
-	}
-	return nil
 }
 
 // resolveDataDir picks the active Data_Dir, canonicalizes it, and creates it

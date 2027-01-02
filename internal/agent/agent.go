@@ -359,14 +359,6 @@ func WithBenchmarkIsolation() AgentOption {
 	}
 }
 
-// withRateLimitBackoff overrides the progressive rate-limit backoff policy.
-// Used by tests to verify retry loops without sleeping real seconds.
-func withRateLimitBackoff(fn func(int) time.Duration) AgentOption {
-	return func(a *Agent) {
-		a.rateLimitBackoffFn = fn
-	}
-}
-
 // rateLimitBackoff calculates the progressive backoff interval for a 429 episode.
 // 15s (attempt 1) -> 30s (attempt 2) -> 60s (attempt 3+).
 func (a *Agent) rateLimitBackoff(consecutive int) time.Duration {
@@ -2877,8 +2869,8 @@ func (a *Agent) Stop() {
 		a.agentGraph.Stop()
 	}
 
-	// NOTE: Do NOT call terminal.KillAllProcesses() or browser.CleanupBrowser()
-	// here — those are GLOBAL operations that kill processes across ALL instances.
+	// NOTE: Do NOT call terminal.KillAllProcesses() here — it is a
+	// GLOBAL operation that kills processes across ALL instances.
 	// Per-instance cleanup is handled by sctx.Close() in sess.cleanup().
 	// The handleStop handler calls terminal.KillAllProcesses() directly for
 	// user-initiated "Stop All" operations.

@@ -193,7 +193,7 @@ func recordDOMMarkers(ctxID, nonce string, sentAsCode bool, xss, name, title str
 	}
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {
-			recordExecSignal(ctxID, ExecSignal{Kind: "dom:marker", Message: v, At: time.Now()})
+			recordExecSignal(ctxID, ExecSignal{Kind: "dom:marker", Message: v})
 		}
 	}
 }

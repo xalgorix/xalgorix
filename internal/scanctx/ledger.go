@@ -61,12 +61,6 @@ func NormalizeHypothesisStatus(s string) HypothesisStatus {
 	return HypothesisQueued
 }
 
-// Terminal reports whether a status is a settled outcome that the scheduler
-// should not normally re-open (proven/rejected/exhausted).
-func (s HypothesisStatus) Terminal() bool {
-	return s == HypothesisProven || s == HypothesisRejected || s == HypothesisExhausted
-}
-
 const (
 	maxEvidencePerHypothesis = 40   // keep memory/disk bounded (DoD)
 	maxEvidenceStringLen     = 4096 // request/response fields
@@ -171,7 +165,7 @@ func (h *Hypothesis) clone() Hypothesis {
 // the same *ScanContext), persists to <scanDir>/ledger.json via atomic writes,
 // and survives process restart/resume.
 //
-// It mirrors NoteStore's locking discipline: mutations serialize on mu, the
+// Mutations serialize on mu, the
 // on-disk snapshot is marshaled under mu, and the actual file write happens
 // outside mu (serialized by writeMu) so disk I/O never blocks readers.
 type LedgerStore struct {
@@ -184,7 +178,8 @@ type LedgerStore struct {
 
 	persistPath string
 
-	// writeMu serializes disk writes only; see NoteStore for rationale.
+	// writeMu serializes disk writes, so two concurrent mutations cannot
+	// interleave their snapshots on disk. It is held only for the write.
 	writeMu sync.Mutex
 }
 
@@ -198,7 +193,7 @@ func NewLedgerStore() *LedgerStore {
 
 // SetPersistPath configures disk persistence. An empty dir disables it.
 //
-// Path policy mirrors NoteStore: the path is dir + "/ledger.json" with no
+// Path policy: the path is dir + "/ledger.json" with no
 // user-supplied component, and in production dir is the per-scan ScanDir (an
 // Allow_List descendant by construction), so no sandbox.CheckResolve is needed
 // here (and cannot be called — sandbox imports scanctx).
@@ -524,65 +519,6 @@ func (ls *LedgerStore) Reset() {
 	ls.writeFile(data, path)
 }
 
-// Merge folds another ledger's hypotheses into this one (child -> parent
-// rollup), deduplicating by dedup key. Evidence from the source is appended to
-// the matching parent hypothesis; new hypotheses are inserted. Returns the
-// number of source hypotheses that resulted in an insert or an evidence merge.
-// Mirrors reporting.MergeVulnsToContext for the ledger.
-func (ls *LedgerStore) Merge(other *LedgerStore) int {
-	if other == nil || other == ls {
-		return 0
-	}
-	src := other.All()
-	merged := 0
-	for _, s := range src {
-		key := s.DedupKey
-		if key == "" {
-			key = dedupKey(s.VulnClass, s.Endpoint, s.Parameter, s.Role)
-		}
-		ls.mu.Lock()
-		if id, ok := ls.byDedup[key]; ok && ls.hyps[id] != nil {
-			dst := ls.hyps[id]
-			dst.mergeFrom(s)
-			// Advance status toward the more-settled/proven of the two.
-			if statusRank(s.Status) > statusRank(dst.Status) {
-				dst.Status = s.Status
-			}
-			if s.Confidence > dst.Confidence {
-				dst.Confidence = s.Confidence
-			}
-			for _, ev := range s.Evidence {
-				ls.evSeq++
-				ev.ID = fmt.Sprintf("EV-%d", ls.evSeq)
-				dst.Evidence = append(dst.Evidence, ev)
-			}
-			capEvidence(dst)
-			dst.UpdatedAt = time.Now().UTC()
-		} else {
-			ls.seq++
-			id := fmt.Sprintf("H-%d", ls.seq)
-			h := s
-			h.ID = id
-			h.DedupKey = key
-			// Re-ID evidence into this store's sequence.
-			for i := range h.Evidence {
-				ls.evSeq++
-				h.Evidence[i].ID = fmt.Sprintf("EV-%d", ls.evSeq)
-			}
-			ls.hyps[id] = &h
-			ls.order = append(ls.order, id)
-			ls.byDedup[key] = id
-		}
-		merged++
-		ls.mu.Unlock()
-	}
-	ls.mu.Lock()
-	data, path := ls.marshalLocked()
-	ls.mu.Unlock()
-	ls.writeFile(data, path)
-	return merged
-}
-
 // FormatForContext renders a compact, LLM-friendly view of the open work and
 // proven findings for injection into agent context. Empty when the ledger is
 // empty.
@@ -735,27 +671,6 @@ func (ls *LedgerStore) writeFile(data []byte, path string) {
 }
 
 // --- helpers ---
-
-// statusRank orders statuses by "settledness" for merge conflict resolution:
-// proven wins over everything; otherwise more-progressed states win.
-func statusRank(s HypothesisStatus) int {
-	switch s {
-	case HypothesisProven:
-		return 5
-	case HypothesisTesting:
-		return 3
-	case HypothesisBlocked:
-		return 2
-	case HypothesisExhausted:
-		return 2
-	case HypothesisRejected:
-		return 1
-	case HypothesisQueued:
-		return 0
-	default:
-		return 0
-	}
-}
 
 // mergeFrom copies non-empty scalar identity/metadata fields from src into h
 // without blanking existing values. It does not touch ID, DedupKey, status,

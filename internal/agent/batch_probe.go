@@ -312,10 +312,7 @@ func (a *Agent) batchProbeSSTIOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 	opB := randRange(211, 989)
 	product := strconv.Itoa(opA * opB)
 
-	baselineURL, e0 := withQueryParam(u, parameter, baseVal)
-	if e0 != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: "could not build baseline URL"}
-	}
+	baselineURL := withQueryParam(u, parameter, baseVal)
 	if stop := a.injectionRateGate(); stop != "" {
 		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
 	}
@@ -333,10 +330,7 @@ func (a *Agent) batchProbeSSTIOne(l *scanctx.LedgerStore, t batchProbeTarget) ba
 		if stop := a.injectionRateGate(); stop != "" {
 			return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
 		}
-		probeURL, e := withQueryParam(u, parameter, p.payload)
-		if e != nil {
-			continue
-		}
+		probeURL := withQueryParam(u, parameter, p.payload)
 		probeBody, probeReqLine, pErr := a.sendInjectionRequest(method, probeURL, "", "", headers)
 		if pErr != nil {
 			return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: fmt.Sprintf("%s probe failed: %v", p.family, pErr)}
@@ -465,10 +459,7 @@ func (a *Agent) batchProbeXSSScreenOne(l *scanctx.LedgerStore, t batchProbeTarge
 	if stop := a.injectionRateGate(); stop != "" {
 		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: stop}
 	}
-	probeURL, e := withQueryParam(u, parameter, rawMarker)
-	if e != nil {
-		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: "could not build probe URL"}
-	}
+	probeURL := withQueryParam(u, parameter, rawMarker)
 	body, _, pErr := a.sendInjectionRequest(method, probeURL, "", "", headers)
 	if pErr != nil {
 		return batchProbeOutcome{state: batchProbeError, parameter: parameter, endpoint: endpoint, note: fmt.Sprintf("probe request failed: %v", pErr)}

@@ -17,7 +17,7 @@ func (s *Server) scanRecordForSession(sess *scanSession) *ScanRecord {
 		return rec
 	}
 
-	existing, ok := s.loadScanRecordForDetail(sess.scanDir, detailEventTail)
+	existing, ok := s.loadScanRecordForDetail(sess.scanDir)
 	if !ok || existing == nil {
 		return rec
 	}

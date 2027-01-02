@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { WSEvent } from "@/types/api";
 
-export type WSStatus =
+type WSStatus =
   | "idle"
   | "connecting"
   | "connected"
@@ -38,7 +38,7 @@ interface WSState {
   disconnect: () => void;
 }
 
-export function parsedEventTimestampMs(timestamp?: string): number | undefined {
+function parsedEventTimestampMs(timestamp?: string): number | undefined {
   if (!timestamp) return undefined;
   const ms = Date.parse(timestamp);
   return Number.isFinite(ms) ? ms : undefined;

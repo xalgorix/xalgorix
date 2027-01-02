@@ -9,15 +9,6 @@
 // (today it is unused).
 package providers
 
-import "errors"
-
-// ErrNotFound is returned by Service.Get callers when the
-// requested id is not in the compiled-in catalog. Service.Get
-// itself signals this case via its (Entry, false, nil) tuple; the
-// sentinel is exported so other packages can errors.Is on the
-// "not found" condition when they wrap the lookup.
-var ErrNotFound = errors.New("provider not found")
-
 // ErrUpstream preserves the v4.4.21 typed error shape for any
 // future remote-fetch use case. Today it is unused — kept so
 // downstream packages that errors.As against it continue to

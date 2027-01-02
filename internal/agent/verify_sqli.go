@@ -353,13 +353,13 @@ func (a *Agent) injectionRateGate() string {
 	return ""
 }
 
-// withQueryParam returns rawURL with the query parameter set to value.
-func withQueryParam(u *url.URL, param, value string) (string, error) {
+// withQueryParam returns u with the query parameter set to value.
+func withQueryParam(u *url.URL, param, value string) string {
 	cp := *u
 	q := cp.Query()
 	q.Set(param, value)
 	cp.RawQuery = q.Encode()
-	return cp.String(), nil
+	return cp.String()
 }
 
 // baseURLOf returns scheme://host for a parsed URL.

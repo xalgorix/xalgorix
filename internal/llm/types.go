@@ -119,35 +119,10 @@ func NewFixedResolver(ep Endpoint) Resolver {
 // Validates: Requirement 11.2.
 type Option func(*Client)
 
-// WithResolver wires a Resolver onto the Client. The resolver is
-// stored on the Client but not yet consulted by doChat / ChatStream
-// — Wave D (task 4.2) replaces the inline endpoint dispatch with a
-// call into this resolver.
-//
-// Validates: Requirement 11.2.
+// WithResolver makes the Client ask r for the outbound Endpoint of each
+// request.
 func WithResolver(r Resolver) Option {
 	return func(c *Client) {
 		c.resolver = r
-	}
-}
-
-// WithHTTPClient overrides the *http.Client the LLM client uses for
-// outbound chat / stream requests. The default is a 10-minute
-// http.Client constructed inside NewClient; tests inject a stub
-// transport here to assert the outbound request shape (URL,
-// Authorization header, body) without standing up a fake server.
-//
-// Production callers do not need this — the default client honors
-// the configured request timeout and shares connections through the
-// global http.DefaultTransport. The option exists primarily so the
-// per-scan integration test in internal/web can intercept the agent's
-// LLM traffic with a roundtripper.
-//
-// Validates: B1 (per-scan provider_profile traffic routing test seam).
-func WithHTTPClient(httpClient *http.Client) Option {
-	return func(c *Client) {
-		if httpClient != nil {
-			c.httpClient = httpClient
-		}
 	}
 }

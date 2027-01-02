@@ -824,77 +824,6 @@ type queueProgress struct {
 	WildcardSubIndex      int
 }
 
-// dashboardRoutes lists every URL pattern the dashboard mux
-// registers in NewServer.Start. It exists primarily as a test
-// surface so that the test in internal/web asserting
-// `/oauth/callback` is NOT mounted on the dashboard mux (R13.3)
-// has a single source of truth to consult — without it, that
-// invariant would have to be re-derived from the call sites in
-// Start every time the route surface changes.
-//
-// The slice is updated in lockstep with the mux.HandleFunc /
-// mux.Handle calls inside Server.Start; if a route is added or
-// removed there, the slice should be updated to match.
-//
-// Validates: Requirement 13.3 ("never registers `/oauth/callback`
-// on the dashboard mux"), Requirement 15.2 (existing routes
-// preserved unchanged).
-var dashboardRoutes = []string{
-	// Static + WebSocket roots (registered as catch-all and "/ws").
-	"/",
-	"/ws",
-
-	// Existing scan / status / report / settings surface.
-	"/api/scan",
-	"/api/stop",
-	"/api/restart",
-	"/api/status",
-	"/api/findings/summary",
-	"/api/findings",
-	"/api/legacy-import/status",
-	"/api/scans",
-	"/api/scans/",
-	"/api/data-dirs/",
-	"/api/schedules",
-	"/api/schedules/",
-	"/api/upload-targets",
-	"/api/upload-instructions",
-	"/api/upload-logo",
-	"/api/upload-context",
-	"/api/upload-source",
-	"/uploads/logos/",
-	"/api/report/",
-	"/api/settings/rate-limit",
-	"/api/settings/agentmail",
-	"/api/settings/llm",
-	"/api/settings/llm/keys",
-	"/api/settings/llm/test-route",
-	"/api/settings/environment",
-	"/api/queue/status",
-	"/api/queue/resume",
-	"/api/queue/clear",
-	"/api/version",
-	"/api/stop-notify",
-	"/api/instances",
-	"/api/instances/",
-	"/api/egress",
-	"/api/chat",
-
-	// Dashboard auth (login/logout/status). Distinct from the new
-	// /api/auth/profiles namespace below.
-	"/api/auth/login",
-	"/api/auth/logout",
-	"/api/auth/status",
-
-	// Provider catalog (read-only) + auth profile routes.
-	"/api/providers",
-	"/api/auth/profiles",
-	"/api/auth/profiles/api-key",
-	"/api/auth/profiles/oauth/start",
-	"/api/auth/profiles/oauth/complete",
-	"/api/auth/profiles/",
-}
-
 // Server is the web UI server.
 type Server struct {
 	cfg             *config.Config
@@ -1413,8 +1342,8 @@ func (s *Server) Start() error {
 	// per flow start (R13.1, R13.3). Putting the callback on the
 	// dashboard mux would expose it to CSRF and to any long-lived
 	// network exposure the operator chooses; the per-flow listener
-	// avoids both. The dashboardRoutes slice below is consulted in
-	// tests to assert this invariant continues to hold.
+	// avoids both. The tests keep a list of every pattern
+	// (dashboardRoutes) to assert this continues to hold.
 	//
 	// Multi-method routes are dispatched by HTTP method via small
 	// adapters; each downstream handler still validates its own
@@ -2768,7 +2697,7 @@ func (s *Server) handleInstanceAction(w http.ResponseWriter, r *http.Request) {
 		// An evicted or post-restart terminal run remains readable only when its
 		// persisted immutable InstanceID exactly equals the requested value.
 		// Active persisted records without a live instance are uncertainty.
-		_, rec := s.findScanByInstanceID(instanceID)
+		rec := s.findScanByInstanceID(instanceID)
 		if rec == nil || !isTerminalScanStatus(rec.Status) {
 			http.Error(w, "instance not found", http.StatusNotFound)
 			return
@@ -3724,7 +3653,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(summaries, func(i, j int) bool {
 			return summaries[i].rec.StartedAt > summaries[j].rec.StartedAt
 		})
-		rec, ok := s.loadScanRecordForDetail(summaries[0].dir, detailEventTail)
+		rec, ok := s.loadScanRecordForDetail(summaries[0].dir)
 		if !ok || rec == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`null`))
@@ -3829,7 +3758,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		s.instancesMu.RUnlock()
 		if rec := s.scanRecordFromInstance(inst); rec != nil {
 			if dir, ok := s.resolveScanDirByIDFrom(scanID, summaries); ok {
-				if persisted, ok2 := s.loadScanRecordForDetail(dir, detailEventTail); ok2 && persisted != nil {
+				if persisted, ok2 := s.loadScanRecordForDetail(dir); ok2 && persisted != nil {
 					s.applyInstanceSnapshot(persisted, true)
 					s.attachWildcardSubScansForDetail(persisted, summaries)
 					finalizeScanRecordForResponse(persisted)
@@ -3859,7 +3788,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "scan not found", http.StatusNotFound)
 		return
 	}
-	rec, ok := s.loadScanRecordForDetail(dir, detailEventTail)
+	rec, ok := s.loadScanRecordForDetail(dir)
 	if !ok || rec == nil {
 		http.Error(w, "scan not found", http.StatusNotFound)
 		return

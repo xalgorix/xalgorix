@@ -123,7 +123,7 @@ func TestUnknownShortIDCannotReadOrMutateAnotherScan(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("unknown alias deleted vulnerability: code=%d body=%s", rr.Code, rr.Body.String())
 	}
-	_, rec := s.findScanByInstanceID("a52be226")
+	rec := s.findScanByInstanceID("a52be226")
 	if rec == nil || len(rec.Vulns) != 1 {
 		t.Fatalf("owned record was mutated through unknown alias: %#v", rec)
 	}
@@ -190,7 +190,7 @@ func TestDuplicatePersistedInstanceIDIsNeverAuthoritative(t *testing.T) {
 	if s.instances["duplicate-run"] != nil {
 		t.Fatal("ambiguous persisted ownership was rebuilt as a live exact instance")
 	}
-	if _, rec := s.findScanByInstanceID("duplicate-run"); rec != nil {
+	if rec := s.findScanByInstanceID("duplicate-run"); rec != nil {
 		t.Fatalf("ambiguous persisted ownership resolved to %#v", rec)
 	}
 	if status, reserved := s.reserveDispatchID("duplicate-run"); reserved || status != "conflict" {

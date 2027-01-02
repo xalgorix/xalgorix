@@ -32,7 +32,7 @@ export interface PaginationProps {
  *
  * Example for current=6, total=99: [1, "ellipsis", 5, 6, 7, "ellipsis", 99].
  */
-export function buildPageItems(
+function buildPageItems(
   current: number,
   totalPages: number,
 ): Array<number | "ellipsis"> {
@@ -213,5 +213,3 @@ export function Pagination({
     </div>
   );
 }
-
-export default Pagination;

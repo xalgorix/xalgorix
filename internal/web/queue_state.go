@@ -269,15 +269,6 @@ func (s *Server) loadQueueStateEntry(path string) (queueStateEntry, error) {
 	return queueStateEntry{state: &state, path: path, modTime: modTime}, nil
 }
 
-// loadQueueState loads queue state from disk if exists
-func (s *Server) loadQueueState() *QueueState {
-	entries := s.validQueueStateEntries(false)
-	if len(entries) == 0 {
-		return nil
-	}
-	return entries[0].state
-}
-
 func (s *Server) validQueueStateEntries(clearInvalid bool) []queueStateEntry {
 	paths := s.queueStatePaths()
 	if len(paths) == 0 {

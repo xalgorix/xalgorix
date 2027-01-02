@@ -34,14 +34,6 @@ type ClassifiedError struct {
 	Message string
 }
 
-// ClassifyError inspects an LLM error and classifies it.
-func ClassifyError(err error) ClassifiedError {
-	if err == nil {
-		return ClassifiedError{Class: ErrorClassGeneric}
-	}
-	return ClassifyErrorString(err.Error())
-}
-
 // ClassifyErrorString classifies an error string from an LLM call.
 func ClassifyErrorString(rawErr string) ClassifiedError {
 	errStr := strings.ToLower(rawErr)

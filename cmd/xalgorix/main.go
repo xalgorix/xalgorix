@@ -302,7 +302,7 @@ func main() {
 	}
 
 	// Default to CLI mode (no TUI)
-	tui.RunCLI(cfg, args.targets, args.instruction, codeScan)
+	tui.RunCLI(version, cfg, args.targets, args.instruction, codeScan)
 }
 
 // initProxy sets up outbound proxy routing. It must run before any outbound

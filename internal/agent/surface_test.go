@@ -228,11 +228,8 @@ func TestSpecialistSplit_BusinessLaneSurvivesSingleIdentity(t *testing.T) {
 	}
 	// authzIdentities with two identities would re-include authz-logic; the
 	// business lane is never identity-gated.
-	if VulnClassesForSpecialist("business-logic") == nil {
-		t.Fatal("registry must own business-logic classes")
-	}
-	if got := VulnClassSpecialist("race-conditions"); got != "business-logic" {
-		t.Fatalf("race-conditions must belong to the business-logic lane, got %q", got)
+	if def, ok := LookupVulnClass("race-conditions"); !ok || def.Specialist != "business-logic" {
+		t.Fatalf("race-conditions must belong to the business-logic lane, got %q", def.Specialist)
 	}
 }
 

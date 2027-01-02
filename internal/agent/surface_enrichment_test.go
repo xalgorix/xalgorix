@@ -658,7 +658,7 @@ func TestLaneSkillGate_ActiveLanesRequireTheirSkills(t *testing.T) {
 	if state.LoadedSkills == nil {
 		state.LoadedSkills = map[string]*LoadedSkillInfo{}
 	}
-	state.LoadedSkills[graphqlSkill] = &LoadedSkillInfo{Name: graphqlSkill}
+	state.LoadedSkills[graphqlSkill] = &LoadedSkillInfo{}
 	r = hookLaneSkillGate(state, nil)
 	if len(r.Directives) != 1 {
 		t.Fatalf("with GraphQL loaded, the gate must follow the next lane, got %+v", r.Directives)
@@ -670,7 +670,7 @@ func TestLaneSkillGate_ActiveLanesRequireTheirSkills(t *testing.T) {
 	if !strings.Contains(r.Directives[0].Content, raceSkill) {
 		t.Fatalf("the next lane must demand the race skill, got %q", r.Directives[0].Content)
 	}
-	state.LoadedSkills[raceSkill] = &LoadedSkillInfo{Name: raceSkill}
+	state.LoadedSkills[raceSkill] = &LoadedSkillInfo{}
 	if r = hookLaneSkillGate(state, nil); len(r.Directives) != 0 {
 		t.Fatalf("with both lane skills loaded the gate must stay quiet, got %+v", r.Directives)
 	}

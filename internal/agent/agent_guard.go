@@ -89,7 +89,6 @@ func (a *Agent) syncPassiveReconGuardState() {
 	if a.state == nil {
 		return
 	}
-	a.state.PassiveReconGuardActive = a.passiveReconGuardActive
 	a.state.PassiveReconGuardDone = a.passiveReconGuardDone
 	a.state.PassiveReconSourceKeys = a.passiveReconSourceKeys
 	a.state.PassiveReconPassiveLookups = a.passiveReconPassiveLookups

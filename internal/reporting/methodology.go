@@ -6,19 +6,6 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/methodology"
 )
 
-// MethodologyPhaseNames maps each phase number in the Xalgorix 22-phase
-// methodology to its display name. It is DERIVED from the canonical
-// internal/methodology registry - the single phase-definition source shared
-// by the agent planner, the report generators, and the web layer - so this
-// map can never drift from it. It remains exported for existing consumers.
-var MethodologyPhaseNames = func() map[int]string {
-	m := make(map[int]string, methodology.PhaseCount)
-	for _, p := range methodology.Phases {
-		m[p.ID] = p.Name
-	}
-	return m
-}()
-
 // MethodologyRow is one rendered methodology-phase row: the phase number,
 // canonical name, derived disposition status, and (for non-completed states)
 // the auditable reason.

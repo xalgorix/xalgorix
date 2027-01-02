@@ -59,7 +59,7 @@ func TestLoadScanRecordForDetail_TailsEventsAndCountsTotal(t *testing.T) {
 	if !ok {
 		t.Fatal("could not resolve scan dir")
 	}
-	rec, ok := s.loadScanRecordForDetail(dir, detailEventTail)
+	rec, ok := s.loadScanRecordForDetail(dir)
 	if !ok || rec == nil {
 		t.Fatal("loadScanRecordForDetail failed")
 	}
@@ -95,7 +95,7 @@ func TestLoadScanRecordForDetail_SmallScanNotTruncated(t *testing.T) {
 		Events: makeEvents(5),
 	})
 	dir, _ := s.resolveScanDirByID("small.com_x")
-	rec, ok := s.loadScanRecordForDetail(dir, detailEventTail)
+	rec, ok := s.loadScanRecordForDetail(dir)
 	if !ok {
 		t.Fatal("load failed")
 	}
@@ -273,7 +273,7 @@ func TestLoadScanRecordForDetail_UsesSidecarFastPath(t *testing.T) {
 	now := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(filepath.Join(dir, scanMetaFile), now, now)
 
-	rec, ok := s.loadScanRecordForDetail(dir, detailEventTail)
+	rec, ok := s.loadScanRecordForDetail(dir)
 	if !ok {
 		t.Fatal("load failed")
 	}
@@ -299,7 +299,7 @@ func TestReadScanDetailMeta_IgnoresStaleSidecar(t *testing.T) {
 		t.Fatal("stale sidecar (older than scan.json) must be ignored")
 	}
 	// The detail loader should then rebuild from scan.json and refresh the sidecar.
-	rec, ok := s.loadScanRecordForDetail(dir, detailEventTail)
+	rec, ok := s.loadScanRecordForDetail(dir)
 	if !ok || rec.EventsTotal != 50 {
 		t.Fatalf("rebuild from scan.json failed: ok=%v total=%d", ok, rec.EventsTotal)
 	}

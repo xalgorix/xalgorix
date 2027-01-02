@@ -19,10 +19,6 @@ export const LANGUAGES: { code: LanguageCode; label: string; nativeLabel: string
 
 export const DEFAULT_LANGUAGE: LanguageCode = "en";
 
-export function isLanguageCode(value: string | null | undefined): value is LanguageCode {
-  return value === "en" || value === "zh-CN";
-}
-
 // Normalize a raw code/name (e.g. from the backend or localStorage) to a
 // supported LanguageCode, falling back to English for anything unknown.
 export function normalizeLanguage(raw: string | null | undefined): LanguageCode {
@@ -158,7 +154,6 @@ const en: Dict = {
   "route.reload": "Reload page",
 
   // States
-  "states.noData": "No data",
 
   // Reports page
   "reports.title": "Reports",
@@ -166,7 +161,6 @@ const en: Dict = {
   "reports.searchPlaceholder": "Search by target or scan ID",
   "reports.emptyTitle": "No reports yet",
   "reports.emptyDescription": "Run a scan, and its report is ready here.",
-  "reports.confirmDelete": "Permanently delete this report and scan record?",
 
   // Overview page
   "overview.title": "Overview",
@@ -175,17 +169,13 @@ const en: Dict = {
   "overview.systemHealth": "System",
   "overview.criticalFindings": "Needs attention",
   "overview.findingMix": "Findings by severity",
-  "overview.operations": "Operations",
-  "overview.latestScan": "Latest scan",
 
   // Findings page
   "findings.title": "Findings",
-  "findings.allSeverities": "All severities",
 
   // Scans page
   "scans.title": "Scans",
   "scans.subtitle": "Every scan on this machine, newest first.",
-  "scans.allStatuses": "All statuses",
   "scans.col.findings": "Findings",
   "scans.col.tokens": "Tokens",
   "scans.col.started": "Started",
@@ -193,9 +183,7 @@ const en: Dict = {
   "scans.col.actions": "Actions",
 
   // New Scan page
-  "newScan.back": "Back",
   "newScan.heading": "New scan",
-  "newScan.section.targets": "Targets",
   "newScan.label.targets": "Targets",
   "newScan.label.displayName": "Name (optional)",
   "newScan.section.securityContext": "API description or recording",
@@ -227,15 +215,6 @@ const en: Dict = {
   "schedules.label.interval": "How often",
   "schedules.label.runAt": "Time",
   "schedules.label.timezone": "Time zone",
-  "schedules.label.targets": "Targets *",
-  "schedules.label.scanMode": "Scan Mode",
-  "schedules.label.providerProfile": "Provider profile",
-  "schedules.label.reconAccess": "Recon Access",
-  "schedules.label.testingAccess": "Testing Access",
-  "schedules.label.modelOverride": "Model override",
-  "schedules.label.severityFilter": "Severity filter",
-  "schedules.label.companyName": "Branding Company Name",
-  "schedules.label.brandLogo": "Target Brand Logo",
   "schedules.saving": "Saving…",
   "schedules.saveSchedule": "Save schedule",
   "schedules.runNow": "Run now",
@@ -245,10 +224,8 @@ const en: Dict = {
   // Instances page
   "instances.title": "Instances",
   "instances.subtitle": "What this machine is working on, and how much room it has.",
-  "instances.allStatuses": "All statuses",
   "instances.allModes": "All modes",
   "instances.emptyTitle": "No instances match",
-  "instances.emptyDescription": "Adjust the search or filters to see more.",
   "instances.loadError": "Couldn't load the instances",
 
   // Integrations page
@@ -281,14 +258,6 @@ const en: Dict = {
   "scanDetail.wildcardCoverage": "Subdomains",
   "scanDetail.tab.tokens": "Tokens",
   // Token usage tab
-  "scanDetail.token.total": "Total token usage",
-  "scanDetail.token.requests": "LLM requests",
-  "scanDetail.token.agents": "Token usage by agent",
-  "scanDetail.token.context": "Context growth",
-  "scanDetail.token.contextHint": "Prompt tokens per LLM request over the scan. A steadily rising line is accumulated conversation history being resent on every iteration.",
-  "scanDetail.token.sources": "Active context composition",
-  "scanDetail.token.sourcesHint": "Approximate composition of each agent's most recent outbound request.",
-  "scanDetail.token.recovery": "Recovery loops",
   "scanDetail.token.loading": "Loading token usage…",
   "scanDetail.token.unavailable": "Token usage data is not available for this scan.",
   "scanDetail.tab.findings": "Findings",
@@ -310,15 +279,9 @@ const en: Dict = {
   "settings.backup.import": "Import",
   "settings.backup.confirm": "Import this backup?",
   "settings.tab.account": "Account",
-  "settings.card.llmProvider": "LLM provider",
-  "settings.card.rateLimits": "Rate limits",
-  "settings.card.discord": "Discord notifications",
-  "settings.card.telegram": "Telegram notifications",
   "settings.card.agentMail": "AgentMail",
-  "settings.card.account": "Account",
   "settings.account.desc": "Who can use this dashboard.",
   "settings.savedIndicator": "Saved",
-  "settings.searchVariables": "Search variables...",
 
   // Sign in
   "login.title": "Sign in to Xalgorix",
@@ -744,7 +707,6 @@ const en: Dict = {
   "reports.noMatch": "No reports match",
   "reports.noMatchHint": "Try a shorter search.",
   "reports.pdfOf": "PDF report of {name}",
-  "reports.report": "Report",
 
   // Schedules
   "schedules.search": "Search by name or target",
@@ -782,7 +744,6 @@ const en: Dict = {
   "schedules.hint.hourly": "Only the minutes count: it runs at that minute of every hour.",
   "schedules.hint.monthly": "In a shorter month it runs on the last day.",
   "schedules.hint.blank": "Without a time, it runs one interval after the last run.",
-  "schedules.section.options": "Options",
   "schedules.label.discord": "Discord webhook",
   "schedules.logoSaved": "Uploaded logo",
 
@@ -1130,7 +1091,6 @@ const zhCN: Dict = {
   "route.reload": "重新加载页面",
 
   // States
-  "states.noData": "暂无数据",
 
   // Reports page
   "reports.title": "报告",
@@ -1138,7 +1098,6 @@ const zhCN: Dict = {
   "reports.searchPlaceholder": "按目标或扫描 ID 搜索",
   "reports.emptyTitle": "暂无报告",
   "reports.emptyDescription": "运行一次扫描后，其报告就会显示在这里。",
-  "reports.confirmDelete": "确定要永久删除此报告和扫描记录吗？",
 
   // Overview page
   "overview.title": "概览",
@@ -1147,17 +1106,13 @@ const zhCN: Dict = {
   "overview.systemHealth": "系统",
   "overview.criticalFindings": "需要关注",
   "overview.findingMix": "按严重级别划分的漏洞",
-  "overview.operations": "运行统计",
-  "overview.latestScan": "最近一次扫描",
 
   // Findings page
   "findings.title": "漏洞发现",
-  "findings.allSeverities": "全部严重级别",
 
   // Scans page
   "scans.title": "扫描任务",
   "scans.subtitle": "本机上的所有扫描，最新的在前。",
-  "scans.allStatuses": "全部状态",
   "scans.col.findings": "漏洞数",
   "scans.col.tokens": "令牌数",
   "scans.col.started": "开始时间",
@@ -1165,9 +1120,7 @@ const zhCN: Dict = {
   "scans.col.actions": "操作",
 
   // New Scan page
-  "newScan.back": "返回",
   "newScan.heading": "新建扫描",
-  "newScan.section.targets": "目标",
   "newScan.label.targets": "目标",
   "newScan.label.displayName": "名称（可选）",
   "newScan.section.securityContext": "API 描述或流量记录",
@@ -1199,15 +1152,6 @@ const zhCN: Dict = {
   "schedules.label.interval": "频率",
   "schedules.label.runAt": "时间",
   "schedules.label.timezone": "时区",
-  "schedules.label.targets": "目标 *",
-  "schedules.label.scanMode": "扫描模式",
-  "schedules.label.providerProfile": "提供商配置",
-  "schedules.label.reconAccess": "侦察访问",
-  "schedules.label.testingAccess": "测试访问",
-  "schedules.label.modelOverride": "模型覆盖",
-  "schedules.label.severityFilter": "严重级别筛选",
-  "schedules.label.companyName": "品牌公司名称",
-  "schedules.label.brandLogo": "目标品牌 Logo",
   "schedules.saving": "保存中…",
   "schedules.saveSchedule": "保存计划",
   "schedules.runNow": "立即运行",
@@ -1217,10 +1161,8 @@ const zhCN: Dict = {
   // Instances page
   "instances.title": "实例",
   "instances.subtitle": "本机正在进行的工作以及剩余资源。",
-  "instances.allStatuses": "全部状态",
   "instances.allModes": "全部模式",
   "instances.emptyTitle": "没有匹配的实例",
-  "instances.emptyDescription": "请调整搜索或筛选条件以查看更多。",
   "instances.loadError": "无法加载实例",
 
   // Integrations page
@@ -1253,14 +1195,6 @@ const zhCN: Dict = {
   "scanDetail.wildcardCoverage": "子域名",
   "scanDetail.tab.tokens": "令牌",
   // Token usage tab
-  "scanDetail.token.total": "Token 总用量",
-  "scanDetail.token.requests": "LLM 请求数",
-  "scanDetail.token.agents": "按 Agent 统计",
-  "scanDetail.token.context": "上下文增长",
-  "scanDetail.token.contextHint": "每次 LLM 请求的 prompt token 数。曲线持续上升说明每次迭代都在重发不断增长的会话历史。",
-  "scanDetail.token.sources": "活跃上下文构成",
-  "scanDetail.token.sourcesHint": "每个 Agent 最近一次出站请求的近似构成。",
-  "scanDetail.token.recovery": "恢复循环",
   "scanDetail.token.loading": "正在加载 Token 用量…",
   "scanDetail.token.unavailable": "该扫描没有可用的 Token 用量数据。",
   "scanDetail.tab.findings": "漏洞发现",
@@ -1282,15 +1216,9 @@ const zhCN: Dict = {
   "settings.backup.import": "导入",
   "settings.backup.confirm": "导入此备份？",
   "settings.tab.account": "账户",
-  "settings.card.llmProvider": "大模型提供商",
-  "settings.card.rateLimits": "速率限制",
-  "settings.card.discord": "Discord 通知",
-  "settings.card.telegram": "Telegram 通知",
   "settings.card.agentMail": "AgentMail",
-  "settings.card.account": "账户",
   "settings.account.desc": "谁可以使用此控制台。",
   "settings.savedIndicator": "已保存",
-  "settings.searchVariables": "搜索变量…",
 
   // Sign in
   "login.title": "登录 Xalgorix",
@@ -1716,7 +1644,6 @@ const zhCN: Dict = {
   "reports.noMatch": "没有匹配的报告",
   "reports.noMatchHint": "请尝试更短的搜索词。",
   "reports.pdfOf": "{name} 的 PDF 报告",
-  "reports.report": "报告",
 
   // Schedules
   "schedules.search": "按名称或目标搜索",
@@ -1754,7 +1681,6 @@ const zhCN: Dict = {
   "schedules.hint.hourly": "仅使用分钟：在每小时的该分钟运行。",
   "schedules.hint.monthly": "在天数较少的月份，将在最后一天运行。",
   "schedules.hint.blank": "若不填写时间，则在上次运行后间隔一个周期再运行。",
-  "schedules.section.options": "选项",
   "schedules.label.discord": "Discord Webhook",
   "schedules.logoSaved": "已上传的 Logo",
 

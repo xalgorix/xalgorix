@@ -93,21 +93,6 @@ func markReconDisposition(state *ScanState, dimension, value string) error {
 	return nil
 }
 
-// MarkReconDimensionNA records a typed not-applicable disposition. Returns
-// false (and records nothing) when the dimension name is unknown, or engine
-// evidence contradicts the N/A. The typed syntax in update_plan notes is
-// "dimension: not_applicable \u2014 reason"; a bare "dimension: <prose>" line
-// is NOT accepted.
-func MarkReconDimensionNA(state *ScanState, dimension string) bool {
-	return markReconDisposition(state, dimension, "not_applicable") == nil
-}
-
-// MarkReconDispositionBlocked records a typed blocked disposition
-// ("dimension: blocked \u2014 reason").
-func MarkReconDispositionBlocked(state *ScanState, dimension string) bool {
-	return markReconDisposition(state, dimension, "blocked") == nil
-}
-
 // reconNAContradicted reports whether engine knowledge contradicts an N/A
 // disposition for a dimension. The engine never blindly clears a requirement
 // the surface itself disproves: API evidence blocks a false api_surface N/A,

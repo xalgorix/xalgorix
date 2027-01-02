@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -140,19 +139,6 @@ type savedCookieEntry struct {
 	HTTPOnly bool   `json:"httponly"`
 }
 
-// SetSessionPath configures where session files are saved on disk.
-func SetSessionPath(dir string) {
-	SetSessionPathForCtx(scanctx.Default().ID, dir)
-}
-
-// SetSessionPathForCtx configures the session directory for a specific context.
-func SetSessionPathForCtx(ctxID, dir string) {
-	s := getBrowserStoreByID(ctxID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sessionDir = dir
-}
-
 // sanitizeSessionName strips path separators and dots to prevent directory traversal.
 func sanitizeSessionName(name string) string {
 	return strings.Map(func(r rune) rune {
@@ -175,31 +161,12 @@ func sessionFilePath(dir, name string) string {
 	return filepath.Join(dir, safe+"_session.json")
 }
 
-// GetCurrentPage returns the currently active page, or nil if the browser
-// is not launched.
-func GetCurrentPage() *rod.Page {
-	return GetCurrentPageForCtx(scanctx.Default().ID)
-}
-
 // GetCurrentPageForCtx returns the page for a specific context.
 func GetCurrentPageForCtx(ctxID string) *rod.Page {
 	s := getBrowserStoreByID(ctxID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.page
-}
-
-// GetBrowser returns the active browser instance, or nil.
-func GetBrowser() *rod.Browser {
-	return GetBrowserForCtx(scanctx.Default().ID)
-}
-
-// GetBrowserForCtx returns the browser for a specific context.
-func GetBrowserForCtx(ctxID string) *rod.Browser {
-	s := getBrowserStoreByID(ctxID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.browser
 }
 
 // CleanupContext closes the browser and removes the store for a deactivated context.
@@ -864,8 +831,6 @@ func setupDialogHandler(ctxID string, p *rod.Page) {
 		recordExecSignal(ctxID, ExecSignal{
 			Kind:    "dialog:" + dialogType,
 			Message: msg,
-			URL:     e.URL,
-			At:      time.Now(),
 		})
 		_ = proto.PageHandleJavaScriptDialog{
 			Accept:     true,
@@ -917,7 +882,7 @@ func consoleSignal(e *proto.RuntimeConsoleAPICalled) (ExecSignal, bool) {
 	if strings.TrimSpace(msg) == "" {
 		return ExecSignal{}, false
 	}
-	return ExecSignal{Kind: "console:" + string(e.Type), Message: msg, At: time.Now()}, true
+	return ExecSignal{Kind: "console:" + string(e.Type), Message: msg}, true
 }
 
 // browserActionForRegistry resolves the correct browser store via the registry's ScanContextID.
@@ -927,12 +892,6 @@ func browserActionForRegistry(reg *tools.Registry, args map[string]string) (tool
 	ctxID, dial, dest := reg.GetScanContextID(), reg.DialGuard(), reg.DestinationGuard()
 	return withBrowserTransportRecovery(ctxID, func() (tools.Result, error) {
 		bindGuards(ctxID, dial, dest)
-		return dispatchBrowserAction(ctxID, args)
-	})
-}
-
-func browserActionWithContext(ctxID string, args map[string]string) (tools.Result, error) {
-	return withBrowserTransportRecovery(ctxID, func() (tools.Result, error) {
 		return dispatchBrowserAction(ctxID, args)
 	})
 }
@@ -1335,9 +1294,8 @@ func saveSession(ctxID, sessionName string) (tools.Result, error) {
 		data, err := json.MarshalIndent(entries, "", "  ")
 		if err == nil {
 			// Route the session-persistence write through Path_Policy
-			// (R8.5). The session directory is provided by the agent
-			// (SetSessionPathForCtx); without this guard a misconfigured
-			// path could escape the Allow_List.
+			// (R8.5); without this guard a misconfigured path could
+			// escape the Allow_List.
 			canonical, perr := resolveBrowserPath(ctxID, diskPath)
 			if perr != nil {
 				log.Printf("[browser] Warning: refusing to save session '%s' to %s: %v", sessionName, diskPath, perr)
@@ -2128,17 +2086,6 @@ func doneWithin(done <-chan struct{}, d time.Duration) bool {
 	}
 }
 
-// CleanupBrowser safely closes any open browser and resets state.
-// Called between scan phases and on agent stop to prevent stale connection usage.
-func CleanupBrowser() {
-	ctxID := scanctx.Default().ID
-	s := lockBrowserAction(ctxID)
-	defer s.actionMu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cleanupBrowserLocked(ctxID, s)
-}
-
 func pageState(ctxID, action, tabID string) (tools.Result, error) {
 	s := getBrowserStoreByID(ctxID)
 	if s.page == nil {
@@ -2210,24 +2157,4 @@ func formatExpiry(ts proto.TimeSinceEpoch) string {
 		return "Session"
 	}
 	return t.Format("2006-01-02 15:04")
-}
-
-// ExtractVerificationURL extracts verification/confirmation URLs from email body text.
-// Useful for the agent to programmatically find verification links.
-func ExtractVerificationURL(emailBody string) string {
-	// Common verification URL patterns
-	urlRegex := regexp.MustCompile(`https?://[^\s<>"']+(?:verif|confirm|activate|valid|token|auth|callback|reset|click)[^\s<>"']*`)
-	match := urlRegex.FindString(emailBody)
-	if match != "" {
-		return strings.TrimRight(match, ".,;:!)]}>")
-	}
-
-	// Fallback: find any URL with a long token/hash parameter
-	tokenURLRegex := regexp.MustCompile(`https?://[^\s<>"']*[?&][^\s<>"']*=[a-zA-Z0-9_-]{20,}[^\s<>"']*`)
-	match = tokenURLRegex.FindString(emailBody)
-	if match != "" {
-		return strings.TrimRight(match, ".,;:!)]}>")
-	}
-
-	return ""
 }

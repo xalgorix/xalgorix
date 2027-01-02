@@ -158,19 +158,6 @@ func ScannerOriginCalibrated() bool {
 	return ScannerOriginCalibrationState() == OriginCalibrationCalibrated
 }
 
-// IsScannerOrigin reports whether an OOB source address matches this scanner's
-// calibrated public/NAT egress or one of its directly assigned interfaces.
-func IsScannerOrigin(remoteAddr string) bool {
-	if isDirectScannerOrigin(remoteAddr) {
-		return true
-	}
-	ip := normalizedRemoteIP(remoteAddr)
-	scannerOriginMu.RLock()
-	_, known := scannerOriginIPs[ip]
-	scannerOriginMu.RUnlock()
-	return ip != "" && known
-}
-
 func assessScannerOrigin(remoteAddr string) (scannerOrigin, assessed bool) {
 	if isDirectScannerOrigin(remoteAddr) {
 		return true, true

@@ -2,8 +2,8 @@ import { ShieldCheck, ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { useI18n } from "@/i18n";
 
-export const TAG_VERIFIED = "verified";
-export const TAG_MANUAL_REVIEW = "needs-manual-verification";
+const TAG_VERIFIED = "verified";
+const TAG_MANUAL_REVIEW = "needs-manual-verification";
 
 // VerificationBadge shows, at a glance, whether a finding was independently
 // reproduced by the Verifier ("Verified") or preserved but still needs a human

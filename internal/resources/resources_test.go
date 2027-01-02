@@ -416,19 +416,19 @@ func TestToolCapacityHonorsCPUAndMemoryHeadroom(t *testing.T) {
 	heavyToolCPULoad = 0.85
 
 	stats := SystemStats{CPUCores: 1, LoadAvg1m: 0.05, MemTotalMB: 4096, MemAvailableMB: 3500}
-	capacity := toolCapacityForStats(stats, LevelOK, "OK", 0, 0)
+	capacity := toolCapacityForStats(stats, "OK", 0, 0)
 	if capacity.HeavyToolSlots != 1 {
 		t.Fatalf("single-core heavy slots = %d, want 1", capacity.HeavyToolSlots)
 	}
 
 	stats.LoadAvg1m = 0.95
-	capacity = toolCapacityForStats(stats, LevelCritical, "CPU critical", 0, 0)
+	capacity = toolCapacityForStats(stats, "CPU critical", 0, 0)
 	if capacity.HeavyToolSlots != 1 || capacity.LightToolSlots != 1 {
 		t.Fatalf("critical CPU slots = heavy %d light %d, want 1/1", capacity.HeavyToolSlots, capacity.LightToolSlots)
 	}
 
 	stats = SystemStats{CPUCores: 4, LoadAvg1m: 0.1, MemTotalMB: 8192, MemAvailableMB: 1800}
-	capacity = toolCapacityForStats(stats, LevelOK, "OK", 0, 0)
+	capacity = toolCapacityForStats(stats, "OK", 0, 0)
 	if capacity.HeavyToolSlots != 1 {
 		t.Fatalf("memory-limited heavy slots = %d, want 1", capacity.HeavyToolSlots)
 	}
@@ -442,7 +442,7 @@ func TestCPUPressureScalesButDoesNotZeroToolCapacity(t *testing.T) {
 
 	ramCriticalMB = 1985
 	stats := SystemStats{CPUCores: 4, LoadAvg1m: 4.6, MemTotalMB: 7938, MemAvailableMB: 2500}
-	capacity := toolCapacityForStats(stats, LevelCritical, "critical", 0, 0)
+	capacity := toolCapacityForStats(stats, "critical", 0, 0)
 	if capacity.HeavyToolSlots < 1 {
 		t.Fatalf("critical CPU heavy slots = %d, want at least one when RAM headroom exists", capacity.HeavyToolSlots)
 	}

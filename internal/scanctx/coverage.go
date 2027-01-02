@@ -94,15 +94,3 @@ func (s *CoverageStore) Has(endpoint, class string) bool {
 	_, ok := s.pairs[endpoint][class]
 	return ok
 }
-
-// HasEndpoint reports whether any class has executed coverage for endpoint.
-// It lets compatibility fallbacks distinguish a legacy endpoint from a modern
-// matrix entry whose requested class is genuinely still missing.
-func (s *CoverageStore) HasEndpoint(endpoint string) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.pairs[endpoint]) > 0
-}

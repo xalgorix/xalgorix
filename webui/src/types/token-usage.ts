@@ -1,7 +1,7 @@
 // Token-attribution diagnostics shapes mirrored from
 // internal/scanctx/token_tracker.go (TokenDiagnostics / TokenRequestPoint).
 
-export interface TokenPromptGrowth {
+interface TokenPromptGrowth {
   first_prompt_tokens: number;
   last_prompt_tokens: number;
   median_prompt_tokens: number;
@@ -11,7 +11,7 @@ export interface TokenPromptGrowth {
   cumulative_prompt_tokens: number;
 }
 
-export interface TokenContextHeuristics {
+interface TokenContextHeuristics {
   cumulative_context_bytes_sent: number;
   unique_context_bytes_added: number;
   resend_amplification_ratio: number;
@@ -49,7 +49,7 @@ export interface TokenAgentContextComposition {
   total_bytes: number;
 }
 
-export interface TokenSourceBreakdown {
+interface TokenSourceBreakdown {
   aggregate: {
     system_bytes: number;
     assistant_bytes: number;
@@ -60,7 +60,7 @@ export interface TokenSourceBreakdown {
   latest: TokenAgentContextComposition[];
 }
 
-export interface TokenRecoveryStats {
+interface TokenRecoveryStats {
   retry_requests: number;
   retry_tokens: number;
   no_tool_requests: number;

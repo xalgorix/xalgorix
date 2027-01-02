@@ -175,20 +175,6 @@ func authTaskComplete(state *ScanState) bool {
 	return true
 }
 
-// authPendingDimensions lists applicable-but-unsettled dimensions, for
-// plan-brief nudges and telemetry.
-func authPendingDimensions(state *ScanState) []string {
-	var pending []string
-	for _, dim := range sortedAuthDimensions(state) {
-		switch state.AuthCoverage[dim] {
-		case "complete", "not_applicable", "blocked":
-		default:
-			pending = append(pending, dim)
-		}
-	}
-	return pending
-}
-
 // ── hookAuthCoverageTracker ──────────────────────────────────────────────────
 // OnToolResult: detects concrete per-dimension auth evidence from request
 // text and response output. Only class-specific activity marks a dimension —

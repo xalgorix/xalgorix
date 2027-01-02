@@ -147,38 +147,6 @@ func BrandName(scan *Scan) string {
 	return "Target"
 }
 
-// Initials produces a one-or-two-character monogram for the cover-page
-// fallback when no logo image is supplied. Punctuation and whitespace are
-// treated as word separators; only ASCII alphanumerics survive.
-func Initials(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return "XT"
-	}
-	parts := strings.FieldsFunc(value, func(r rune) bool {
-		return r == ' ' || r == '-' || r == '_' || r == '.' || r == '/' || r == ':'
-	})
-	initials := ""
-	for _, part := range parts {
-		for _, r := range part {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-				if r >= 'a' && r <= 'z' {
-					r -= 'a' - 'A'
-				}
-				initials += string(r)
-				break
-			}
-		}
-		if len(initials) >= 2 {
-			break
-		}
-	}
-	if initials == "" {
-		return "XT"
-	}
-	return initials
-}
-
 // PrepareCodeBlock soft-wraps a raw payload (PoC script, exploitation
 // proof, raw endpoint) to fit a fixed-width code box in the PDF. Lines
 // beyond maxLines are dropped with a "(truncated)" marker.

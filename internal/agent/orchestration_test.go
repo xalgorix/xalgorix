@@ -238,7 +238,7 @@ func TestSkillRecommendations_PerDomainNotGlobal(t *testing.T) {
 	}
 
 	// Simulate the SQLi skill successfully loaded (php lane satisfied).
-	state.LoadedSkills[recsSQLI(t, recs)] = &LoadedSkillInfo{Name: recsSQLI(t, recs), Reason: "model-requested"}
+	state.LoadedSkills[recsSQLI(t, recs)] = &LoadedSkillInfo{}
 	state.SkillsLoaded = 1
 	remaining := recommendedSkillsForState(state)
 	if len(remaining) != 1 {
@@ -286,7 +286,7 @@ func TestSkillSuggester_RecommendsUncoveredDomains(t *testing.T) {
 	}
 
 	// The model loads the SQLi skill.
-	state.LoadedSkills[sqli] = &LoadedSkillInfo{Name: sqli, Reason: "model-requested"}
+	state.LoadedSkills[sqli] = &LoadedSkillInfo{}
 	state.SkillsLoaded = 1
 	if got := recommendedSkillsForState(state); len(got) != 0 {
 		t.Fatalf("satisfied domain must stop recommending, got %v", got)

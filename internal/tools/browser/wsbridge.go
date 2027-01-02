@@ -70,9 +70,6 @@ type WSBridge struct {
 	pending  map[string]pendingCommand
 	reqIDSeq atomic.Int64
 	running  bool
-	// Extension capabilities reported in the latest ext_hello
-	extVersion      string
-	extCapabilities []string
 }
 
 // ── Singleton ─────────────────────────────────────────────────────────
@@ -336,18 +333,11 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 		// Handle special messages
 		switch resp.Type {
 		case "ext_hello":
-			log.Printf("[wsbridge] Extension hello: version=%s", resp.Result)
-			// Parse capabilities
 			var hello struct {
-				Version      string   `json:"version"`
-				Capabilities []string `json:"capabilities"`
+				Version string `json:"version"`
 			}
-			if err := json.Unmarshal(msgBytes, &hello); err == nil {
-				b.mu.Lock()
-				b.extVersion = hello.Version
-				b.extCapabilities = hello.Capabilities
-				b.mu.Unlock()
-			}
+			_ = json.Unmarshal(msgBytes, &hello)
+			log.Printf("[wsbridge] Extension hello: version=%s", hello.Version)
 			continue
 		case "keepalive":
 			continue
@@ -380,13 +370,6 @@ func (b *WSBridge) handleExtWS(w http.ResponseWriter, r *http.Request) {
 }
 
 // ── Command Execution ─────────────────────────────────────────────────
-
-// SendCommand sends a command on the channel and waits for the response.
-// Returns the result JSON or an error if the channel's extension is not
-// connected or the command times out.
-func (b *WSBridge) SendCommand(token, command string, args interface{}) (json.RawMessage, error) {
-	return b.SendCommandWithTimeout(token, command, args, 15*time.Second)
-}
 
 // SendCommandWithTimeout sends a command on the channel with a custom
 // timeout.

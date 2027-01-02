@@ -16,7 +16,6 @@
 package agent
 
 import (
-	"sort"
 	"strings"
 	"sync"
 
@@ -149,38 +148,6 @@ func CanonicalVulnClassID(name string) string {
 	return ""
 }
 
-// VulnClassesForSpecialist returns the canonical class IDs owned by a
-// specialist lane, in registry order.
-func VulnClassesForSpecialist(role string) []string {
-	role = strings.ToLower(strings.TrimSpace(role))
-	var out []string
-	for _, def := range vulnClassRegistry {
-		if strings.EqualFold(def.Specialist, role) {
-			out = append(out, def.ID)
-		}
-	}
-	return out
-}
-
-// VulnClassSpecialist returns the owning specialist lane for a class (""
-// = root-owned or unknown).
-func VulnClassSpecialist(classID string) string {
-	if def, ok := LookupVulnClass(classID); ok {
-		return def.Specialist
-	}
-	return ""
-}
-
-// VulnClassWholeTarget reports whether the class's methodology is
-// target-scoped (completes on scan-level evidence, not the endpoint × class
-// matrix).
-func VulnClassWholeTarget(classID string) bool {
-	if def, ok := LookupVulnClass(classID); ok {
-		return def.WholeTarget
-	}
-	return false
-}
-
 // VulnClassExploratory reports whether a whole-target class accepts a
 // concrete update_plan note as completion evidence (the engine cannot
 // mechanically verify an exploration lane).
@@ -218,15 +185,4 @@ func VulnClassSkill(classID string) (string, bool) {
 	vulnClassSkillCache.m[def.ID] = name
 	vulnClassSkillCache.Unlock()
 	return name, resolved
-}
-
-// SortedVulnClassIDs returns all canonical IDs sorted (for deterministic
-// telemetry output).
-func SortedVulnClassIDs() []string {
-	ids := make([]string, 0, len(vulnClassRegistry))
-	for _, def := range vulnClassRegistry {
-		ids = append(ids, def.ID)
-	}
-	sort.Strings(ids)
-	return ids
 }

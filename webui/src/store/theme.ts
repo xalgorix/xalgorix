@@ -109,11 +109,11 @@ export function setTheme(mode: ThemeMode) {
   apply();
 }
 
-export function getThemeMode(): ThemeMode {
+function getThemeMode(): ThemeMode {
   return currentMode;
 }
 
-export function getResolvedTheme(): ResolvedTheme {
+function getResolvedTheme(): ResolvedTheme {
   return currentResolved;
 }
 

@@ -149,12 +149,6 @@ func clampRequestCount(raw string) int {
 	return count
 }
 
-// sendRequest runs send_request without guards and without a work directory,
-// so it never saves a file: a large body is returned inline.
-func sendRequest(args map[string]string) (tools.Result, error) {
-	return sendRequestGuarded(nil, nil, "", args)
-}
-
 // saveResponseBody writes body to tmp/ under workDir, the work directory of
 // the scan's terminal commands (tmp/ is their TMPDIR), and returns the path.
 // The file is named after its content. Each distinct body gets its own file,

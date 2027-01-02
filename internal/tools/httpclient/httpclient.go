@@ -48,10 +48,6 @@ func Register(r *tools.Registry) {
 	})
 }
 
-func execute(args map[string]string) (tools.Result, error) {
-	return executeWithContext(context.Background(), "", nil, nil, args)
-}
-
 // ProbeTarget makes a bounded, read-only availability request using the same
 // proxy, TLS, attribution headers, and scan session as ordinary HTTP tools.
 // It returns only the HTTP status; response content is never added to the

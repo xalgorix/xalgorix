@@ -38,18 +38,6 @@ type Manager struct {
 
 var defaultManager atomic.Pointer[Manager]
 
-// Init initializes the package-level Manager from explicit parameters.
-// Call this once at startup (e.g. from main or server init).
-//
-//	useProxy   – enable proxy routing
-//	proxyURL   – single proxy string (takes precedence over proxyFile)
-//	proxyFile  – path to a file with one proxy per line
-//	rotation   – "roundrobin" or "random"
-//	timeout    – per-request timeout
-func Init(useProxy bool, proxyURL, proxyFile, rotation string, timeout time.Duration) error {
-	return InitWithPolicy(useProxy, false, proxyURL, proxyFile, rotation, timeout)
-}
-
 // InitWithPolicy enables the optional proxy-required mode. That mode accepts one
 // or more upstream proxies; with several, it uses sticky failover (see
 // Pool.PickHealthy) so a scan keeps one egress IP until that proxy fails rather
@@ -217,16 +205,6 @@ func GetClient() (*http.Client, error) {
 		return m.client, nil
 	}
 	return NewClient(p, m.timeoutOrDefault())
-}
-
-// GetClientFor returns an *http.Client wired to the given proxy string.
-// Useful when the caller wants to pin a specific proxy for a request sequence.
-func GetClientFor(rawProxy string) (*http.Client, error) {
-	p, err := Parse(rawProxy)
-	if err != nil {
-		return nil, err
-	}
-	return NewClient(p, defaultManager.Load().timeoutOrDefault())
 }
 
 func (m *Manager) timeoutOrDefault() time.Duration {

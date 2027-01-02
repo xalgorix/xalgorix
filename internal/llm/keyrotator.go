@@ -9,7 +9,7 @@
 // until the cooldown expires, concentrating traffic on the remaining
 // keys.
 //
-// Thread-safe: concurrent chatWithRetry / ChatStream goroutines from
+// Thread-safe: concurrent chatWithRetry goroutines from
 // parallel scans share one rotator per llm.Client.
 
 package llm

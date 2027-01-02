@@ -20,7 +20,6 @@ import (
 type BrowserState struct {
 	mu          sync.RWMutex
 	sessionPath string
-	launched    bool
 	// The actual browser/page objects are managed by the browser package
 	// because they depend on rod types. This state just tracks the
 	// session identity for isolation.
@@ -49,20 +48,6 @@ func (bs *BrowserState) GetSessionPath() string {
 	bs.mu.RLock()
 	defer bs.mu.RUnlock()
 	return bs.sessionPath
-}
-
-// SetLaunched marks the browser as launched for this session.
-func (bs *BrowserState) SetLaunched(v bool) {
-	bs.mu.Lock()
-	defer bs.mu.Unlock()
-	bs.launched = v
-}
-
-// IsLaunched returns whether the browser has been launched.
-func (bs *BrowserState) IsLaunched() bool {
-	bs.mu.RLock()
-	defer bs.mu.RUnlock()
-	return bs.launched
 }
 
 // SetLease attaches the Tool_Lease the browser tool acquired before
@@ -161,7 +146,6 @@ func (bs *BrowserState) releaseLease() {
 // it takes bs.mu itself to clear the cached pointer.
 func (bs *BrowserState) Close() {
 	bs.mu.Lock()
-	bs.launched = false
 	bs.sessionPath = ""
 	bs.mu.Unlock()
 	bs.releaseLease()

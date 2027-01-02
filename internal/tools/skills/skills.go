@@ -30,9 +30,8 @@ var embeddedSkillsDataFS = func() fs.FS {
 }()
 
 type loadedSkillRecord struct {
-	canonicalName string
-	contentHash   string // SHA-256 hex
-	fullContent   string
+	contentHash string // SHA-256 hex
+	fullContent string
 }
 
 type loadedListRecord struct {
@@ -256,10 +255,6 @@ func queryWantsDefensive(query string) bool {
 		}
 	}
 	return false
-}
-
-func makeSearchSkills(fsys fs.FS) func(args map[string]string) (tools.Result, error) {
-	return makeSearchSkillsFor(fsys, nil)
 }
 
 // makeSearchSkillsFor is search_skills for the scan that reg belongs to:
@@ -1020,10 +1015,6 @@ func resolveAlias(name string) string {
 	return name
 }
 
-func makeReadSkill(fsys fs.FS) func(args map[string]string) (tools.Result, error) {
-	return makeReadSkillWithState(fsys, nil, nil)
-}
-
 func makeReadSkillWithState(fsys fs.FS, r *tools.Registry, state *agentSkillState) func(args map[string]string) (tools.Result, error) {
 	return func(args map[string]string) (tools.Result, error) {
 		name := strings.TrimSpace(args["name"])
@@ -1144,9 +1135,8 @@ func makeReadSkillWithState(fsys fs.FS, r *tools.Registry, state *agentSkillStat
 
 		// First load, content changed, or pruned from active context.
 		state.loadedSkills[canonicalName] = loadedSkillRecord{
-			canonicalName: canonicalName,
-			contentHash:   contentHash,
-			fullContent:   fullOutput,
+			contentHash: contentHash,
+			fullContent: fullOutput,
 		}
 		state.mu.Unlock()
 
@@ -1394,10 +1384,6 @@ func fuzzyHint(fsys fs.FS, query string) string {
 		}
 	}
 	return strings.Join(matches, ", ")
-}
-
-func makeListSkills(fsys fs.FS) func(args map[string]string) (tools.Result, error) {
-	return makeListSkillsWithState(fsys, nil, nil)
 }
 
 func makeListSkillsWithState(fsys fs.FS, r *tools.Registry, state *agentSkillState) func(args map[string]string) (tools.Result, error) {

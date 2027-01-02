@@ -156,15 +156,9 @@ func LoadFromPath(path string) (*Result, error) {
 	return merged, nil
 }
 
-// ParseBytes autodetects the artifact format and parses it. Returns nil when
-// the format is unrecognized or the content is unusable.
-func ParseBytes(data []byte, name string) *Result {
-	return parseBytes(data, name, nil)
-}
-
-// parseBytes is ParseBytes with optional Postman variables gathered from
-// sibling environment/globals files in a directory upload, used to resolve
-// {{placeholders}} when the artifact is a Postman collection.
+// parseBytes detects the format of data and parses it. postmanVars are
+// gathered from sibling environment/globals files in a directory upload and
+// resolve {{placeholders}} when the artifact is a Postman collection.
 func parseBytes(data []byte, name string, postmanVars map[string]string) *Result {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {

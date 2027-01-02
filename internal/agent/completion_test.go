@@ -22,7 +22,7 @@ func TestAuthCoverage_AdminProbingDoesNotCompleteAuth(t *testing.T) {
 		"tool_name": "terminal_execute",
 		"command":   `curl -X PUT -d "role=admin" https://example.com/admin/dashboard`,
 	})
-	if !state.AccessControlTested {
+	if len(state.AccessControlEndpoints) == 0 {
 		t.Fatal("setup: expected the /admin probe to count as access-control activity")
 	}
 
