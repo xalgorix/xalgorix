@@ -923,6 +923,7 @@ func taskCoverageComplete(state *ScanState, task *Task) bool {
 	if len(denom) == 0 {
 		return state.VulnClassesTested[task.VulnClass]
 	}
+	owed := false
 	for _, endpoint := range denom {
 		// Non-applicable pairs are not obligations: a class completes when
 		// every APPLICABLE endpoint is covered, so /robots.txt can never
@@ -931,11 +932,33 @@ func taskCoverageComplete(state *ScanState, task *Task) bool {
 		if !classAppliesToEndpoint(state, endpoint, task.VulnClass) {
 			continue
 		}
+		owed = true
 		if !endpointTestedForClass(state, endpoint, task.VulnClass) {
 			return false
 		}
 	}
-	return true
+	// Without a route that owes the class there is nothing to be complete,
+	// unless the class was tested anyway or routes wait for the next round.
+	return owed || state.VulnClassesTested[task.VulnClass] ||
+		len(ApplicableEndpointsForClass(state, task.VulnClass)) > 0
+}
+
+// noRouteOwesClass reports whether an engine check has nothing to test: recon
+// is through, no known route takes what the class needs, and the search for
+// hidden parameters, which can still turn up input, is settled.
+func noRouteOwesClass(state *ScanState, task *Task) bool {
+	if task.Origin != "auto" || task.VulnClass == "" || task.WholeTarget ||
+		len(state.DiscoveredEndpoints) == 0 || len(ApplicableEndpointsForClass(state, task.VulnClass)) > 0 {
+		return false
+	}
+	open := func(id string) bool {
+		t := state.Plan.Get(id)
+		return t != nil && (t.Status == TaskPending || t.Status == TaskActive)
+	}
+	if open("recon") && !state.EndpointInventorySaved {
+		return false
+	}
+	return !slices.Contains(inputTestedClasses, task.VulnClass) || !open("test-parameter_mining")
 }
 
 // FormatGaps turns a CoverageGap slice into the compact model-facing summary.

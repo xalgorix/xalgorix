@@ -12,6 +12,7 @@ package agent
 // empty but genuinely completed scan) count, and failed attempts never do.
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -583,6 +584,7 @@ func hookReconResultTracker(state *ScanState, args map[string]string) HookResult
 	// arjun/x8/etc. attach to the probed endpoint.
 	if dimInCommand(cmd, reconDimParams) {
 		maybeRecordDiscoveredParams(state, cmd, out)
+		markMinedRoutes(state, cmd, out)
 	}
 	// Structured host inventory: bare hostnames from DNS/subdomain results.
 	maybeRecordDiscoveredHosts(state, cmd, out)
@@ -705,6 +707,38 @@ func maybeRecordDiscoveredParams(state *ScanState, cmd, out string) {
 		})
 	}
 }
+
+// paramMiningTools search a route for parameters it does not show.
+var paramMiningTools = []string{"arjun", "x8 ", "paramspider", "parameth"}
+
+// markMinedRoutes credits a finished search for hidden parameters to every
+// known route the command or its output names. One run usually covers many
+// routes (a list file, a loop), and every plainly requested route owes one.
+func markMinedRoutes(state *ScanState, cmd, out string) {
+	if !containsAnyKeyword(cmd, paramMiningTools) {
+		return
+	}
+	named := make(map[string]bool)
+	for _, raw := range minedURLRe.FindAllString(cmd+"\n"+strings.ToLower(out), -1) {
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" {
+			continue
+		}
+		for _, alias := range endpointCoverageAliases(parsed.Host + "/" + strings.TrimPrefix(parsed.Path, "/")) {
+			named[alias] = true
+		}
+	}
+	for _, endpoint := range state.DiscoveredEndpoints {
+		for _, alias := range endpointCoverageLookupAliases(endpoint) {
+			if named[alias] {
+				markEndpointClassCoverage(state, endpoint, "parameter_mining")
+				break
+			}
+		}
+	}
+}
+
+var minedURLRe = regexp.MustCompile(`https?://[^\s"'<>,;)\]]+`)
 
 // maxDiscoveredHosts bounds the structured host inventory.
 const maxDiscoveredHosts = 50
