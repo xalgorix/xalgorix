@@ -43,7 +43,7 @@ function emit() {
 }
 
 /** Change the active UI language. No-op when the value is unchanged. */
-export function setLanguage(raw: string | LanguageCode) {
+function setLanguage(raw: string | LanguageCode) {
   const next = normalizeLanguage(raw);
   if (next === currentLanguage) return;
   currentLanguage = next;
@@ -116,6 +116,5 @@ export function useI18n(): I18n {
   };
 }
 
-export { DEFAULT_LANGUAGE, normalizeLanguage } from "./translations";
 export type { LanguageCode } from "./translations";
 export { LANGUAGES } from "./translations";

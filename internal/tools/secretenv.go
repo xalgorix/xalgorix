@@ -35,7 +35,7 @@ var operatorSecretEnvKeys = map[string]bool{
 	"INBOUND_EMAIL_SECRET": true,
 
 	// Namespaced credentials — redundant with a XALGORIX_* scrub, listed so the
-	// predicate (and SanitizeEnviron) is correct on its own.
+	// predicate is correct on its own.
 	"XALGORIX_API_KEY":            true,
 	"XALGORIX_API_KEYS":           true,
 	"XALGORIX_API_TOKEN":          true,
@@ -63,18 +63,4 @@ func SecretEnvKey(key string) bool {
 		return false
 	}
 	return operatorSecretEnvKeys[u]
-}
-
-// SanitizeEnviron returns a copy of env with every SecretEnvKey entry removed.
-// Entries without an '=' are preserved unchanged. It does NOT strip the wider
-// XALGORIX_* namespace; callers that want that apply it alongside SecretEnvKey.
-func SanitizeEnviron(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if key, _, ok := strings.Cut(kv, "="); ok && SecretEnvKey(key) {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
 }

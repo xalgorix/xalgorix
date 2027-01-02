@@ -70,15 +70,6 @@ func ValidPhase(id int) bool {
 	return id >= 1 && id <= PhaseCount
 }
 
-// PhaseIDs returns all canonical phase IDs in order.
-func PhaseIDs() []int {
-	ids := make([]int, 0, PhaseCount)
-	for _, p := range Phases {
-		ids = append(ids, p.ID)
-	}
-	return ids
-}
-
 // Allows reports whether phase is within a phase selection. An EMPTY
 // selection means the full methodology is allowed — never "no phases".
 func Allows(selection []int, phase int) bool {

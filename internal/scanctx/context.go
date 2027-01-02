@@ -1,8 +1,8 @@
 // Package scanctx provides per-scan-session state isolation.
-// Each ScanContext encapsulates the mutable state (vulnerabilities, notes,
-// terminal processes, browser instance) that was previously stored in
-// package-level globals. This allows multiple concurrent scan sessions
-// without data corruption.
+// Each ScanContext holds the state one scan shares between its agents and
+// tools: terminal processes, the browser lease, the hypothesis ledger, test
+// coverage, token use and archived tool output. This allows multiple
+// concurrent scan sessions without data corruption.
 package scanctx
 
 import (
@@ -78,8 +78,6 @@ type ScanContext struct {
 	ID      string
 	ScanDir string
 
-	Vulns    *VulnStore
-	Notes    *NoteStore
 	Terminal *TerminalState
 	Browser  *BrowserState
 	// Ledger is the durable, scan-shared hypothesis/evidence graph. It is the
@@ -120,8 +118,6 @@ func New(id, scanDir string) *ScanContext {
 	return &ScanContext{
 		ID:          id,
 		ScanDir:     scanDir,
-		Vulns:       NewVulnStore(),
-		Notes:       NewNoteStore(),
 		Terminal:    NewTerminalState(),
 		Browser:     NewBrowserState(),
 		Ledger:      NewLedgerStore(),
@@ -348,28 +344,6 @@ func All() []*ScanContext {
 		out = append(out, sc)
 	}
 	return out
-}
-
-// ──────────────────────────────────────────────────────────
-// Summary / debug
-// ──────────────────────────────────────────────────────────
-
-// Summary returns a human-readable summary of all active scan contexts.
-func Summary() string {
-	activeMu.RLock()
-	defer activeMu.RUnlock()
-	if len(activeCtxs) == 0 {
-		return "No active scan contexts"
-	}
-	s := fmt.Sprintf("%d active scan context(s):\n", len(activeCtxs))
-	for id, sc := range activeCtxs {
-		vulnCount := sc.Vulns.Count()
-		noteCount := sc.Notes.Count()
-		procCount := sc.Terminal.ActiveProcessCount()
-		s += fmt.Sprintf("  [%s] dir=%s vulns=%d notes=%d procs=%d\n",
-			id, sc.ScanDir, vulnCount, noteCount, procCount)
-	}
-	return s
 }
 
 // ResetAll tears down all active contexts. Used for testing.

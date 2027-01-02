@@ -22,8 +22,7 @@
 //
 //  3. Otherwise → return *ConfigError "no provider configured".
 //
-// The per-scan picker plumbed through WithCatalogPicker still
-// overrides the active-credential lookup so a per-request
+// The per-scan picker still overrides the active-credential lookup so a per-request
 // ScanRequest.ProviderProfile can target a different stored
 // profile without touching cfg.LLMProfile.
 package llm
@@ -67,14 +66,6 @@ var legacyProviderBases = map[string]string{
 	"gemini":          "https://generativelanguage.googleapis.com",
 	"zai":             "https://api.z.ai/api/paas/v4",
 	"zai-coding-plan": "https://api.z.ai/api/coding/paas/v4",
-}
-
-// LegacyProviderBaseURL returns the canonical legacy API base URL
-// for the supplied provider slug (case-insensitive) and reports
-// whether the slug is recognized.
-func LegacyProviderBaseURL(provider string) (string, bool) {
-	v, ok := legacyProviderBases[strings.ToLower(strings.TrimSpace(provider))]
-	return v, ok
 }
 
 // legacyResolver reproduces v4.4.21 client.resolveEndpoint().
@@ -133,16 +124,6 @@ func WithCatalog(cat *providers.Service, prof *auth.Store) ResolverOption {
 func WithLegacy(cfg *config.Config) ResolverOption {
 	return func(c *compositeResolver) {
 		c.cfg = cfg
-	}
-}
-
-// WithCatalogPicker injects a custom per-scan picker. The default
-// picker uses cfg.LLMProfile to look up a Profile_Store entry; the
-// per-scan path in internal/web overrides this to honor a
-// ScanRequest.ProviderProfile field.
-func WithCatalogPicker(pick func(ctx context.Context) (catalogPick, error)) ResolverOption {
-	return func(c *compositeResolver) {
-		c.pick = pick
 	}
 }
 

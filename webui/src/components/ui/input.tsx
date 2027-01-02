@@ -14,5 +14,3 @@ export const Input = React.forwardRef<
   />
 ));
 Input.displayName = "Input";
-
-export { Textarea } from "./textarea";

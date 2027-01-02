@@ -30,7 +30,6 @@ import (
 // Parse failures and public-suffix-only inputs fail CLOSED: Root falls back to
 // Host, so discovery never expands testing to an unauthorized parent domain.
 type wildcardTarget struct {
-	Raw        string // cleaned user input (whitespace-trimmed; "*" prefix removed)
 	Host       string // lowercase bare hostname, no trailing dot
 	Root       string // registrable discovery root; == Host when unparseable
 	Assessment string // exact assessment string for the mandatory target
@@ -81,7 +80,7 @@ func parseWildcardTarget(raw string) wildcardTarget {
 	if strings.HasPrefix(cleaned, "*.") {
 		cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, "*."))
 	}
-	wt := wildcardTarget{Raw: cleaned}
+	wt := wildcardTarget{}
 
 	// Extract the hostname with url semantics. Prepend a scheme when the input
 	// is bare so ports and paths still parse.

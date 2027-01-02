@@ -132,9 +132,6 @@ func TestWorkTracker_InjectionEndpoints(t *testing.T) {
 	if len(state.InjectionEndpoints) != 1 {
 		t.Errorf("Expected 1 injection endpoint, got %d", len(state.InjectionEndpoints))
 	}
-	if !state.InjectionTested {
-		t.Error("InjectionTested should be true")
-	}
 
 	// XSS on /search — realistic curl with script in parameter
 	hookWorkTracker(state, map[string]string{

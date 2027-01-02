@@ -153,7 +153,7 @@ const ROW_CLASS =
 const DETAIL_CLASS =
   "max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed [overflow-wrap:anywhere]";
 
-export function LiveEventRow({ event }: { event: FeedEvent }) {
+function LiveEventRow({ event }: { event: FeedEvent }) {
   const labelFor = useEventLabel();
   const [open, setOpen] = useState(false);
   // Only a row that is new to the feed moves in, not every row of the history.

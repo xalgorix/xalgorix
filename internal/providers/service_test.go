@@ -80,9 +80,6 @@ func TestBuiltin_RequiredFields(t *testing.T) {
 // every ID.
 func TestService_RoundTripsBuiltin(t *testing.T) {
 	svc := NewService()
-	if svc.IsEmpty() {
-		t.Fatal("NewService.IsEmpty() = true; want false")
-	}
 	listed, err := svc.List(context.Background())
 	if err != nil {
 		t.Fatalf("List: %v", err)

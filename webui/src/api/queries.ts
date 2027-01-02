@@ -14,7 +14,6 @@ export const qk = {
   instances: ["instances"] as const,
   // Paginated instances share the ["instances"] prefix for the same reason.
   instancesPage: (params: ListParams) => ["instances", "page", params] as const,
-  instance: (id: string) => ["instance", id] as const,
   instanceEvents: (id: string) => ["instance", id, "events"] as const,
   queue: ["queue"] as const,
   rateLimit: ["settings", "rate-limit"] as const,
@@ -133,16 +132,6 @@ export function useInstancesPage(params: ListParams) {
     queryFn: () => api.instancesPage(params),
     refetchInterval: 8000,
     placeholderData: (prev) => prev,
-  });
-}
-
-export function useInstanceEvents(id?: string) {
-  return useQuery({
-    queryKey: id ? qk.instanceEvents(id) : ["instance", "none", "events"],
-    queryFn: () => api.instanceEvents(id!),
-    enabled: !!id,
-    staleTime: 1000,
-    refetchInterval: 5000,
   });
 }
 
@@ -338,25 +327,6 @@ export function useImportSettings() {
   });
 }
 
-export function useQueueResume() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: api.queueResume,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.queue });
-      qc.invalidateQueries({ queryKey: qk.instances });
-    },
-  });
-}
-
-export function useQueueClear() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: api.queueClear,
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.queue }),
-  });
-}
-
 export function useSchedulesList() {
   return useQuery({
     queryKey: qk.schedules,
@@ -468,17 +438,6 @@ export function useDiscoverProviderModels() {
 // legacy-migrate mutation. Profile CRUD is the only state-changing
 // surface left.
 // ---------------------------------------------------------------------------
-
-export function useCreateAPIKeyProfile() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: api.createAPIKeyProfile,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.authProfiles });
-      qc.invalidateQueries({ queryKey: qk.llmSettings });
-    },
-  });
-}
 
 export function useOAuthStart() {
   // No cache invalidation: the start handshake is an out-of-band

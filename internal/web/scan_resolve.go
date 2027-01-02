@@ -566,17 +566,6 @@ func (s *Server) buildScanLLMClient(ctx context.Context, req ScanRequest, cfg *c
 // model provider to send its requests to.
 const errNoProviderConfigured = "no model provider configured: choose a provider and model in Settings, or set XALGORIX_LLM_PROFILE to a saved credential, or XALGORIX_LLM with XALGORIX_API_KEY (XALGORIX_LLM_PROVIDER and XALGORIX_API_BASE for a local or custom server)"
 
-// isZeroEndpoint reports whether ep carries no useful routing
-// information — used by buildScanLLMClient to decide whether to
-// install a fixed resolver or to fall back to the LLM client's
-// default resolver. A nonzero URL is the strongest signal of
-// usefulness; APIKey / AccessToken alone (with no URL) means the
-// operator pasted credentials but did not steer them anywhere, so
-// the legacy resolver's providerBases-derived URL still applies.
-func isZeroEndpoint(ep llm.Endpoint) bool {
-	return ep.URL == "" && ep.Model == "" && ep.APIKey == "" && ep.AccessToken == ""
-}
-
 // modelForConfiguredProvider strips a matching legacy "<provider>/" prefix
 // from XALGORIX_LLM while preserving provider-native IDs that contain a slash.
 // Mirrors the legacy resolver's model derivation

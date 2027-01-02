@@ -56,10 +56,6 @@ func Register(r *tools.Registry) {
 	})
 }
 
-func executePython(args map[string]string) (tools.Result, error) {
-	return executePythonForContext(scanctx.Default().ID, args)
-}
-
 func executePythonForContext(contextID string, args map[string]string) (tools.Result, error) {
 	if strings.TrimSpace(contextID) == "" {
 		contextID = scanctx.Default().ID

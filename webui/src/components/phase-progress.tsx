@@ -26,7 +26,7 @@ export type PhaseStatus =
   | "not_applicable"
   | "not_selected";
 
-export function isPhaseStatus(value: string | undefined): value is PhaseStatus {
+function isPhaseStatus(value: string | undefined): value is PhaseStatus {
   return (
     value === "completed" ||
     value === "active" ||
@@ -36,15 +36,6 @@ export function isPhaseStatus(value: string | undefined): value is PhaseStatus {
     value === "not_selected"
   );
 }
-
-export const PHASE_STATUS_LABEL: Record<PhaseStatus, string> = {
-  completed: "Completed",
-  active: "Active",
-  pending: "Pending",
-  blocked: "Blocked",
-  not_applicable: "Not applicable",
-  not_selected: "Not selected",
-};
 
 type PhaseVisual = {
   className: string;

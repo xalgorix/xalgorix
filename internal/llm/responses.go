@@ -34,7 +34,7 @@ import (
 )
 
 // headerStyleResponses is the HeaderStyle value that routes a request
-// through the OpenAI Responses API path (doResponses / streamResponses)
+// through the OpenAI Responses API path
 // instead of chat-completions. Resolvers set this on the Endpoint for the
 // Codex / ChatGPT-subscription provider.
 const headerStyleResponses = "openai_responses"
@@ -206,15 +206,6 @@ func extractResponsesText(ev *responsesEvent) string {
 	return b.String()
 }
 
-// doResponses performs a single non-streaming Responses API call. The
-// request is sent with stream=true (the backend only streams), and the
-// SSE deltas are accumulated into the full text before returning, so the
-// agent loop sees the same blocking string contract as doChat.
-func (c *Client) doResponses(ctx context.Context, ep Endpoint, messages []Message) (string, error) {
-	resp, _, err := c.doResponsesWithUsage(ctx, ep, messages)
-	return resp, err
-}
-
 func (c *Client) doResponsesWithUsage(ctx context.Context, ep Endpoint, messages []Message) (string, *TokenUsage, error) {
 	effort := ""
 	if c.cfg != nil {
@@ -268,7 +259,6 @@ func (c *Client) doResponsesWithUsage(ctx context.Context, ep Endpoint, messages
 				c.mu.Lock()
 				c.totalIn += ev.Response.Usage.InputTokens
 				c.totalOut += ev.Response.Usage.OutputTokens
-				c.totalCached += cached
 				c.mu.Unlock()
 				usage = &TokenUsage{
 					PromptTokens:     ev.Response.Usage.InputTokens,
@@ -287,73 +277,6 @@ func (c *Client) doResponsesWithUsage(ctx context.Context, ep Endpoint, messages
 		return "", usage, scanErr
 	}
 	return full.String(), usage, nil
-}
-
-// streamResponses performs a streaming Responses API call, forwarding text
-// deltas onto ch as StreamChunks. It mirrors the OpenAI/Anthropic streaming
-// branches in ChatStream. The caller owns ch and closes it.
-func (c *Client) streamResponses(ctx context.Context, ep Endpoint, messages []Message, ch chan<- StreamChunk) {
-	effort := ""
-	if c.cfg != nil {
-		effort = c.cfg.ReasoningEffort
-	}
-	reqBody := buildResponsesBody(ep.Model, messages, effort, true)
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		ch <- StreamChunk{Err: fmt.Errorf("failed to marshal Responses request: %w", err)}
-		return
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL, bytes.NewReader(body))
-	if err != nil {
-		ch <- StreamChunk{Err: err}
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	applyAuthHeaders(req, ep)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		ch <- StreamChunk{Err: fmt.Errorf("request failed: %w", err)}
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		if isRateLimitError(fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(respBody))) {
-			c.noteKeyRateLimited()
-		}
-		ch <- StreamChunk{Err: fmt.Errorf("API returned %d: %s", resp.StatusCode, string(respBody))}
-		return
-	}
-
-	scanErr := scanResponsesSSE(resp.Body, func(ev *responsesEvent) {
-		switch ev.Type {
-		case "response.output_text.delta":
-			if ev.Delta != "" {
-				ch <- StreamChunk{Content: ev.Delta}
-			}
-		case "response.completed":
-			if ev.Response.Usage != nil {
-				cached := 0
-				if ev.Response.Usage.InputTokensDetails != nil {
-					cached = ev.Response.Usage.InputTokensDetails.CachedTokens
-				}
-				c.mu.Lock()
-				c.totalIn += ev.Response.Usage.InputTokens
-				c.totalOut += ev.Response.Usage.OutputTokens
-				c.totalCached += cached
-				c.mu.Unlock()
-			}
-		}
-	})
-	if scanErr != nil {
-		ch <- StreamChunk{Err: scanErr}
-		return
-	}
-	ch <- StreamChunk{Done: true}
 }
 
 // scanResponsesSSE reads an SSE stream of Responses events, invoking onEvent

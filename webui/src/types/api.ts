@@ -51,7 +51,7 @@ export interface WSEvent {
   current_phase?: number;
 }
 
-export interface AssessmentOutcome {
+interface AssessmentOutcome {
   completion?: "full" | "partial";
   plan_present?: boolean;
   plan_tasks_total?: number;
@@ -325,7 +325,7 @@ export interface CatalogEntry {
 
 // AuthProfileType discriminates between the two stored credential
 // shapes returned by GET /api/auth/profiles.
-export type AuthProfileType = "api_key" | "oauth";
+type AuthProfileType = "api_key" | "oauth";
 
 // AuthProfile mirrors auth.Profile. Credential strings (apiKey,
 // accessToken, refreshToken) are MASKED on the wire — the server
@@ -366,7 +366,7 @@ export interface AuthProfile {
 // and verificationURI for the device-code flow; "paste" returns
 // authURL plus a flowId the dashboard feeds back to
 // POST /api/auth/profiles/oauth/complete.
-export type OAuthStartMode = "loopback" | "device" | "paste";
+type OAuthStartMode = "loopback" | "device" | "paste";
 
 // OAuthStartSubmode disambiguates the three "paste" variants the
 // dashboard renders differently. "paste_code" is the PKCE OOB
@@ -376,7 +376,7 @@ export type OAuthStartMode = "loopback" | "device" | "paste";
 // claude_cli_reuse confirm-and-import UI (no input field — the
 // credential file is already on disk and Complete reads it
 // directly). Mirrors the Submode field on auth.StartResult (H9).
-export type OAuthStartSubmode = "" | "paste_code" | "setup_token";
+type OAuthStartSubmode = "" | "paste_code" | "setup_token";
 
 // OAuthStartResponse mirrors the auth.StartResult JSON envelope.
 // Optional fields are populated per mode:
@@ -456,7 +456,7 @@ export interface LLMSettings {
 
 // LLMProfileSummary is the masked, dashboard-friendly view of one
 // auth.Profile filtered to the active provider in the LLM tab.
-export interface LLMProfileSummary {
+interface LLMProfileSummary {
   key: string;
   provider: string;
   profileId: string;

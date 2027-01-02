@@ -94,7 +94,7 @@ func (s *Server) hydrateTerminalIntegrity(inst *ScanInstance) {
 	if !need {
 		return
 	}
-	_, rec := s.findScanByInstanceID(id)
+	rec := s.findScanByInstanceID(id)
 	if rec == nil || !isTerminalScanStatus(rec.Status) {
 		return
 	}

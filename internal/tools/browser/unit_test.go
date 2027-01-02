@@ -66,28 +66,6 @@ func TestFormatExpiry_Valid(t *testing.T) {
 	}
 }
 
-// ── ExtractVerificationURL ──
-
-func TestExtractVerificationURL(t *testing.T) {
-	tests := []struct {
-		name, body, want string
-	}{
-		{"confirm link", "Click here: https://app.com/confirm?token=abc123def456ghij7890", "https://app.com/confirm?token=abc123def456ghij7890"},
-		{"verify path", "Verify: https://example.com/verify/longtoken12345678901234567890", "https://example.com/verify/longtoken12345678901234567890"},
-		{"reset link", "Reset: https://site.com/reset?t=abcdefghijklmnopqrstuvwx", "https://site.com/reset?t=abcdefghijklmnopqrstuvwx"},
-		{"no match", "No links here, just text.", ""},
-		{"trailing dot", "Click https://app.com/verify?t=token123456789012345678.", "https://app.com/verify?t=token123456789012345678"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ExtractVerificationURL(tc.body)
-			if got != tc.want {
-				t.Errorf("ExtractVerificationURL() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 // ── Command dispatch ──
 
 func TestDispatch_UnknownCommand(t *testing.T) {

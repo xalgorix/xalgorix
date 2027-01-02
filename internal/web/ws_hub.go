@@ -60,7 +60,6 @@ type wsClient struct {
 	// are only honored for authenticated connections — otherwise a
 	// client could pivot the LLM to an attacker-controlled endpoint.
 	authenticated bool
-	fromLoopback  bool
 	// machine is true when the upgrade was authorized by a machine API
 	// token; its scan requests get the same machine-origin limits as
 	// POST /api/scan.
@@ -217,7 +216,6 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		send:          make(chan []byte, wsSendBufSize),
 		server:        s,
 		authenticated: authed,
-		fromLoopback:  loopback,
 		machine:       isMachineCaller(r.Context()),
 	}
 

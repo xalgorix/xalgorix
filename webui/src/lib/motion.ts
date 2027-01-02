@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
 /** The arriving curve from motion.css, for element.animate(). */
-export const EASE_ENTER = "cubic-bezier(0.22, 1, 0.36, 1)";
+const EASE_ENTER = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 export function prefersReducedMotion(): boolean {
   return (

@@ -51,9 +51,6 @@ func TestProviderCacheParsing(t *testing.T) {
 		if usage.GetCachedTokens() != 1100 {
 			t.Errorf("cached_tokens = %d, want 1100", usage.GetCachedTokens())
 		}
-		if c.GetCachedTokens() != 1100 {
-			t.Errorf("client totalCached = %d, want 1100", c.GetCachedTokens())
-		}
 	})
 
 	t.Run("DirectCachedTokensField", func(t *testing.T) {

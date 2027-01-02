@@ -75,7 +75,6 @@ type CapacitySnapshot struct {
 	ScanMemoryBudgetMB    int64
 	HeavyToolCPULoad      float64
 	GoMemoryLimitMB       int64
-	Reason                string
 }
 
 // ToolLease represents reserved CPU/RAM headroom for one subprocess launch.
@@ -286,7 +285,7 @@ func currentLevelForStats(stats SystemStats) (Level, string) {
 
 // EffectiveMaxInstances computes how many scan slots current RAM headroom can
 // support when no instances are already running. Callers that already own scan
-// slots must use EffectiveMaxInstancesForRunning so those live instances are
+// slots must use EffectiveMaxInstancesForAdmission so those live instances are
 // not counted once through runningCount and a second time through the reduced
 // MemAvailable reading.
 //
@@ -312,19 +311,6 @@ func currentLevelForStats(stats SystemStats) (Level, string) {
 func EffectiveMaxInstances() (int, string) {
 	stats := GetStats()
 	return effectiveMaxInstancesForRunningStats(stats, 0, admissionReason(stats))
-}
-
-// EffectiveMaxInstancesForRunning returns the current total scan ceiling for
-// a scheduler that already has runningCount admitted instances. The RAM model
-// measures *remaining* headroom, so the existing instances must be added back
-// before comparing the result with runningCount. The previous implementation
-// compared runningCount directly with the remaining-headroom slot count; as
-// scans consumed memory the reported "maximum" could shrink below the number
-// already running (for example six running with "Max 5") and strand otherwise
-// admissible work in pending forever.
-func EffectiveMaxInstancesForRunning(runningCount int) (int, string) {
-	stats := GetStats()
-	return effectiveMaxInstancesForAdmissionStats(stats, runningCount, 0, admissionReason(stats))
 }
 
 // EffectiveMaxInstancesForAdmission is the scheduler-facing capacity model.
@@ -369,10 +355,6 @@ func admissionReason(stats SystemStats) string {
 			stats.MemAvailableMB, stats.DiskFreeMB)
 	}
 	return strings.Join(reasons, "; ")
-}
-
-func effectiveMaxInstancesForStats(stats SystemStats, reason string) (int, string) {
-	return effectiveMaxInstancesForAdmissionStats(stats, 0, 0, reason)
 }
 
 func effectiveMaxInstancesForRunningStats(stats SystemStats, runningCount int, reason string) (int, string) {
@@ -598,13 +580,6 @@ func configureGoRuntimeLimits(totalMB int64) {
 	}
 }
 
-// CanAdmitScan decides whether a new scan instance should be started.
-// Layer 1: admission control. Uses EffectiveMaxInstances for a live,
-// resource-aware concurrency ceiling instead of a fixed number.
-func CanAdmitScan(runningCount int) (bool, string) {
-	return CanAdmitScanWithReservations(runningCount, 0)
-}
-
 // CanAdmitScanWithReservations applies the live capacity model while reserving
 // RAM for instances admitted recently enough that their memory may not yet be
 // reflected in the operating system's MemAvailable reading.
@@ -623,38 +598,11 @@ func CanAdmitScanWithReservations(runningCount int, unreflectedAdmissions int) (
 	return true, fmt.Sprintf("%d/%d instances — %s", runningCount, effMax, reason)
 }
 
-// CanExecTool decides whether a tool can be executed right now.
-// Layer 2: pre-exec throttle. The decision uses both live pressure and active
-// tool leases, so CPU-heavy commands cannot stampede when a scan fleet starts.
-func CanExecTool(isHeavy bool) (bool, string) {
-	stats := GetStats()
-	level, reason := currentLevelForStats(stats)
-	resourceMu.Lock()
-	activeTotal := activeToolLeases
-	activeHeavy := activeHeavyToolLeases
-	resourceMu.Unlock()
-	capacity := toolCapacityForStats(stats, level, reason, activeTotal, activeHeavy)
-	return toolSlotAdmission(isHeavy, capacity, activeTotal, activeHeavy)
-}
-
 func toolMemoryLimitLabel() string {
 	if HeavyToolMemLimitBytes <= 0 {
 		return "disabled"
 	}
 	return fmt.Sprintf("%dMB", HeavyToolMemLimitBytes/(1024*1024))
-}
-
-// AcquireToolLease reserves live CPU/RAM headroom for one subprocess. The
-// caller must release the lease after the process exits.
-func AcquireToolLease(isHeavy bool, maxWait time.Duration, toolName string) (*ToolLease, bool) {
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if maxWait > 0 {
-		ctx, cancel = context.WithTimeout(ctx, maxWait)
-		defer cancel()
-	}
-	lease, err := acquireToolLeaseWithContext(ctx, isHeavy, toolName, toolLeasePollInterval, maxWait)
-	return lease, err == nil
 }
 
 // ErrToolLeaseWaitTimeout is wrapped into the error returned by the lease
@@ -792,7 +740,7 @@ func tryAcquireToolLease(isHeavy bool, toolLabel string) (*ToolLease, string) {
 	resourceMu.Lock()
 	defer resourceMu.Unlock()
 
-	capacity := toolCapacityForStats(stats, level, levelReason, activeToolLeases, activeHeavyToolLeases)
+	capacity := toolCapacityForStats(stats, levelReason, activeToolLeases, activeHeavyToolLeases)
 	if ok, reason := toolSlotAdmission(isHeavy, capacity, activeToolLeases, activeHeavyToolLeases); !ok {
 		return nil, reason
 	}
@@ -890,7 +838,7 @@ func Capacity() CapacitySnapshot {
 	activeTotal := activeToolLeases
 	activeHeavy := activeHeavyToolLeases
 	resourceMu.Unlock()
-	capacity := toolCapacityForStats(stats, level, reason, activeTotal, activeHeavy)
+	capacity := toolCapacityForStats(stats, reason, activeTotal, activeHeavy)
 	return CapacitySnapshot{
 		ActiveToolLeases:      activeTotal,
 		ActiveHeavyToolLeases: activeHeavy,
@@ -900,7 +848,6 @@ func Capacity() CapacitySnapshot {
 		ScanMemoryBudgetMB:    perInstanceMemoryBudgetMB(),
 		HeavyToolCPULoad:      heavyToolCPULoad,
 		GoMemoryLimitMB:       goMemoryLimitMB,
-		Reason:                capacity.Reason,
 	}
 }
 
@@ -910,7 +857,7 @@ type toolCapacity struct {
 	Reason         string
 }
 
-func toolCapacityForStats(stats SystemStats, level Level, reason string, activeTotal, activeHeavy int) toolCapacity {
+func toolCapacityForStats(stats SystemStats, reason string, activeTotal, activeHeavy int) toolCapacity {
 	spareMB := stats.MemAvailableMB - ramCriticalMB
 	if spareMB <= 0 {
 		return toolCapacity{Reason: reason}
@@ -1039,27 +986,10 @@ func minimumHeavyToolMemMB() int64 {
 	return 256
 }
 
-// WaitForResources blocks until resources are available, or until maxWait is
-// exceeded. It keeps the old API for non-lease callers by acquiring and
-// immediately releasing a short lease.
-func WaitForResources(isHeavy bool, maxWait time.Duration, toolName string) bool {
-	lease, ok := AcquireToolLease(isHeavy, maxWait, toolName)
-	if lease != nil {
-		lease.Release()
-	}
-	return ok
-}
-
 // MaxInstances returns the optional manual cap. A zero value means no static
 // cap is configured and the live resource ceiling is used directly.
 func MaxInstances() int {
 	return manualMaxInstances
-}
-
-// LiveMaxInstances returns the current effective ceiling (dynamic, based on live resources).
-func LiveMaxInstances() int {
-	n, _ := EffectiveMaxInstances()
-	return n
 }
 
 // ProtectCurrentProcess lowers the OOM-killer score for the xalgorix parent

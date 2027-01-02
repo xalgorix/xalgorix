@@ -413,38 +413,6 @@ func TestDoChat_SendsReasoningEffortOnlyToOllama(t *testing.T) {
 	}
 }
 
-func TestChatStream_SendsOllamaReasoningEffort(t *testing.T) {
-	cfg := &config.Config{
-		LLM:             "reasoning-model:latest",
-		LLMProvider:     "ollama",
-		APIBase:         "http://ollama.example/v1",
-		ReasoningEffort: "low",
-		MaxOutputTokens: 2048,
-	}
-	client := NewClient(cfg)
-	var captured map[string]any
-	client.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if err := json.NewDecoder(req.Body).Decode(&captured); err != nil {
-			t.Fatalf("decode request body: %v", err)
-		}
-		return jsonResponse(http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"), nil
-	})
-
-	var content strings.Builder
-	for chunk := range client.ChatStream([]Message{{Role: "user", Content: "test"}}) {
-		if chunk.Err != nil {
-			t.Fatalf("ChatStream: %v", chunk.Err)
-		}
-		content.WriteString(chunk.Content)
-	}
-	if got := content.String(); got != "ok" {
-		t.Fatalf("stream content = %q, want ok", got)
-	}
-	if got := captured["reasoning_effort"]; got != "low" {
-		t.Fatalf("reasoning_effort = %v, want low; body=%v", got, captured)
-	}
-}
-
 func TestResolveEndpoint_ProviderDefaultsAndCustomBases(t *testing.T) {
 	cases := []struct {
 		name      string

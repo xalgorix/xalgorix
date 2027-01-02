@@ -60,8 +60,7 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 	}
 	tmpPath := tmp.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
-	size, err := io.Copy(tmp, file)
-	if err != nil {
+	if _, err := io.Copy(tmp, file); err != nil {
 		tmp.Close()
 		log.Printf("[ERROR] source upload: spool: %v", err)
 		http.Error(w, "server error", http.StatusInternalServerError)
@@ -83,7 +82,7 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fileCount, err := unzipInto(tmpPath, size, destRoot)
+	fileCount, err := unzipInto(tmpPath, destRoot)
 	if err != nil {
 		_ = os.RemoveAll(destRoot)
 		http.Error(w, "could not extract archive: "+err.Error(), http.StatusBadRequest)
@@ -107,7 +106,7 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 // unzipInto extracts the zip at archivePath into destRoot with zip-slip,
 // file-count, and total-size protection. Symlinks are skipped. Returns the
 // number of regular files written.
-func unzipInto(archivePath string, archiveSize int64, destRoot string) (int, error) {
+func unzipInto(archivePath, destRoot string) (int, error) {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return 0, fmt.Errorf("not a valid zip: %w", err)

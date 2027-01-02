@@ -15,17 +15,12 @@ import (
 	"github.com/xalgord/xalgorix/v4/internal/tools/skills"
 )
 
-// LoadedSkillInfo records one successfully loaded canonical skill: what was
-// requested, why, and when. Reload-after-context-prune does not create a new
-// record (the canonical name is the key); a suppressed duplicate load is
-// visible in Reloads without inflating the unique count.
+// LoadedSkillInfo records one successfully loaded canonical skill.
+// Reload-after-context-prune does not create a new record (the canonical name
+// is the key); a suppressed duplicate load is visible in Reloads without
+// inflating the unique count.
 type LoadedSkillInfo struct {
-	Name          string // canonical skill name
-	RequestedName string // name as first requested (may be an alias)
-	Reason        string // "model-requested" or the engine attribution
-	TaskRef       string // plan task / hypothesis that requested it, if any
-	Iteration     int
-	Reloads       int
+	Reloads int
 }
 
 // ── hookSkillLoadTracker ─────────────────────────────────────────────────────
@@ -74,12 +69,7 @@ func hookSkillLoadTracker(state *ScanState, args map[string]string) HookResult {
 		state.SkillsLoaded = len(state.LoadedSkills)
 		return HookResult{}
 	}
-	state.LoadedSkills[name] = &LoadedSkillInfo{
-		Name:          name,
-		RequestedName: strings.TrimSpace(args["name"]),
-		Reason:        "model-requested",
-		Iteration:     state.Iteration,
-	}
+	state.LoadedSkills[name] = &LoadedSkillInfo{}
 	state.SkillsLoaded = len(state.LoadedSkills)
 	return HookResult{}
 }

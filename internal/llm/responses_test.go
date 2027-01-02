@@ -134,34 +134,6 @@ func TestResponses_DoChat_ParsesSSEAndHeaders(t *testing.T) {
 	}
 }
 
-// TestResponses_ChatStream_ForwardsDeltas verifies the streaming path emits
-// each text delta then a Done chunk.
-func TestResponses_ChatStream_ForwardsDeltas(t *testing.T) {
-	c := newResponsesClient(t, func(req *http.Request) (*http.Response, error) {
-		resp := jsonResponse(http.StatusOK, responsesSSE())
-		resp.Header.Set("Content-Type", "text/event-stream")
-		return resp, nil
-	})
-
-	var content strings.Builder
-	var done bool
-	for chunk := range c.ChatStream([]Message{{Role: "user", Content: "hi"}}) {
-		if chunk.Err != nil {
-			t.Fatalf("stream error: %v", chunk.Err)
-		}
-		content.WriteString(chunk.Content)
-		if chunk.Done {
-			done = true
-		}
-	}
-	if !done {
-		t.Errorf("stream never signaled Done")
-	}
-	if content.String() != "Hello, world" {
-		t.Errorf("streamed content = %q, want %q", content.String(), "Hello, world")
-	}
-}
-
 // TestResponses_ErrorEvent surfaces a response.failed SSE event as an error.
 // It drives doResponses directly to avoid the retry/backoff wrapper.
 func TestResponses_ErrorEvent(t *testing.T) {

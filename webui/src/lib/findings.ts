@@ -14,7 +14,7 @@ export interface FlatFinding extends VulnSummary {
 /**
  * Numeric ordering for severities. critical > high > medium > low > info.
  */
-export function severityRank(sev: string): number {
+function severityRank(sev: string): number {
   const s = normalizeSeverity(sev);
   switch (s) {
     case "critical":

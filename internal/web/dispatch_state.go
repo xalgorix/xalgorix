@@ -217,17 +217,16 @@ func exactStopEvent(instanceID string) WSEvent {
 	})
 }
 
-func ensureExactStopEvent(events *[]WSEvent, instanceID string) bool {
+func ensureExactStopEvent(events *[]WSEvent, instanceID string) {
 	for i := range *events {
 		if (*events)[i].Type == "stopped" && (*events)[i].Content == exactStopEventContent {
 			if (*events)[i].InstanceID == "" {
 				(*events)[i].InstanceID = instanceID
 			}
-			return false
+			return
 		}
 	}
 	*events = append(*events, exactStopEvent(instanceID))
-	return true
 }
 
 func instanceHasExactStopEvent(inst *ScanInstance) bool {

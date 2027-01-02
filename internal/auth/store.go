@@ -88,18 +88,6 @@ type Store struct {
 // signature.
 type Option func(*Store)
 
-// WithLogger overrides the default *log.Logger used for structured
-// log output (corruption warnings, lock-contention diagnostics).
-// Tests pass a logger backed by a bytes.Buffer to assert specific
-// log lines fire.
-func WithLogger(lg *log.Logger) Option {
-	return func(s *Store) {
-		if lg != nil {
-			s.log = lg
-		}
-	}
-}
-
 // NewStore constructs a Store rooted at path. The catalog resolver
 // is required: Store.Put consults it on every write to reject
 // unknown providers per Requirement 4.8. NewStore does NOT create

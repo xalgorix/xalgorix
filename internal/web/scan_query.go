@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"log"
 	"os"
@@ -135,7 +134,6 @@ func toReportingScan(scan *ScanRecord) *pdfreport.Scan {
 	vulns := make([]pdfreport.Vuln, len(scan.Vulns))
 	for i, v := range scan.Vulns {
 		vulns[i] = pdfreport.Vuln{
-			ID:                 v.ID,
 			Title:              v.Title,
 			Severity:           v.Severity,
 			Target:             v.Target,
@@ -177,7 +175,6 @@ func toReportingScan(scan *ScanRecord) *pdfreport.Scan {
 		FinishedAt:   scan.FinishedAt,
 		Status:       scan.Status,
 		CompanyName:  scan.CompanyName,
-		LogoPath:     scan.LogoPath,
 		Phases:       scan.Phases,
 		PhasesWorked: scan.PhasesWorked,
 		PhaseStatus:  scan.PhaseStatus,
@@ -281,19 +278,6 @@ type scanSummaryCacheEntry struct {
 	modNano int64
 	size    int64
 	rec     ScanRecord
-}
-
-// scanRecordLite parses a scan.json while skipping the heavy events array.
-// The embedded ScanRecord carries every field; the shadow Events field — a
-// json.RawMessage at depth 0 — captures the "events" key so encoding/json
-// routes it here instead of unmarshaling thousands of WSEvent structs into the
-// embedded slice (encoding/json picks the shallowest field on a tag conflict).
-// The captured bytes are discarded: list, findings, and summary views never
-// read events, and skipping the per-event struct decode is the bulk of the
-// parse-cost saving.
-type scanRecordLite struct {
-	ScanRecord
-	Events json.RawMessage `json:"events"`
 }
 
 // scanSummaryWalk is one walk of the data dir shared by every
@@ -542,17 +526,17 @@ func (s *Server) persistedInstanceIDClaim(instanceID string) (string, bool) {
 // IDs, directory names, target similarity, or short aliases: authoritative
 // status snapshots must either prove the requested run identity or return no
 // news.
-func (s *Server) findScanByInstanceID(instanceID string) (string, *ScanRecord) {
+func (s *Server) findScanByInstanceID(instanceID string) *ScanRecord {
 	instanceID = strings.TrimSpace(instanceID)
 	if instanceID == "" {
-		return "", nil
+		return nil
 	}
 	if rec, err := s.loadExactDispatchSnapshot(instanceID); err == nil {
 		s.reconcileExactFindingUpgrades(rec)
-		return filepath.Dir(s.dispatchSnapshotPath(instanceID)), rec
+		return rec
 	} else if !errors.Is(err, errDispatchSnapshotNotFound) {
 		log.Printf("[scan] refusing unreadable exact dispatch snapshot %q: %v", instanceID, err)
-		return "", nil
+		return nil
 	}
 	var matchedDir string
 	var matched *ScanRecord
@@ -562,18 +546,18 @@ func (s *Server) findScanByInstanceID(instanceID string) (string, *ScanRecord) {
 		}
 		if matched != nil {
 			log.Printf("[scan] refusing ambiguous external instance id %q: records %q and %q both claim it", instanceID, matched.ID, entry.rec.ID)
-			return "", nil
+			return nil
 		}
 		rec := entry.rec
 		matchedDir = entry.dir
 		matched = &rec
 	}
 	if matched != nil {
-		if detail, ok := s.loadScanRecordForDetail(matchedDir, detailEventTail); ok {
+		if detail, ok := s.loadScanRecordForDetail(matchedDir); ok {
 			matched = detail
 		}
 	}
-	return matchedDir, matched
+	return matched
 }
 
 func (s *Server) markDiscordWebhookConfigured(rec *ScanRecord) {
@@ -1057,13 +1041,13 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 
 	children := make(map[string]*SubScanSummary)
 	order := []string{}
-	add := func(key string, summary SubScanSummary) *SubScanSummary {
+	add := func(key string, summary SubScanSummary) {
 		key = normalizeScanTarget(key)
 		if key == "" {
 			key = normalizeScanTarget(summary.Target)
 		}
 		if key == "" {
-			return nil
+			return
 		}
 		if existing := children[key]; existing != nil {
 			if summary.ID != "" {
@@ -1087,14 +1071,13 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 			if summary.TotalTokens > 0 {
 				existing.TotalTokens = summary.TotalTokens
 			}
-			return existing
+			return
 		}
 		if summary.Status == "" {
 			summary.Status = "running"
 		}
 		children[key] = &summary
 		order = append(order, key)
-		return children[key]
 	}
 
 	total := 0
@@ -1202,14 +1185,13 @@ func (s *Server) attachWildcardSubScansFrom(rec *ScanRecord, entries []scanEntry
 		if existing := children[normalizeScanTarget(target)]; existing != nil && existing.ID != "" {
 			continue // Durable identity/lifecycle outrank replayed descriptors.
 		}
-		summary := add(target, SubScanSummary{
+		add(target, SubScanSummary{
 			ID:         evt.AgentID,
 			Target:     target,
 			StartedAt:  startedAt,
 			FinishedAt: finishedAt,
 			Status:     status,
 		})
-		_ = summary
 	}
 	// Event descriptors establish membership, but physical records own clocks,
 	// lifecycle and assessment facts. A discovery/coordinator event cannot
@@ -1475,7 +1457,7 @@ func (s *Server) rebuildInstancesFromDisk() {
 			s.saveScanRecordTo(&entry.rec, entry.dir)
 		}
 
-		if detail, ok := s.loadScanRecordForDetail(entry.dir, detailEventTail); ok {
+		if detail, ok := s.loadScanRecordForDetail(entry.dir); ok {
 			entry.rec.Events = detail.Events
 		}
 		s.reconcileSavedFindingUpgrades(&entry.rec, entry.dir)

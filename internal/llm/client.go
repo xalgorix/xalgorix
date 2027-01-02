@@ -2,7 +2,6 @@
 package llm
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -44,13 +43,6 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
-// StreamChunk is a piece of streaming response.
-type StreamChunk struct {
-	Content string
-	Done    bool
-	Err     error
-}
-
 // Client is the LLM API client.
 type Client struct {
 	// queueWait receives the time requests spend queued for a busy provider.
@@ -65,11 +57,10 @@ type Client struct {
 	mu            sync.Mutex
 	totalIn       int
 	totalOut      int
-	totalCached   int
 	// totalCostNanoUSD sums the charge the provider reported for each
 	// response (OpenRouter's usage.cost), in billionths of a dollar.
 	totalCostNanoUSD int64
-	// ctx is read concurrently by chatWithRetry / ChatStream and written by
+	// ctx is read concurrently by chatWithRetry and written by
 	// SetContext. Use atomic.Value to avoid a race; loadCtx() is the only
 	// reader, storeCtx() is the only writer.
 	ctx atomic.Value // context.Context
@@ -78,12 +69,8 @@ type Client struct {
 	// (or ctx is canceled), so the limiter cannot drop requests
 	// (R3.5). nil when the configured RPS is non-positive.
 	rateLimiter *rate.Limiter
-	// resolver, when non-nil, is consulted by Wave D to obtain the
-	// outbound Endpoint instead of resolveEndpoint(). Task 1.3 only
-	// stores the resolver; doChat / ChatStream still go through the
-	// existing path until Wave D (task 4.2) swaps the dispatch.
-	//
-	// Validates: Requirement 11.2.
+	// resolver, when non-nil, supplies the outbound Endpoint instead of
+	// resolveEndpoint().
 	resolver Resolver
 	// tempOverride stores a *float64 for per-role temperature overrides.
 	// When set, effectiveTemperature() returns it instead of cfg.Temperature.
@@ -200,29 +187,6 @@ func (c *Client) GetReportedCostUSD() float64 {
 	return float64(c.totalCostNanoUSD) / 1e9
 }
 
-// GetCachedTokens returns cumulative cached prompt tokens reported by the provider.
-func (c *Client) GetCachedTokens() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.totalCached
-}
-
-// GetTokenUsage returns a copy of cumulative token usage including cached tokens.
-func (c *Client) GetTokenUsage() TokenUsage {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return TokenUsage{
-		PromptTokens:     c.totalIn,
-		CompletionTokens: c.totalOut,
-		TotalTokens:      c.totalIn + c.totalOut,
-		CachedTokens:     c.totalCached,
-		HasCachedTokens:  c.totalCached > 0,
-		PromptTokensDetails: &PromptTokensDetails{
-			CachedTokens: c.totalCached,
-		},
-	}
-}
-
 // Clone returns a shallow copy of the client suitable for use by a subagent.
 // It preserves configuration, HTTP client, provider, model, rate limiter,
 // resolver, and temperature override, while giving the clone an independent
@@ -252,16 +216,6 @@ func (c *Client) Clone() *Client {
 		clone.tempOverride.Store(v)
 	}
 	return clone
-}
-
-// SetPromptCaching controls whether provider-supported non-semantic prompt caching hints are enabled.
-func (c *Client) SetPromptCaching(enabled bool) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.promptCaching = enabled
 }
 
 // IsPromptCachingEnabled reports whether prompt caching hints are enabled.
@@ -798,9 +752,6 @@ type geminiUsageMetadata struct {
 	CachedContentTokenCount int `json:"cachedContentTokenCount,omitempty"`
 }
 
-// geminiStreamResponse is the same structure but used for SSE streaming responses.
-type geminiStreamResponse = geminiResponse
-
 // ── Anthropic types ──────────────────────────────────────────────────────────
 
 type anthropicCacheControl struct {
@@ -839,22 +790,6 @@ type anthropicMessage struct {
 		CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 		CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
 	} `json:"usage"`
-}
-
-type anthropicResponse struct {
-	Type    string           `json:"type"`
-	Message anthropicMessage `json:"message,omitempty"`
-	Delta   struct {
-		Text string `json:"text"`
-	} `json:"delta,omitempty"`
-	Index int `json:"index,omitempty"`
-	// Usage at the top level (message_delta events carry final output token count here).
-	Usage struct {
-		InputTokens              int `json:"input_tokens"`
-		OutputTokens             int `json:"output_tokens"`
-		CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
-		CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
-	} `json:"usage,omitempty"`
 }
 
 // ResolveEndpoint returns the Endpoint used for outbound requests.
@@ -1416,7 +1351,7 @@ func (c *Client) isMiniMaxProvider() bool {
 
 // SetTemperature overrides the LLM temperature for subsequent calls.
 // Pass nil to revert to the config default.
-// This is goroutine-safe and takes effect on the next Chat/ChatStream call.
+// This is goroutine-safe and takes effect on the next Chat call.
 func (c *Client) SetTemperature(temp *float64) {
 	if temp == nil {
 		c.tempOverride.Store((*float64)(nil))
@@ -1768,271 +1703,6 @@ func (c *Client) chatWithRetry(messages []Message, tools []ToolDefinition, calls
 	return "", nil, fmt.Errorf("LLM request failed after %d retries: %w", maxRetries, lastErr)
 }
 
-// ChatStream sends a streaming chat request and returns a channel of chunks.
-func (c *Client) ChatStream(messages []Message) <-chan StreamChunk {
-	ch := make(chan StreamChunk, 64)
-
-	// Spawn the streaming goroutine under safe.Go (R1.2 / R1.5) so a
-	// panic in JSON parsing, transport, or scanner produces exactly one
-	// recovery log line and increments PanicsRecovered. Without this
-	// wrapper a panic here would crash the entire process.
-	safe.Go("llm.stream", "", func() {
-		defer close(ch)
-
-		// Honor the LLM token-bucket rate limiter (R3.5) and the
-		// in-flight cap (R3.3 / R3.4) for streaming calls too — both
-		// limits are about outbound LLM volume, not request shape.
-		// On ctx cancellation neither call consumes a slot (P3.4).
-		streamCtx := c.loadCtx()
-		if c.rateLimiter != nil {
-			if err := c.rateLimiter.Wait(streamCtx); err != nil {
-				ch <- StreamChunk{Err: fmt.Errorf("llm rate limit: %w", err)}
-				return
-			}
-		}
-		release, err := resources.AcquireLLMSlot(streamCtx)
-		if err != nil {
-			ch <- StreamChunk{Err: fmt.Errorf("llm slot: %w", err)}
-			return
-		}
-		defer release()
-
-		ep, err := c.resolveRequestEndpoint(streamCtx)
-		if err != nil {
-			ch <- StreamChunk{Err: err}
-			return
-		}
-		// OpenAI Responses API (Codex / ChatGPT subscription) uses a
-		// distinct streaming contract — delegate and stop here.
-		if ep.HeaderStyle == headerStyleResponses {
-			c.streamResponses(streamCtx, ep, messages, ch)
-			return
-		}
-		endpoint, model := ep.URL, ep.Model
-		isGoogle := ep.HeaderStyle == "gemini"
-		isAnthropic := ep.HeaderStyle == "anthropic"
-
-		var body []byte
-		if isGoogle {
-			endpoint = strings.TrimSuffix(endpoint, "generateContent") + "streamGenerateContent?alt=sse"
-			var systemParts []geminiPart
-			contents := make([]geminiContent, 0, len(messages))
-			for _, m := range messages {
-				if m.Role == "system" {
-					systemParts = append(systemParts, geminiPart{Text: m.Content})
-				} else {
-					role := m.Role
-					if role == "assistant" {
-						role = "model"
-					}
-					contents = append(contents, geminiContent{Role: role, Parts: []geminiPart{{Text: m.Content}}})
-				}
-			}
-			gemReq := geminiRequest{Contents: contents}
-			if len(systemParts) > 0 {
-				gemReq.SystemInstruction = &geminiContent{Role: "user", Parts: systemParts}
-			}
-			gemReq.GenerationConfig = &geminiGenerationConfig{
-				MaxOutputTokens: c.maxOutputTokens(),
-				Temperature:     c.effectiveTemperature(),
-			}
-			gemReq.SafetySettings = c.geminiSafetySettings()
-			body, _ = json.Marshal(gemReq)
-		} else if isAnthropic {
-			var systemPrompt string
-			anthropicMsgs := make([]Message, 0, len(messages))
-			for _, m := range messages {
-				if m.Role == "system" {
-					systemPrompt = m.Content
-				} else {
-					anthropicMsgs = append(anthropicMsgs, m)
-				}
-			}
-			maxTokens := c.maxOutputTokens()
-			anReq := anthropicRequest{
-				Model:     model,
-				Messages:  anthropicMsgs,
-				System:    c.buildAnthropicSystem(systemPrompt),
-				MaxTokens: maxTokens,
-				Stream:    true,
-			}
-			body, _ = json.Marshal(anReq)
-		} else {
-			reqBody := c.buildChatRequest(model, messages, endpoint, true)
-			body, _ = json.Marshal(reqBody)
-		}
-
-		req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			ch <- StreamChunk{Err: err}
-			return
-		}
-
-		req.Header.Set("Content-Type", "application/json")
-		applyAuthHeaders(req, ep)
-		if c.IsPromptCachingEnabled() && c.usesAnthropicAPI(endpoint) {
-			req.Header.Set("anthropic-beta", "prompt-caching-2024-07-31")
-		}
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			ch <- StreamChunk{Err: fmt.Errorf("request failed: %w", err)}
-			return
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			respBody, readErr := io.ReadAll(resp.Body)
-			if readErr != nil {
-				ch <- StreamChunk{Err: fmt.Errorf("API returned %d (failed to read body: %w)", resp.StatusCode, readErr)}
-				return
-			}
-			rlErr := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(respBody))
-			if isRateLimitError(rlErr) {
-				c.noteKeyRateLimitedForError(rlErr)
-			}
-			ch <- StreamChunk{Err: fmt.Errorf("API returned %d: %s", resp.StatusCode, string(respBody))}
-			return
-		}
-
-		scanner := bufio.NewScanner(resp.Body)
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 1024*1024)
-
-		if isAnthropic {
-			// Anthropic SSE: each line is "event: TYPE" followed by "data: JSON"
-			var currentEvent string
-			var anResp anthropicResponse
-			for scanner.Scan() {
-				line := scanner.Text()
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				if ev, ok := strings.CutPrefix(line, "event: "); ok {
-					currentEvent = ev
-					continue
-				}
-				data, ok := strings.CutPrefix(line, "data: ")
-				if !ok {
-					continue
-				}
-				data = strings.TrimSpace(data)
-
-				if err := json.Unmarshal([]byte(data), &anResp); err != nil {
-					continue
-				}
-
-				switch currentEvent {
-				case "message_start":
-					c.mu.Lock()
-					c.totalIn += anResp.Message.Usage.InputTokens
-					c.totalOut += anResp.Message.Usage.OutputTokens
-					c.totalCached += anResp.Message.Usage.CacheReadInputTokens
-					c.mu.Unlock()
-				case "content_block_delta":
-					if anResp.Delta.Text != "" {
-						ch <- StreamChunk{Content: anResp.Delta.Text}
-					}
-				case "message_delta":
-					// Final usage update — output_tokens arrives at the top level here.
-					if anResp.Usage.OutputTokens > 0 || anResp.Usage.CacheReadInputTokens > 0 {
-						c.mu.Lock()
-						c.totalOut += anResp.Usage.OutputTokens
-						c.totalCached += anResp.Usage.CacheReadInputTokens
-						c.mu.Unlock()
-					}
-				case "message_stop":
-					ch <- StreamChunk{Done: true}
-					return
-				}
-			}
-			ch <- StreamChunk{Done: true}
-			return
-		}
-
-		// OpenAI/Google streaming: "data: JSON" lines. Gemini reports token usage
-		// under usageMetadata (cumulative per chunk); keep the latest values and
-		// add them to the running totals once, after the stream ends.
-		var gemPromptTokens, gemCandidateTokens, gemCachedTokens int
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-
-			data := strings.TrimPrefix(line, "data: ")
-			if data == "[DONE]" {
-				ch <- StreamChunk{Done: true}
-				return
-			}
-
-			if isGoogle {
-				var gemResp geminiStreamResponse
-				if err := json.Unmarshal([]byte(data), &gemResp); err != nil {
-					continue
-				}
-				if gemResp.UsageMetadata != nil {
-					// Gemini streams cumulative usage; remember the latest.
-					gemPromptTokens = gemResp.UsageMetadata.PromptTokenCount
-					gemCandidateTokens = gemResp.UsageMetadata.CandidatesTokenCount
-					gemCachedTokens = gemResp.UsageMetadata.CachedContentTokenCount
-				}
-				if len(gemResp.Candidates) > 0 && len(gemResp.Candidates[0].Content.Parts) > 0 {
-					content := gemResp.Candidates[0].Content.Parts[0].Text
-					if content != "" {
-						ch <- StreamChunk{Content: content}
-					}
-				}
-			} else {
-				var sseResp chatResponse
-				if err := json.Unmarshal([]byte(data), &sseResp); err != nil {
-					continue
-				}
-				if sseResp.Usage != nil {
-					sseResp.Usage.HasCachedTokens = sseResp.Usage.hasAnyCachedField()
-					var env struct {
-						Usage json.RawMessage `json:"usage"`
-					}
-					if json.Unmarshal([]byte(data), &env) == nil {
-						c.logMiniMaxUsageShape(env.Usage, "streaming")
-					}
-					cached := sseResp.Usage.GetCachedTokens()
-					c.mu.Lock()
-					c.totalIn += sseResp.Usage.PromptTokens
-					c.totalOut += sseResp.Usage.CompletionTokens
-					c.totalCached += cached
-					c.totalCostNanoUSD += usdToNano(sseResp.Usage.ReportedCostUSD())
-					c.mu.Unlock()
-				}
-				if len(sseResp.Choices) > 0 {
-					content := sseResp.Choices[0].Delta.Content
-					if content != "" {
-						ch <- StreamChunk{Content: string(content)}
-					}
-				}
-			}
-		}
-
-		if gemPromptTokens > 0 || gemCandidateTokens > 0 {
-			c.mu.Lock()
-			c.totalIn += gemPromptTokens
-			c.totalOut += gemCandidateTokens
-			c.totalCached += gemCachedTokens
-			c.mu.Unlock()
-		}
-		ch <- StreamChunk{Done: true}
-	})
-
-	return ch
-}
-
-// doChat performs a single non-streaming API call.
-func (c *Client) doChat(messages []Message) (string, error) {
-	resp, _, err := c.doChatWithUsage(messages, nil, nil)
-	return resp, err
-}
-
 // doChatWithUsage performs a single non-streaming API call and returns per-request token usage.
 //
 // tools and callsOut enable the native tool-calling channel; both are nil on
@@ -2204,7 +1874,6 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 			c.mu.Lock()
 			c.totalIn += gemResp.UsageMetadata.PromptTokenCount
 			c.totalOut += gemResp.UsageMetadata.CandidatesTokenCount
-			c.totalCached += cached
 			c.mu.Unlock()
 			gemUsage = &TokenUsage{
 				PromptTokens:     gemResp.UsageMetadata.PromptTokenCount,
@@ -2230,7 +1899,6 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 		c.mu.Lock()
 		c.totalIn += anMsg.Usage.InputTokens
 		c.totalOut += anMsg.Usage.OutputTokens
-		c.totalCached += cached
 		c.mu.Unlock()
 		anUsage := &TokenUsage{
 			PromptTokens:         anMsg.Usage.InputTokens,
@@ -2271,11 +1939,9 @@ func (c *Client) doChatWithUsage(messages []Message, tools []ToolDefinition, cal
 		if json.Unmarshal(respBody, &envelope) == nil {
 			c.logMiniMaxUsageShape(envelope.Usage, "non-streaming")
 		}
-		cached := usage.GetCachedTokens()
 		c.mu.Lock()
 		c.totalIn += usage.PromptTokens
 		c.totalOut += usage.CompletionTokens
-		c.totalCached += cached
 		c.totalCostNanoUSD += usdToNano(usage.ReportedCostUSD())
 		c.mu.Unlock()
 	}

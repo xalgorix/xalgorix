@@ -46,10 +46,6 @@ var (
 	admissionRefusals uint64
 )
 
-// IncPanic atomically increments the recovered-panic counter.
-// Called from Recover, HTTPMiddleware, and Go.
-func IncPanic() { atomic.AddUint64(&panicsRecovered, 1) }
-
 // IncPathReject atomically increments the path-rejection counter.
 // Called from sandbox.Policy.CheckResolve when a write target falls
 // outside the Allow_List.

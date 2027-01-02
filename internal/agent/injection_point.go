@@ -63,8 +63,7 @@ func (ip injectionPoint) defaultMethod(method string) string {
 // from baseBody, so required sibling fields can ride along.
 func (ip injectionPoint) buildRequest(u *url.URL, param, value string) (reqURL, body, contentType string, err error) {
 	if ip.location == "query" {
-		reqURL, err = withQueryParam(u, param, value)
-		return reqURL, "", "", err
+		return withQueryParam(u, param, value), "", "", nil
 	}
 	switch ip.bodyType {
 	case "form":

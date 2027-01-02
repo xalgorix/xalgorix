@@ -58,13 +58,6 @@ func Register(r *tools.Registry) {
 	})
 }
 
-func resolvePath(path string) string {
-	if filepath.IsAbs(path) {
-		return path
-	}
-	return config.Get().WorkspacePath(path)
-}
-
 func workspaceRootForContext(contextID string) string {
 	if sc := scanctx.Get(strings.TrimSpace(contextID)); sc != nil {
 		if sc.Terminal != nil {
@@ -125,10 +118,6 @@ func isWithinPath(root, path string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-func strReplaceEditor(args map[string]string) (tools.Result, error) {
-	return runEditorWithPolicy(nil, args)
 }
 
 func strReplaceEditorForContext(contextID string, args map[string]string) (tools.Result, error) {
@@ -294,11 +283,6 @@ func insertInFile(path, newStr, insertLineStr string) (tools.Result, error) {
 	}
 
 	return tools.Result{Output: fmt.Sprintf("Inserted %d lines after line %d in %s", len(newLines), insertLine, path)}, nil
-}
-
-func listFiles(args map[string]string) (tools.Result, error) {
-	path := resolvePath(args["path"])
-	return listFilesAtPath(path)
 }
 
 func listFilesForContext(contextID string, args map[string]string) (tools.Result, error) {

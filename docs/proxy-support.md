@@ -92,9 +92,3 @@ if err != nil {
 }
 resp, err := client.Get(targetURL)
 ```
-
-Or pin a specific proxy:
-
-```go
-client, err := proxy.GetClientFor("socks5://10.0.0.1:1080")
-```

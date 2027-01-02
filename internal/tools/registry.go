@@ -81,14 +81,6 @@ func (cb *CircuitBreaker) GetRecoveryTime(toolName string) int {
 	return 0
 }
 
-// Reset clears all circuit breaker state
-func (cb *CircuitBreaker) Reset() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	cb.failures = make(map[string]int)
-	cb.lastFailure = make(map[string]time.Time)
-}
-
 // Tool represents a registered tool that the agent can call.
 type Tool struct {
 	Name        string
@@ -221,17 +213,6 @@ func (r *Registry) RequiresParams(name string) bool {
 		}
 	}
 	return false
-}
-
-// List returns all registered tool names.
-func (r *Registry) List() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	names := make([]string, 0, len(r.tools))
-	for name := range r.tools {
-		names = append(names, name)
-	}
-	return names
 }
 
 // MatchByParams returns the registered tool whose parameter names best match
@@ -401,11 +382,6 @@ func (r *Registry) Execute(name string, args map[string]string) (Result, error) 
 	r.circuitBreaker.RecordSuccess(name)
 	result.Success = true
 	return result, nil
-}
-
-// GetCircuitBreaker returns the circuit breaker for external access
-func (r *Registry) GetCircuitBreaker() *CircuitBreaker {
-	return r.circuitBreaker
 }
 
 // SchemaXML generates XML schema for all tools (for the system prompt).

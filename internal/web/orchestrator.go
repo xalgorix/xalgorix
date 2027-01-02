@@ -612,8 +612,7 @@ func (s *Server) runRegisteredMultiScan(run *multiScanRun, scanCfg *config.Confi
 		// Per-context cleanup handles process termination on session boundaries.
 	} else {
 		// Fresh scan — only clean per-instance state, NOT global state.
-		// Global resets (reporting.ResetVulnerabilities, notes.ResetNotes,
-		// terminal.KillAllProcesses) would destroy another queued instance's
+		// Global resets (terminal.KillAllProcesses) would destroy another queued instance's
 		// methodology workflow. Per-context resets happen in executeScanSession.
 		func() {
 			defer logRecover("multiScan.cleanTmpSubdomainFiles")
@@ -2199,8 +2198,8 @@ func (s *Server) collectSubdomains(scanDir, root, contextID string) []string {
 		} else {
 			// Resume: no discovery session runs in this process, so read the
 			// notes it saved in its scan folder (scan_session.go persists
-			// them to scanDir/notes.json). notes.GetAllNotes() would resolve
-			// scanctx.Default(): another scan's notes, or a new cli-default.
+			// them to scanDir/notes.json). scanctx.Default() would give
+			// another scan's notes, or a new cli-default.
 			allNotes = readNotesSnapshot(filepath.Join(scanDir, "notes.json"))
 		}
 		for key, value := range allNotes {

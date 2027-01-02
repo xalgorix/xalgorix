@@ -65,9 +65,8 @@ func walkScanJSON(path string, onEvent func(idx int, raw json.RawMessage)) (map[
 				if onEvent == nil {
 					// Summary mode: skip the events array by token depth without
 					// materializing any element. Critically this avoids copying a
-					// multi-hundred-MB events blob into memory (the old
-					// ReadFile + scanRecordLite path did exactly that on every
-					// cache-cold walk, thrashing GC near GOMEMLIMIT). Element
+					// multi-hundred-MB events blob into memory (which
+					// would thrash GC near GOMEMLIMIT on every cache-cold walk). Element
 					// strings are tokenized transiently and GC'd one at a time.
 					depth := 1
 					for depth > 0 {
@@ -226,9 +225,7 @@ func readScanDetailMeta(dir string) (*ScanRecord, bool) {
 
 // readScanSummary parses a scan.json into a ScanRecord WITHOUT its event log,
 // streaming past the events array so a huge log is never read into memory. This
-// is the events-free parse behind the summary cache; it replaces the old
-// os.ReadFile + Unmarshal(scanRecordLite) path that copied the entire events
-// blob into a RawMessage only to discard it.
+// is the events-free parse behind the summary cache.
 func readScanSummary(path string) (*ScanRecord, bool) {
 	meta, _, err := walkScanJSON(path, nil)
 	if err != nil {
@@ -243,15 +240,12 @@ func readScanSummary(path string) (*ScanRecord, bool) {
 }
 
 // loadScanRecordForDetail loads a scan record for the detail response with only
-// the last `tail` events inline. It sets EventsTotal and, when older events
+// the last detailEventTail events inline. It sets EventsTotal and, when older events
 // were dropped, EventsTruncated. Falls back to a full load on any streaming
 // error so callers still get a correct (if slower) response for odd records.
-func (s *Server) loadScanRecordForDetail(dir string, tail int) (*ScanRecord, bool) {
+func (s *Server) loadScanRecordForDetail(dir string) (*ScanRecord, bool) {
 	if dir == "" {
 		return nil, false
-	}
-	if tail < 0 {
-		tail = 0
 	}
 
 	// Fast path: a current sidecar already holds metadata + the event tail, so
@@ -262,18 +256,15 @@ func (s *Server) loadScanRecordForDetail(dir string, tail int) (*ScanRecord, boo
 
 	path := filepath.Join(dir, "scan.json")
 
-	// Ring buffer keeping only the last `tail` raw events.
-	ring := make([]json.RawMessage, 0, tail)
+	// Ring buffer keeping only the last detailEventTail raw events.
+	ring := make([]json.RawMessage, 0, detailEventTail)
 	meta, total, err := walkScanJSON(path, func(_ int, raw json.RawMessage) {
-		if tail == 0 {
-			return
-		}
-		if len(ring) < tail {
+		if len(ring) < detailEventTail {
 			ring = append(ring, raw)
 			return
 		}
 		copy(ring, ring[1:])
-		ring[tail-1] = raw
+		ring[detailEventTail-1] = raw
 	})
 	if err != nil {
 		// Fallback: legacy/edge records that don't stream cleanly.
@@ -288,13 +279,11 @@ func (s *Server) loadScanRecordForDetail(dir string, tail int) (*ScanRecord, boo
 		rec.Events = nil
 		var journalErr error
 		total, _, journalErr = walkEventJournal(dir, func(_ int, event WSEvent) {
-			if tail > 0 {
-				if len(rec.Events) >= tail {
-					copy(rec.Events, rec.Events[1:])
-					rec.Events = rec.Events[:tail-1]
-				}
-				rec.Events = append(rec.Events, event)
+			if len(rec.Events) >= detailEventTail {
+				copy(rec.Events, rec.Events[1:])
+				rec.Events = rec.Events[:detailEventTail-1]
 			}
+			rec.Events = append(rec.Events, event)
 		})
 		if journalErr != nil {
 			return nil, false

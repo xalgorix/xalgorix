@@ -3,7 +3,6 @@ package browser
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
@@ -24,7 +23,7 @@ func TestExecSignalSinkRecordClearAndBound(t *testing.T) {
 	ctxID := "xss-sink-" + t.Name()
 	clearExecSignals(ctxID)
 
-	recordExecSignal(ctxID, ExecSignal{Kind: "dialog:alert", Message: "hello", At: time.Now()})
+	recordExecSignal(ctxID, ExecSignal{Kind: "dialog:alert", Message: "hello"})
 	if got := execSignalsFor(ctxID); len(got) != 1 || got[0].Message != "hello" {
 		t.Fatalf("expected 1 recorded signal, got %#v", got)
 	}
@@ -67,7 +66,7 @@ func TestFinalizeXSSVerdictConfirmedRecordsLedger(t *testing.T) {
 	scanctx.Activate(sc)
 	defer scanctx.Deactivate(ctxID)
 
-	signals := []ExecSignal{{Kind: "dialog:alert", Message: "XV-abc123", URL: "https://app/x"}}
+	signals := []ExecSignal{{Kind: "dialog:alert", Message: "XV-abc123"}}
 	res := finalizeXSSVerdict(ctxID, "https://app/search?q=payload", "XV-abc123", "q", signals)
 
 	if ok, _ := res.Metadata["xss_confirmed"].(bool); !ok {

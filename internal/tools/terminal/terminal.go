@@ -55,7 +55,6 @@ type termStore struct {
 	processGroup    map[*exec.Cmd]context.CancelFunc
 	activeCommand   string
 	activeStartTime time.Time
-	streamCallback  func(string)
 	workDir         string
 }
 
@@ -77,11 +76,6 @@ func getTermStoreByID(id string) *termStore {
 	s = &termStore{processGroup: make(map[*exec.Cmd]context.CancelFunc)}
 	termStores[id] = s
 	return s
-}
-
-// getTermStore returns the terminal store for the default (CLI) scan context.
-func getTermStore() *termStore {
-	return getTermStoreByID(scanctx.Default().ID)
 }
 
 func normalizeContextID(id string) string {
@@ -1175,12 +1169,6 @@ func setProcessLimits(cmd *exec.Cmd, memoryLimited bool, memLimitBytes int64) {
 	setProcessLimitsForPID(cmd.Process.Pid, memoryLimited, memLimitBytes)
 }
 
-// ApplyProcessLimits applies the same child-process protections used by
-// terminal_execute to subprocess-based tools in other packages.
-func ApplyProcessLimits(cmd *exec.Cmd, memoryLimited bool) {
-	setProcessLimits(cmd, memoryLimited, resources.CurrentToolMemoryLimitBytes(false))
-}
-
 // ApplyProcessLimitsWithLimit applies child-process protections using an
 // already-reserved resource lease memory limit.
 func ApplyProcessLimitsWithLimit(cmd *exec.Cmd, memoryLimited bool, memLimitBytes int64) {
@@ -1203,11 +1191,6 @@ func PreferForOOMKill(pid int) {
 	setProcessLimitsForPID(pid, false, 0)
 }
 
-// ActiveProcessCount returns the number of currently running processes.
-func ActiveProcessCount() int {
-	return ActiveProcessCountForContext(scanctx.Default().ID)
-}
-
 // ActiveProcessCountForContext returns the number of running processes for one context.
 func ActiveProcessCountForContext(contextID string) int {
 	contextID = normalizeContextID(contextID)
@@ -1218,30 +1201,6 @@ func ActiveProcessCountForContext(contextID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.processGroup)
-}
-
-// GetActiveCommand returns the currently running command and how long it's been running.
-func GetActiveCommand() (string, time.Duration) {
-	s := getTermStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.activeCommand == "" {
-		return "", 0
-	}
-	return s.activeCommand, time.Since(s.activeStartTime)
-}
-
-// GetActiveCommandStartTime returns the start time of the active command.
-func GetActiveCommandStartTime() time.Time {
-	s := getTermStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.activeStartTime
-}
-
-// TrackProcess registers a command to be tracked by the watchdog and killed on Stop.
-func TrackProcess(cmd *exec.Cmd, cancel context.CancelFunc, commandStr string) {
-	TrackProcessForContext(scanctx.Default().ID, cmd, cancel, commandStr)
 }
 
 // TrackProcessForContext registers a command against a specific scan context.
@@ -1263,11 +1222,6 @@ func TrackProcessForContext(contextID string, cmd *exec.Cmd, cancel context.Canc
 	}
 }
 
-// UntrackProcess removes a command from tracking once it completes.
-func UntrackProcess(cmd *exec.Cmd) {
-	UntrackProcessForContext(scanctx.Default().ID, cmd)
-}
-
 // UntrackProcessForContext removes a command from a specific scan context.
 func UntrackProcessForContext(contextID string, cmd *exec.Cmd) {
 	contextID = normalizeContextID(contextID)
@@ -1284,58 +1238,14 @@ func UntrackProcessForContext(contextID string, cmd *exec.Cmd) {
 	}
 }
 
-// ReapDeadProcesses checks all tracked processes and removes any that have
-// already exited.
-func ReapDeadProcesses() int {
-	s := getTermStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	reaped := 0
-	for cmd, cancel := range s.processGroup {
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
-			log.Printf("[REAP] Removing dead process from tracker: pid=%d", cmd.Process.Pid)
-			delete(s.processGroup, cmd)
-			if cancel != nil {
-				cancel()
-			}
-			reaped++
-		}
-	}
-
-	if reaped > 0 && len(s.processGroup) == 0 {
-		s.activeCommand = ""
-	}
-	return reaped
-}
-
-// SetStreamCallback sets a callback that receives partial output from running commands.
-func SetStreamCallback(cb func(partialOutput string)) {
-	s := getTermStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.streamCallback = cb
-}
-
-// ClearStreamCallback removes the stream callback.
-func ClearStreamCallback() {
-	s := getTermStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.streamCallback = nil
-}
-
+// streamCallbackForContext returns the function that receives a running
+// command's partial output, or nil when nothing is listening.
 func streamCallbackForContext(contextID string) func(string) {
-	contextID = normalizeContextID(contextID)
-	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
-		if cb := sc.Terminal.GetStreamCallback(); cb != nil {
-			return cb
-		}
+	sc := scanctx.Get(normalizeContextID(contextID))
+	if sc == nil || sc.Terminal == nil {
+		return nil
 	}
-	s := getTermStoreByID(contextID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.streamCallback
+	return sc.Terminal.GetStreamCallback()
 }
 
 // KillAllProcesses kills the tracked processes of every scan context. It is
@@ -1406,11 +1316,6 @@ func killTrackedProcess(cmd *exec.Cmd) {
 	}
 }
 
-// SetWorkDir sets the working directory for terminal commands.
-func SetWorkDir(dir string) {
-	SetWorkDirForContext(scanctx.Default().ID, dir)
-}
-
 // SetWorkDirForContext sets the working directory for one scan context.
 func SetWorkDirForContext(contextID, dir string) {
 	contextID = normalizeContextID(contextID)
@@ -1422,11 +1327,6 @@ func SetWorkDirForContext(contextID, dir string) {
 	if sc := scanctx.Get(contextID); sc != nil && sc.Terminal != nil {
 		sc.Terminal.SetWorkDir(dir)
 	}
-}
-
-// GetWorkDir returns the current working directory.
-func GetWorkDir() string {
-	return GetWorkDirForContext(scanctx.Default().ID)
 }
 
 // GetWorkDirForContext returns the current working directory for one scan context.
@@ -1605,7 +1505,7 @@ func Register(r *tools.Registry) {
 }
 
 // toolExists checks if a tool is available in the expanded PATH
-// (same directories as runShell uses). This is more reliable than
+// (the same directories the shell commands use). This is more reliable than
 // exec.LookPath which only searches the Go process's own PATH.
 func toolExists(name string) bool {
 	// First try the standard PATH
@@ -1613,7 +1513,7 @@ func toolExists(name string) bool {
 		return true
 	}
 
-	// Then check expanded locations that runShell adds
+	// Then check expanded locations added for shell commands
 	homeDir := os.Getenv("HOME")
 	if homeDir == "" {
 		homeDir = "/root"
@@ -1645,13 +1545,6 @@ func executeCommandForRegistry(reg *tools.Registry, args map[string]string) (too
 	return executeCommandWithContextID(reg.GetScanContextID(), args)
 }
 
-// executeCommand is the backward-compatible version using scanctx.Default().
-//
-//lint:ignore U1000 kept as a package-level compatibility wrapper for callers in this package.
-func executeCommand(args map[string]string) (tools.Result, error) {
-	return executeCommandWithContextID(scanctx.Default().ID, args)
-}
-
 func executeCommandWithContextID(contextID string, args map[string]string) (tools.Result, error) {
 	command := args["command"]
 	if command == "" {
@@ -1668,7 +1561,7 @@ func executeCommandWithContextID(contextID string, args map[string]string) (tool
 	}
 
 	// Pre-check: install missing tools BEFORE running the command.
-	// Use the same expanded PATH as runShell so we find tools in ~/.cargo/bin, ~/go/bin, etc.
+	// Use the same expanded PATH as shell commands so we find tools in ~/.cargo/bin, ~/go/bin, etc.
 	var preInstalled []string
 	toolsToCheck := extractCommands(command)
 	for _, tool := range toolsToCheck {
@@ -1748,11 +1641,6 @@ func ensureVenv() {
 // routed through the correct per-session store instead of the global default.
 func runShellWithContext(contextID string, command string) (string, int) {
 	return runShellInternal(contextID, command)
-}
-
-//lint:ignore U1000 kept as a package-level compatibility wrapper for callers in this package.
-func runShell(command string) (string, int) {
-	return runShellInternal(scanctx.Default().ID, command)
 }
 
 func commandWaitContext(contextID string) context.Context {

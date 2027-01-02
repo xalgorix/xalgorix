@@ -96,7 +96,7 @@ func TestBridge_IsConnected_NoClient(t *testing.T) {
 func TestBridge_SendCommand_NotConnected(t *testing.T) {
 	b, token := startTestBridge(t)
 	for _, ch := range []string{token, "", "not-a-channel"} {
-		_, err := b.SendCommand(ch, "test", nil)
+		_, err := b.SendCommandWithTimeout(ch, "test", nil, 15*time.Second)
 		if err == nil {
 			t.Fatalf("channel %q: expected error when extension not connected", ch)
 		}
@@ -370,7 +370,7 @@ func TestBridge_CloseChannel(t *testing.T) {
 	if !b.IsConnected(chanB) {
 		t.Fatal("closing one channel disconnected another")
 	}
-	if _, err := b.SendCommand(chanA, "ping", nil); err == nil {
+	if _, err := b.SendCommandWithTimeout(chanA, "ping", nil, 15*time.Second); err == nil {
 		t.Fatal("command on a closed channel was sent")
 	}
 }
@@ -440,12 +440,8 @@ func TestBridge_ExtHello(t *testing.T) {
 
 	time.Sleep(200 * time.Millisecond)
 
-	b.mu.Lock()
-	ver := b.extVersion
-	b.mu.Unlock()
-
-	if ver == "" {
-		t.Error("ext_hello should have set extVersion")
+	if !b.IsConnected(token) {
+		t.Error("the extension should stay connected after ext_hello")
 	}
 }
 

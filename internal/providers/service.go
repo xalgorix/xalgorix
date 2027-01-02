@@ -34,17 +34,6 @@ func NewService() *Service {
 	return &Service{entries: src, index: idx}
 }
 
-// IsEmpty reports whether the catalog has zero entries. Always
-// false for the compiled-in Service; callers retain the helper so
-// existing branches that gate "legacy fallback when catalog empty"
-// keep compiling unchanged.
-func (s *Service) IsEmpty() bool {
-	if s == nil {
-		return true
-	}
-	return len(s.entries) == 0
-}
-
 // List returns every catalog entry in alphabetical-by-ID order,
 // matching the Builtin() guarantee. The returned slice is a copy
 // so callers cannot mutate the underlying snapshot.

@@ -139,8 +139,6 @@ type deviceCodeDriver struct {
 //   - cleanup: ensures the goroutine teardown (cancel, channel
 //     close, map delete) runs at most once even when both the
 //     deadline and a Stop call race to expire the same flow.
-//   - flowID: kept on the struct so the poller can identify the
-//     entry without piping the id through every closure.
 type deviceFlow struct {
 	deviceCode string
 	interval   time.Duration
@@ -150,7 +148,6 @@ type deviceFlow struct {
 
 	cancel  context.CancelFunc
 	cleanup sync.Once
-	flowID  string
 }
 
 // deviceAuthorizationResponse models the RFC 8628 §3.2 device-
@@ -306,7 +303,6 @@ func (d *deviceCodeDriver) Start(ctx context.Context, e providers.Entry, opts St
 		expiresAt:  expiresAt,
 		done:       make(chan error, 1),
 		cancel:     cancel,
-		flowID:     flowID,
 	}
 	d.flows.Store(flowID, flow)
 
@@ -314,8 +310,8 @@ func (d *deviceCodeDriver) Start(ctx context.Context, e providers.Entry, opts St
 	// fields after Start returns — only the poller writes to
 	// flow.interval / flow.profile, so no further locking is
 	// needed inside the goroutine. Concurrent readers (the
-	// stopFlow path) only inspect immutable fields (flowID,
-	// done, cancel) plus the cleanup sync.Once which is
+	// stopFlow path) only inspect immutable fields (done,
+	// cancel) plus the cleanup sync.Once which is
 	// inherently safe.
 	go d.poll(pollerCtx, ctx, e, flow)
 
@@ -756,28 +752,6 @@ func (d *deviceCodeDriver) finishFlow(flow *deviceFlow, err error) {
 		}
 		close(flow.done)
 	})
-}
-
-// stopFlow is the cancel side: it cancels the poller's context
-// (which unblocks any in-flight HTTP exchange) and runs cleanup.
-// Used by tests and by a future HTTP-layer cancel surface.
-//
-// stopFlow is safe to call concurrently with the poller's
-// finishFlow — the underlying sync.Once guarantees at most one
-// signal on done, and the cancel is idempotent.
-func (d *deviceCodeDriver) stopFlow(flowID string, reason error) {
-	raw, ok := d.flows.LoadAndDelete(flowID)
-	if !ok {
-		return
-	}
-	flow, ok := raw.(*deviceFlow)
-	if !ok {
-		return
-	}
-	if flow.cancel != nil {
-		flow.cancel()
-	}
-	d.finishFlow(flow, reason)
 }
 
 // newDeviceFlowID returns an opaque correlation id for a device-

@@ -32,29 +32,6 @@ type noteStore struct {
 	persistPath string
 }
 
-func getNoteStoreByID(id string) *noteStore {
-	noteStoresMu.RLock()
-	s, ok := noteStores[id]
-	noteStoresMu.RUnlock()
-	if ok {
-		return s
-	}
-
-	noteStoresMu.Lock()
-	defer noteStoresMu.Unlock()
-	if s, ok := noteStores[id]; ok {
-		return s
-	}
-	s = &noteStore{contextID: id, store: make(map[string]string)}
-	noteStores[id] = s
-	return s
-}
-
-// getNoteStore returns the note store for the default (CLI) scan context.
-func getNoteStore() *noteStore {
-	return getNoteStoreByID(scanctx.Default().ID)
-}
-
 func getNoteStoreForContext(contextID string) *noteStore {
 	noteStoresMu.RLock()
 	s, ok := noteStores[contextID]
@@ -70,61 +47,6 @@ func getNoteStoreForContext(contextID string) *noteStore {
 	s = &noteStore{contextID: contextID, store: make(map[string]string)}
 	noteStores[contextID] = s
 	return s
-}
-
-// SetPersistPath configures the directory where notes.json will be saved.
-func SetPersistPath(dir string) {
-	s := getNoteStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if dir != "" {
-		s.persistPath = filepath.Join(dir, "notes.json")
-	} else {
-		s.persistPath = ""
-	}
-}
-
-// ResetNotes clears all notes for the active scan context.
-func ResetNotes() {
-	s := getNoteStore()
-	s.mu.Lock()
-	s.store = make(map[string]string)
-	s.mu.Unlock()
-}
-
-// LoadFromDisk loads notes from the persist path if it exists.
-func LoadFromDisk() int {
-	s := getNoteStore()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.persistPath == "" {
-		return 0
-	}
-
-	data, err := os.ReadFile(s.persistPath)
-	if err != nil {
-		return 0
-	}
-
-	loaded := make(map[string]string)
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		log.Printf("[notes] Warning: failed to parse %s: %v", s.persistPath, err)
-		return 0
-	}
-
-	count := 0
-	for k, v := range loaded {
-		if _, exists := s.store[k]; !exists {
-			s.store[k] = v
-			count++
-		}
-	}
-
-	if count > 0 {
-		log.Printf("[notes] Loaded %d notes from disk: %s", count, s.persistPath)
-	}
-	return count
 }
 
 // marshalSnapshot serializes the current store. Must be called with s.mu held.
@@ -200,11 +122,6 @@ func Register(r *tools.Registry) {
 	})
 }
 
-//lint:ignore U1000 kept as a package-level compatibility wrapper for callers in this package.
-func addNote(args map[string]string) (tools.Result, error) {
-	return addNoteForContext(scanctx.Default().ID, args)
-}
-
 func addNoteForContext(contextID string, args map[string]string) (tools.Result, error) {
 	key := strings.TrimSpace(args["key"])
 	value := strings.TrimSpace(args["value"])
@@ -251,11 +168,6 @@ func addNoteForContext(contextID string, args map[string]string) (tools.Result, 
 	return tools.Result{Output: fmt.Sprintf("Note saved: %s", key)}, nil
 }
 
-//lint:ignore U1000 kept as a package-level compatibility wrapper for callers in this package.
-func readNotes(args map[string]string) (tools.Result, error) {
-	return readNotesForContext(scanctx.Default().ID, args)
-}
-
 func readNotesForContext(contextID string, args map[string]string) (tools.Result, error) {
 	key := args["key"]
 
@@ -283,24 +195,6 @@ func readNotesForContext(contextID string, args map[string]string) (tools.Result
 		b.WriteString(fmt.Sprintf("📝 %s:\n%s\n\n", k, v))
 	}
 	return tools.Result{Output: b.String()}, nil
-}
-
-// GetAllNotes returns all notes as a map for the active scan context.
-func GetAllNotes() map[string]string {
-	s := getNoteStore()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	result := make(map[string]string, len(s.store))
-	for k, v := range s.store {
-		result[k] = v
-	}
-	return result
-}
-
-// FormatForContext returns a compact summary of all notes for the active scan context.
-func FormatForContext() string {
-	s := getNoteStore()
-	return formatStore(s)
 }
 
 // FormatForContextID returns a compact summary of notes for a specific scan context ID.

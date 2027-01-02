@@ -129,20 +129,6 @@ func recordEndpointProvenance(state *ScanState, endpoint, source string) {
 	set[source] = true
 }
 
-// endpointProvenance returns the sorted observation sources of an endpoint.
-func endpointProvenance(state *ScanState, endpoint string) []string {
-	if state == nil || state.EndpointProvenance == nil {
-		return nil
-	}
-	set := state.EndpointProvenance[endpoint]
-	out := make([]string, 0, len(set))
-	for s := range set {
-		out = append(out, s)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // promoteDiscoveredEndpoint folds an observed endpoint into the discovered
 // inventory (deduplicated via coverage aliases, bounded). The structured
 // surface is authoritative: real observed traffic defines the attack surface.

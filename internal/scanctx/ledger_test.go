@@ -304,43 +304,6 @@ func TestLedgerLoadDoesNotClobberLiveState(t *testing.T) {
 	}
 }
 
-func TestLedgerMergeChildIntoParent(t *testing.T) {
-	parent := NewLedgerStore()
-	child := NewLedgerStore()
-
-	// Shared identity: child has stronger status + extra evidence.
-	shared := parent.Upsert(Hypothesis{VulnClass: "idor", Endpoint: "/api/orders", Parameter: "id"})
-	_ = shared
-	cShared := child.Upsert(Hypothesis{VulnClass: "idor", Endpoint: "/api/orders", Parameter: "id", Confidence: 0.9})
-	child.AddEvidence(cShared.ID, Evidence{Kind: "exploit", Summary: "cross-user read", FindingID: "XALG-5"})
-	child.SetStatus(cShared.ID, HypothesisProven, "")
-
-	// Child-only hypothesis.
-	child.Upsert(Hypothesis{VulnClass: "ssrf", Endpoint: "/img"})
-
-	merged := parent.Merge(child)
-	if merged != 2 {
-		t.Fatalf("expected 2 merged, got %d", merged)
-	}
-	if parent.Len() != 2 {
-		t.Fatalf("expected parent to hold 2 hypotheses, got %d", parent.Len())
-	}
-	// The shared one should now be proven with the child's evidence.
-	got, _ := parent.Get(shared.ID)
-	if got.Status != HypothesisProven {
-		t.Fatalf("expected merged status proven, got %q", got.Status)
-	}
-	foundEv := false
-	for _, ev := range got.Evidence {
-		if ev.FindingID == "XALG-5" {
-			foundEv = true
-		}
-	}
-	if !foundEv {
-		t.Fatal("expected child evidence merged into parent")
-	}
-}
-
 func TestLedgerFormatForContext(t *testing.T) {
 	ls := NewLedgerStore()
 	if ls.FormatForContext() != "" {

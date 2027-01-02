@@ -18,7 +18,11 @@
   - Fonts and icons ship with the scanner, so the dashboard still loads nothing from outside.
   - Addresses, API calls, settings and scan behavior are unchanged.
 
+### Removed
+- **Code and files that nothing used.** Functions, settings fields, dashboard components, translations, packages and pictures that no part of the scanner referred to any more. Scans, addresses, settings and saved scans work as before.
+
 ### Fixed
+- **The command line shows its real version.** The banner of a command-line scan always said v0.1.0.
 - **Findings are re-tested by the verifier again.** With native tool calling on, the verifier's own tool calls were dropped, so no finding was re-tested and each stayed "needs manual verification". It can now confirm or reject them. A busy provider no longer ends a check after half a second, and a check takes at most 8 minutes.
 - **A provider that takes few requests at once is no longer flooded.** Each refused scan slept and tried again by chance, so most requests were refused while free slots stayed idle. The scanner now learns how many requests at once the provider keeps up with and queues the rest in order. Nothing changes for a provider that keeps up, and waiting in the queue does not count as an idle scan.
 - **A burst of empty replies no longer ends a scan within seconds.** The next request is varied, a reply cut by the output limit gets its own advice, and later retries wait up to 30 seconds. The limit of 12 empty replies in a row stays.

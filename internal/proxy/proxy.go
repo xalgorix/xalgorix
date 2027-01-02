@@ -34,7 +34,6 @@ const (
 
 // Proxy holds the parsed proxy configuration.
 type Proxy struct {
-	Raw      string
 	Type     ProxyType
 	Host     string
 	Port     string
@@ -104,7 +103,7 @@ func parseURI(raw string) (*Proxy, error) {
 		return nil, fmt.Errorf("proxy: invalid URI %q: %w", raw, err)
 	}
 
-	p := &Proxy{Raw: raw}
+	p := &Proxy{}
 
 	switch strings.ToLower(u.Scheme) {
 	case "socks5", "socks5h":
@@ -183,7 +182,6 @@ func parsePlain(raw string) (*Proxy, error) {
 			return nil, err
 		}
 		return &Proxy{
-			Raw:  raw,
 			Type: ProxyTypeHTTP,
 			Host: host,
 			Port: port,
@@ -197,7 +195,6 @@ func parsePlain(raw string) (*Proxy, error) {
 			return nil, err
 		}
 		return &Proxy{
-			Raw:      raw,
 			Type:     ProxyTypeHTTP,
 			Host:     parts[0],
 			Port:     parts[1],

@@ -2,7 +2,6 @@
 package reporting
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"math"
@@ -370,17 +369,6 @@ func register(r *tools.Registry, report func(args map[string]string) (tools.Resu
 
 func reportVulnForRegistryWithVerifier(reg *tools.Registry, verifier FindingVerifier, args map[string]string) (tools.Result, error) {
 	return reportVulnWithContextIDAndVerifier(reg.GetScanContextID(), verifier, args)
-}
-
-// reportVuln is the backward-compatible version using scanctx.Default().
-//
-//lint:ignore U1000 kept as a package-level compatibility wrapper for callers in this package.
-func reportVuln(args map[string]string) (tools.Result, error) {
-	return reportVulnWithContextID(scanctx.Default().ID, args)
-}
-
-func reportVulnWithContextID(contextID string, args map[string]string) (tools.Result, error) {
-	return reportVulnWithContextIDAndVerifier(contextID, nil, args)
 }
 
 func reportVulnWithContextIDAndVerifier(contextID string, verifier FindingVerifier, args map[string]string) (tools.Result, error) {
@@ -1900,7 +1888,7 @@ func (r cvssReconciliation) Message() string {
 }
 
 // checkClaimConsistency rejects findings whose claimed CWE, verification_method,
-// or CVSS impact is not supported by the evidence. Unlike checkFalsePositive
+// or CVSS impact is not supported by the evidence. Unlike checkFalsePositiveCWE
 // (a list of known FP shapes), this checks the finding for INTERNAL CONSISTENCY:
 // the class must match the mechanism, the method must match the class, and the
 // CVSS impact metrics must be backed by proof. This catches mislabeled/inflated
@@ -2035,7 +2023,7 @@ func checkClaimConsistency(title, cwe, method, cvssVector, severity, description
 // "proof" is real command output (a ping/curl transcript) or long prose — it
 // just is not evidence of a vulnerability — and then surface as critical/high
 // noise (including on Telegram/Discord). Matches the substring-gate style of
-// checkFalsePositive.
+// checkFalsePositiveCWE.
 //
 //  1. SIMULATED / PLACEHOLDER / WORKAROUND findings — fabricated to "complete
 //     the task" (often against invented /placeholder/ endpoints, or with a
@@ -2181,12 +2169,6 @@ func findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string)
 		return ledgerBrowserXSSMatch{} // ambiguous sparse report: never guess
 	}
 	return matches[0]
-}
-
-// ledgerBrowserXSSProof is retained as the narrow proof-only compatibility
-// helper used by existing reporting tests and callers.
-func ledgerBrowserXSSProof(contextID, hypothesisID, target, endpoint string) string {
-	return findLedgerBrowserXSSProof(contextID, hypothesisID, target, endpoint).Proof
 }
 
 func xssProofRouteMatches(reportedPath, proofEndpoint string) bool {
@@ -2356,9 +2338,8 @@ func hasConcreteRCEExecutionProof(proof string) bool {
 // verify_timing) record an "exploit" evidence ONLY when they
 // positively confirm a vuln via a baseline-vs-probe differential (they return
 // early on a non-confirmation, before writing any evidence), so the presence of
-// such evidence is authoritative, independent proof of exploitation. This
-// generalizes ledgerBrowserXSSProof (which stays for the XSS-specific proof
-// fold) to every verifier class, so a deterministically confirmed finding is
+// such evidence is authoritative, independent proof of exploitation. A
+// deterministically confirmed finding is
 // judged exploit-proven instead of being buried under "manual verification
 // needed" just because the LLM re-verifier could not reproduce it.
 func ledgerVerifierProof(contextID, class string, selectors ...string) string {
@@ -2566,10 +2547,6 @@ func findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint stri
 	return matches[0]
 }
 
-func ledgerPathTraversalProof(contextID, hypothesisID, target, endpoint string) string {
-	return findLedgerPathTraversalProof(contextID, hypothesisID, target, endpoint).Proof
-}
-
 // sqlDelayRe matches SQL's own ways to wait, also URL-encoded as in
 // id=1%20AND%20SLEEP%285%29. A script that waits, as in time.sleep(90), is not
 // one of them; Oracle's dbms_lock.sleep is.
@@ -2584,12 +2561,9 @@ func claimsSQLi(title, cwe string) bool {
 		standaloneSQLiRe.MatchString(lowerTitle) || hasCWE(cwe, "89")
 }
 
-func checkFalsePositive(title, description, severity, proof string) string {
-	return checkFalsePositiveCWE(title, description, "", severity, proof)
-}
-
-// checkFalsePositiveCWE is checkFalsePositive for a report that may name its
-// CWE, which says what the report claims as much as its title does.
+// checkFalsePositiveCWE returns why a report matches a known false-positive
+// shape, or "" when it matches none. The CWE says what the report claims as
+// much as its title does.
 func checkFalsePositiveCWE(title, description, cwe, severity, proof string) string {
 	lower := strings.ToLower(title + " " + description)
 	isHighSev := severity == "critical" || severity == "high" || severity == "medium"
@@ -3698,15 +3672,6 @@ func GetVulnerabilitiesForContext(contextID string) []Vulnerability {
 	return result
 }
 
-// ResetVulnerabilities clears the vulnerability list for the active scan context.
-func ResetVulnerabilities() {
-	store := getStore()
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.vulns = nil
-	store.nextSequence = 0
-}
-
 // ResetVulnerabilitiesForContext clears vulns for a specific context ID.
 func ResetVulnerabilitiesForContext(contextID string) {
 	store := getStoreForContext(contextID)
@@ -3881,18 +3846,6 @@ func SeedVulnsForContext(contextID string, vulns []Vulnerability) int {
 		added++
 	}
 	return added
-}
-
-// GetVulnsJSON returns vulnerabilities as JSON for the active scan context.
-func GetVulnsJSON() string {
-	store := getStore()
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	data, err := json.Marshal(store.vulns)
-	if err != nil {
-		return fmt.Sprintf(`{"error": "failed to marshal vulnerabilities: %s"}`, err.Error())
-	}
-	return string(data)
 }
 
 // severityRank maps severity strings to numeric levels for comparison.
