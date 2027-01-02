@@ -202,11 +202,11 @@ func commandActivity(leader int, printed int64) activity {
 }
 
 // waitUntilStuck returns true once the command led by leader did nothing for
-// stuckAfter, and false when ctx ends first. A scanner that is merely slow
-// still uses some processor time for every request.
-func waitUntilStuck(ctx context.Context, leader int, printed *atomic.Int64) bool {
+// limit, looking once per interval, and false when ctx ends first. A scanner
+// that is merely slow still uses some processor time for every request.
+func waitUntilStuck(ctx context.Context, leader int, printed *atomic.Int64, limit, interval time.Duration) bool {
 	const idleTicks = 5 // what a waiting program uses for its own upkeep
-	ticker := time.NewTicker(stuckCheck)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	last, since := commandActivity(leader, printed.Load()), time.Now()
 	for {
@@ -219,7 +219,7 @@ func waitUntilStuck(ctx context.Context, leader int, printed *atomic.Int64) bool
 		if now.pausing || now.printed != last.printed || now.moved != last.moved ||
 			now.processes != last.processes || now.ticks > last.ticks+idleTicks {
 			last, since = now, time.Now()
-		} else if time.Since(since) >= stuckAfter {
+		} else if time.Since(since) >= limit {
 			return true
 		}
 	}
