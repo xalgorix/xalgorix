@@ -1,0 +1,162 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/xalgord/xalgorix/v4/internal/auth"
+	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/providers"
+)
+
+const openRouterChatURL = "https://openrouter.ai/api/v1/chat/completions"
+
+// OpenRouter names its own routers "openrouter/auto" and "openrouter/free".
+// Removing the "openrouter/" provider prefix left "auto" and "free", which are
+// not OpenRouter model IDs, so every request with one of them failed.
+func TestOpenRouterRoutersKeepTheirAuthor(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     config.Config
+		wantURL string
+		want    string
+	}{
+		{"prefixed router", config.Config{LLM: "openrouter/auto", APIKey: "k"}, openRouterChatURL, "openrouter/auto"},
+		{"explicit provider, prefixed router", config.Config{LLMProvider: "openrouter", LLM: "openrouter/free", APIKey: "k"}, openRouterChatURL, "openrouter/free"},
+		{"explicit provider, router saved without its author", config.Config{LLMProvider: "openrouter", LLM: "free", APIKey: "k"}, openRouterChatURL, "openrouter/free"},
+		{"vendor model", config.Config{LLM: "openrouter/mistralai/mistral-large", APIKey: "k"}, openRouterChatURL, "mistralai/mistral-large"},
+		{"explicit provider, vendor model", config.Config{LLMProvider: "openrouter", LLM: "mistralai/mistral-large", APIKey: "k"}, openRouterChatURL, "mistralai/mistral-large"},
+		{"explicit provider, free variant", config.Config{LLMProvider: "openrouter", LLM: "meta-llama/llama-3.3-70b-instruct:free", APIKey: "k"}, openRouterChatURL, "meta-llama/llama-3.3-70b-instruct:free"},
+		{"explicit provider, latest alias", config.Config{LLMProvider: "openrouter", LLM: "~mistralai/mistral-latest", APIKey: "k"}, openRouterChatURL, "~mistralai/mistral-latest"},
+		{"custom provider on OpenRouter's API", config.Config{LLMProvider: "custom", LLM: "auto", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "openrouter/auto"},
+		{"proxy in front of OpenRouter", config.Config{LLMProvider: "openrouter", LLM: "openrouter/free", APIBase: "http://10.0.0.5:4000/v1", APIKey: "k"}, "http://10.0.0.5:4000/v1/chat/completions", "free"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			ep, err := NewClient(&cfg).ResolveEndpoint(context.Background())
+			if err != nil {
+				t.Fatalf("ResolveEndpoint: %v", err)
+			}
+			if ep.URL != tc.wantURL || ep.Model != tc.want {
+				t.Fatalf("endpoint = %q model %q; want %q model %q", ep.URL, ep.Model, tc.wantURL, tc.want)
+			}
+		})
+	}
+}
+
+// The request body carries the router's full ID.
+func TestOpenRouterRouterIsSentWithItsAuthor(t *testing.T) {
+	c := NewClient(&config.Config{LLMProvider: "openrouter", LLM: "free", APIKey: "or-key", LLMMaxRetries: 1})
+	var sent string
+	c.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if got := req.URL.String(); got != openRouterChatURL {
+			t.Errorf("URL = %q, want %q", got, openRouterChatURL)
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatalf("reading request body: %v", err)
+		}
+		var payload struct {
+			Model string `json:"model"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("request body is not JSON: %v", err)
+		}
+		sent = payload.Model
+		return jsonResponse(http.StatusOK, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`), nil
+	})}
+
+	got, err := c.doChat([]Message{{Role: "user", Content: "hello"}})
+	if err != nil {
+		t.Fatalf("doChat: %v", err)
+	}
+	if got != "ok" {
+		t.Fatalf("doChat = %q, want ok", got)
+	}
+	if sent != "openrouter/free" {
+		t.Fatalf("request model = %q, want openrouter/free", sent)
+	}
+}
+
+func TestBuildCatalogEndpointOpenRouterRouter(t *testing.T) {
+	entry, ok := providers.LookupBuiltin("openrouter")
+	if !ok {
+		t.Fatal("OpenRouter provider is missing")
+	}
+	prof := auth.Profile{Provider: "openrouter", ProfileID: "default", Type: auth.APIKey, APIKey: "k"}
+	for model, want := range map[string]string{
+		"free":                    "openrouter/free",
+		"openrouter/auto":         "openrouter/auto",
+		"mistralai/mistral-large": "mistralai/mistral-large",
+		"":                        "",
+	} {
+		ep, err := BuildCatalogEndpoint(entry, prof, model, "")
+		if err != nil {
+			t.Fatalf("BuildCatalogEndpoint(%q): %v", model, err)
+		}
+		if ep.URL != openRouterChatURL || ep.Model != want {
+			t.Fatalf("BuildCatalogEndpoint(%q) = %q model %q; want %q model %q", model, ep.URL, ep.Model, openRouterChatURL, want)
+		}
+	}
+
+	prof.APIBaseOverride = "http://10.0.0.5:4000/v1"
+	ep, err := BuildCatalogEndpoint(entry, prof, "free", "")
+	if err != nil {
+		t.Fatalf("BuildCatalogEndpoint with a proxy: %v", err)
+	}
+	if ep.Model != "free" {
+		t.Fatalf("proxy model = %q, want free unchanged", ep.Model)
+	}
+}
+
+func TestRouterOpenRouterRouter(t *testing.T) {
+	ks, err := NewKeyStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := ks.Set(ctx, ProviderKey{ProviderID: "openrouter", APIKey: "or-key"}); err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouter(providers.NewService(), ks)
+	for model, want := range map[string]string{
+		"openrouter/auto":                    "openrouter/auto",
+		"openrouter/mistralai/mistral-large": "mistralai/mistral-large",
+	} {
+		res, err := router.TestRoute(model)
+		if err != nil {
+			t.Fatalf("TestRoute(%q): %v", model, err)
+		}
+		if res.BareModel != want {
+			t.Fatalf("TestRoute(%q) model = %q, want %q", model, res.BareModel, want)
+		}
+		ep, err := router.Route(ctx, model)
+		if err != nil {
+			t.Fatalf("Route(%q): %v", model, err)
+		}
+		if ep.URL != openRouterChatURL || ep.Model != want {
+			t.Fatalf("Route(%q) = %q model %q; want %q model %q", model, ep.URL, ep.Model, openRouterChatURL, want)
+		}
+	}
+}
+
+func TestIsOpenRouterURL(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://openrouter.ai/api/v1/chat/completions": true,
+		"https://OpenRouter.AI./api/v1":                 true,
+		"https://eu.openrouter.ai/api/v1":               true,
+		"https://openrouter.ai.example.net/api/v1":      false,
+		"https://notopenrouter.ai/api/v1":               false,
+		"http://10.0.0.5:4000/v1":                       false,
+		"":                                              false,
+		"://bad":                                        false,
+	} {
+		if got := isOpenRouterURL(raw); got != want {
+			t.Errorf("isOpenRouterURL(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}

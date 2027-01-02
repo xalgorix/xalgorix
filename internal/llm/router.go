@@ -71,6 +71,9 @@ func (r *Router) TestRoute(model string) (RouteResult, error) {
 		return RouteResult{}, fmt.Errorf("provider %q not found in catalog", providerID)
 	}
 	bareModel = normalizeProviderModel(entry, bareModel)
+	if isOpenRouterURL(entry.BaseURL) {
+		bareModel = openRouterModelID(bareModel)
+	}
 
 	hasKey := r.keys.HasKey(providerID)
 
@@ -133,6 +136,9 @@ func (r *Router) Route(ctx context.Context, model string) (Endpoint, error) {
 		apiBase = pk.BaseURL // per-key base URL override
 	}
 	apiBase = strings.TrimRight(apiBase, "/")
+	if isOpenRouterURL(apiBase) {
+		bareModel = openRouterModelID(bareModel)
+	}
 
 	headerStyle := entry.HeaderStyle
 	if pk.HeaderStyle != "" {

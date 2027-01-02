@@ -259,9 +259,9 @@ func TestCatalogProviderWithoutBase_UsesCatalogBase(t *testing.T) {
 	}{
 		{
 			name:      "explicit provider with a bare model",
-			cfg:       config.Config{LLMProvider: "openrouter", LLM: "my-model", APIKey: "k"},
+			cfg:       config.Config{LLMProvider: "openrouter", LLM: "mistralai/mistral-large", APIKey: "k"},
 			wantURL:   "https://openrouter.ai/api/v1/chat/completions",
-			wantModel: "my-model",
+			wantModel: "mistralai/mistral-large",
 		},
 		{
 			name:      "provider prefix without an explicit provider",
