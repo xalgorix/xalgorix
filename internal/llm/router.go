@@ -85,7 +85,7 @@ func (r *Router) TestRoute(model string) (RouteResult, error) {
 		ProviderID:  providerID,
 		DisplayName: entry.DisplayName,
 		BareModel:   bareModel,
-		BaseURL:     entry.BaseURL,
+		BaseURL:     base,
 		HeaderStyle: entry.HeaderStyle,
 		HasKey:      hasKey,
 	}, nil

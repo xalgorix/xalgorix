@@ -323,20 +323,23 @@ func RoutingProviderID(model, explicitProvider, apiBase string) string {
 // model instead, and "" otherwise.
 func routeModel(model, explicitProvider, apiBase string) (provider, apiModel, keptPrefix string) {
 	explicit := strings.ToLower(strings.TrimSpace(explicitProvider))
-	// A base URL on OpenRouter's own API selects OpenRouter. Its model IDs
-	// name the model's author ("deepseek/deepseek-chat", "qwen/..."), and
-	// many authors are provider IDs too: read as a provider prefix, the
-	// author would be removed and the ID sent would not exist.
-	inferred := explicit == "" && isOpenRouterURL(apiBase)
-	if inferred {
-		explicit = "openrouter"
-	}
 	prefixProvider, bareModel := "", model
 	if idx := strings.Index(model, "/"); idx >= 0 {
 		candidate := strings.ToLower(model[:idx])
 		if isKnownProvider(candidate) {
 			prefixProvider, bareModel = candidate, model[idx+1:]
 		}
+	}
+	// A base URL on OpenRouter's own API selects OpenRouter. Its model IDs
+	// name the model's author ("deepseek/deepseek-chat", "qwen/..."), and
+	// many authors are provider IDs too: read as a provider prefix, the
+	// author would be removed and the ID sent would not exist. A model whose
+	// author's provider speaks the messages protocol still routes as before,
+	// to OpenRouter's messages-protocol endpoint.
+	inferred := explicit == "" && isOpenRouterURL(apiBase) &&
+		legacyHeaderStyle(prefixProvider, "") != "anthropic"
+	if inferred {
+		explicit = "openrouter"
 	}
 	if explicit == "custom" && (prefixProvider == "" || prefixProvider == "custom") {
 		return explicit, modelForProvider(model, explicit), ""

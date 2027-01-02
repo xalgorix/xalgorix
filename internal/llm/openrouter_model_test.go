@@ -37,7 +37,7 @@ func TestOpenRouterRoutersKeepTheirAuthor(t *testing.T) {
 		// also a provider ID was read as a provider prefix and removed.
 		{"OpenRouter base, router", config.Config{LLM: "auto", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "openrouter/auto"},
 		{"OpenRouter base, author named like a provider", config.Config{LLM: "deepseek/deepseek-chat", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "deepseek/deepseek-chat"},
-		{"OpenRouter base, author named like a non-chat-completions provider", config.Config{LLM: "google/gemini-3-pro", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "google/gemini-3-pro"},
+		{"OpenRouter base, author named like a provider with its own protocol", config.Config{LLM: "google/test-model", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "google/test-model"},
 		{"OpenRouter base, prefixed vendor model", config.Config{LLM: "openrouter/qwen/qwen3-max", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}, openRouterChatURL, "qwen/qwen3-max"},
 	}
 	for _, tc := range cases {
@@ -57,6 +57,51 @@ func TestOpenRouterRoutersKeepTheirAuthor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// OpenRouter's messages-protocol endpoint maps that protocol's model names
+// itself. Requests for it are sent exactly as before: the same URL, protocol
+// and model.
+func TestOpenRouterMessagesEndpointUnchanged(t *testing.T) {
+	messagesProvider := ""
+	for _, e := range providers.Builtin() {
+		if legacyHeaderStyle(e.ID, "") == e.HeaderStyle && e.HeaderStyle != "openai" && e.HeaderStyle != "gemini" {
+			messagesProvider = e.ID
+			break
+		}
+	}
+	if messagesProvider == "" {
+		t.Fatal("no built-in provider speaks the messages protocol")
+	}
+	const messagesURL = "https://openrouter.ai/api/v1/messages"
+	cases := []struct {
+		name string
+		cfg  config.Config
+	}{
+		{"OpenRouter base", config.Config{LLM: messagesProvider + "/test-model", APIBase: "https://openrouter.ai/api", APIKey: "k"}},
+		{"OpenRouter base with /v1", config.Config{LLM: messagesProvider + "/test-model", APIBase: "https://openrouter.ai/api/v1", APIKey: "k"}},
+		{"messages endpoint as the base", config.Config{LLM: messagesProvider + "/test-model", APIBase: messagesURL, APIKey: "k"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			for path, resolve := range map[string]func() (Endpoint, error){
+				"client": func() (Endpoint, error) { return NewClient(&cfg).ResolveEndpoint(context.Background()) },
+				"legacy": func() (Endpoint, error) { return (&legacyResolver{cfg: &cfg}).Resolve(context.Background()) },
+			} {
+				ep, err := resolve()
+				if err != nil {
+					t.Fatalf("%s: Resolve: %v", path, err)
+				}
+				if ep.URL != messagesURL || ep.Model != "test-model" || ep.HeaderStyle != legacyHeaderStyle(messagesProvider, "") {
+					t.Fatalf("%s: endpoint = %q model %q style %q; want %q model test-model style %q", path, ep.URL, ep.Model, ep.HeaderStyle, messagesURL, legacyHeaderStyle(messagesProvider, ""))
+				}
+			}
+		})
+	}
+	if got := normalizeEndpointModel("", messagesURL, "free"); got != "free" {
+		t.Fatalf("normalizeEndpointModel on the messages endpoint = %q, want free unchanged", got)
 	}
 }
 
@@ -202,8 +247,8 @@ func TestRouterOpenRouterRouter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Route with a proxy key: %v", err)
 	}
-	if res.BareModel != "free" || ep.Model != "free" {
-		t.Fatalf("proxy key: TestRoute model %q, Route model %q; want free for both", res.BareModel, ep.Model)
+	if res.BareModel != "free" || ep.Model != "free" || res.BaseURL != "http://10.0.0.5:4000/v1" {
+		t.Fatalf("proxy key: TestRoute model %q base %q, Route model %q; want free, the proxy, free", res.BareModel, res.BaseURL, ep.Model)
 	}
 }
 

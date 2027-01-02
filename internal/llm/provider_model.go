@@ -28,9 +28,10 @@ func normalizeProviderModel(entry providers.Entry, model string) string {
 // the /api/(coding/)paas/v4 URL still identifies the target unambiguously.
 //
 // A request to OpenRouter's own API gets OpenRouter's model ID back; see
-// openRouterModelID.
+// openRouterModelID. Its messages-protocol endpoint is left as it was: it
+// maps that protocol's model names itself.
 func normalizeEndpointModel(providerID, endpointURL, model string) string {
-	if isOpenRouterURL(endpointURL) {
+	if isOpenRouterURL(endpointURL) && !hasMessagesPath(endpointURL) {
 		return openRouterModelID(model)
 	}
 	if inferred := zaiProviderFromURL(endpointURL); inferred != "" {
@@ -67,6 +68,16 @@ func isOpenRouterURL(rawURL string) bool {
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	return host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")
+}
+
+// hasMessagesPath reports whether rawURL's path ends in "/messages", the
+// messages-protocol endpoint.
+func hasMessagesPath(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(strings.ToLower(u.Path), "/"), "/messages")
 }
 
 func zaiProviderFromURL(rawURL string) string {
