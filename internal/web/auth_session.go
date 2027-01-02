@@ -229,7 +229,8 @@ func startSessionReaper() {
 // document-form-submit edge cases.
 //
 // Policy:
-//   - Safe methods (GET/HEAD/OPTIONS) are always allowed.
+//   - Safe methods (GET/HEAD/OPTIONS) are always allowed, so a handler that
+//     changes anything must refuse them itself.
 //   - Sec-Fetch-Site: same-origin/none → allow; same-site/cross-site → deny.
 //   - Else fall back to Origin/Referer host == r.Host.
 //   - If none of the above are present AND the request carries our session
@@ -281,6 +282,27 @@ func isCSRFSafe(r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// fromDashboardPage reports whether a page of this dashboard made the request.
+// Unlike isCSRFSafe it judges reads too, and it refuses a request that does not
+// say where it came from.
+//
+// The Referer (or Origin) has to name this server. Browsers add one to the
+// dashboard's own requests; a redirect or another site's page cannot. A matching
+// Sec-Fetch-Site is not enough by itself: curl repeats the headers it was given
+// when it follows a redirect, so a scan that copies a browser's headers would
+// carry "same-origin" here from the site that redirected it.
+func fromDashboardPage(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && !strings.EqualFold(site, "same-origin") {
+		return false
+	}
+	source := r.Header.Get("Origin")
+	if source == "" {
+		source = r.Header.Get("Referer")
+	}
+	u, err := url.Parse(source)
+	return err == nil && u.Host != "" && u.Host == r.Host
 }
 
 // authConfigured returns true when the server has any authentication
@@ -528,6 +550,11 @@ func isSecureRequest(r *http.Request) bool {
 
 // handleLogout handles POST /api/auth/logout
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	cookie, err := r.Cookie(sessionCookieName)
 	if err == nil {
 		authSessionsMu.Lock()
