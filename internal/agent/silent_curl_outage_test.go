@@ -181,7 +181,9 @@ func TestReconHTTPProbeIgnoresVerboseConnectFailures(t *testing.T) {
 		name    string
 		command string
 	}{
-		{"refused", "curl -skv http://127.0.0.1:" + strconv.Itoa(closedPort(t)) + "/ 2>&1 | head -60"},
+		// The time limit is for the rare run where the silent listener below gets
+		// the port that was just freed here; curl would wait for it forever.
+		{"refused", "curl -skv -m 5 http://127.0.0.1:" + strconv.Itoa(closedPort(t)) + "/ 2>&1 | head -60"},
 		{"timed out", "curl -skv -m 1 http://127.0.0.1:" + strconv.Itoa(silentListener(t)) + "/ 2>&1 | head -60"},
 	}
 	for _, tc := range cases {
