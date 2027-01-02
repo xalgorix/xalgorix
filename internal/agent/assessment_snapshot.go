@@ -32,6 +32,17 @@ func (a *Agent) publishAssessmentSnapshot() {
 	a.publishedAssessment.Store(snapshot)
 }
 
+// publishStartingAssessment runs before the first event of a run. Every event
+// makes the dashboard read the assessment from its own goroutine, and without a
+// snapshot that read would reach the state while the run is still setting it up.
+func (a *Agent) publishStartingAssessment() {
+	if a.state == nil {
+		a.publishedAssessment.Store(&assessmentSnapshot{})
+		return
+	}
+	a.publishAssessmentSnapshot()
+}
+
 func (a *Agent) HasPlan() bool {
 	if a == nil {
 		return false

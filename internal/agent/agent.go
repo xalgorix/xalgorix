@@ -1792,6 +1792,7 @@ func (a *Agent) Run(targets []string, instruction string) {
 		a.stopForHook(HookResult{StopReason: "checkpoint_restore_failed", EmitMessage: "Scan stopped: execution checkpoint could not be restored safely; saved findings are preserved."})
 		return
 	}
+	a.publishStartingAssessment()
 	if terminal := a.terminalOutcome.Load(); terminal != nil {
 		a.emit(Event{Type: "finished", Content: terminal.Content, Aborted: terminal.Aborted, AbortReason: terminal.Reason, TotalTokens: a.syncBudgetTokens()})
 		return
