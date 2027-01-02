@@ -231,6 +231,7 @@ func pythonWorkspaceEnv(workDir string) []string {
 		"XDG_DATA_HOME":           true,
 		"XALGORIX_WORKSPACE":      true,
 		"PYTHONDONTWRITEBYTECODE": true,
+		"PYTHONUNBUFFERED":        true,
 	}
 	// The agent must never see the operator's provider keys, admin-console
 	// login, proxy credentials, or integration tokens through
@@ -262,5 +263,6 @@ func pythonWorkspaceEnv(workDir string) []string {
 		"XDG_DATA_HOME="+filepath.Join(workDir, ".local", "share"),
 		"XALGORIX_WORKSPACE="+workDir,
 		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONUNBUFFERED=1", // a script that is ended has printed its lines
 	)
 }

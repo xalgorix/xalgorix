@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,20 @@ func shellCall(command, output string) map[string]string {
 }
 
 const cloudflareBlock = "HTTP/2 403 \nserver: cloudflare\n\n<!DOCTYPE html><title>Attention Required! | Cloudflare</title><h1>Sorry, you have been blocked</h1>"
+
+// A command that was ended before it printed anything tested nothing.
+func TestEndedCommandWithoutOutputIsNoTest(t *testing.T) {
+	ended := "[TIMEOUT] Command killed after 30m0s. Use more targeted scans.\nPartial stdout:\n%s\nPartial stderr:\n"
+	for output, want := range map[string]testOutcome{
+		fmt.Sprintf(ended, ""):                       testNotRun,
+		fmt.Sprintf(ended, "HTTP/1.1 200 OK\nfound"): testAnswered,
+	} {
+		args := map[string]string{"tool_name": "terminal_execute", "command": "sqlmap -u https://app.test/?id=1", "output": output}
+		if got := outcomeOfTest(args); got != want {
+			t.Errorf("%q: outcome %v, want %v", output, got, want)
+		}
+	}
+}
 
 func TestOutcomeOfTest(t *testing.T) {
 	xss := `curl -si 'https://app.test/s?q=<script>alert(1)</script>'`

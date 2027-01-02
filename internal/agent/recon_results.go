@@ -17,6 +17,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/xalgord/xalgorix/v4/internal/tools/terminal"
 )
 
 // Canonical recon dimension identifiers. They deliberately match the closed
@@ -531,7 +533,7 @@ func hookReconResultTracker(state *ScanState, args map[string]string) HookResult
 	if state.ReconCoverage.FailedAttempts == nil {
 		state.ReconCoverage.FailedAttempts = make(map[string]int)
 	}
-	failed := errStr != "" || reconRunFailed(out, isCurlLikeCommand(cmd, dims))
+	failed := errStr != "" || terminal.EndedWithoutOutput(out) || reconRunFailed(out, isCurlLikeCommand(cmd, dims))
 	for _, dim := range dims {
 		if failed {
 			state.ReconCoverage.FailedAttempts[dim]++

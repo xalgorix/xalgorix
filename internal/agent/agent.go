@@ -1539,7 +1539,11 @@ func (a *Agent) startWatchdog() func() {
 					safe.IncWatchdogKill()
 					log.Printf("[watchdog] WARN kill command=%q duration=%s scan=%s reason=process_max_duration",
 						activeCmd, cmdDuration.Round(time.Second), a.scanCtx.ID)
-					a.scanCtx.Terminal.KillAll()
+					if cmdDuration < watchdogProcessMaxDuration+time.Minute {
+						a.scanCtx.Terminal.EndAll() // keeps what the command printed
+					} else {
+						a.scanCtx.Terminal.KillAll() // it did not end
+					}
 					a.touchActivity() // reset idle timer since we just intervened
 					continue
 				}
