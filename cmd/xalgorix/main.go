@@ -3,6 +3,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,14 +11,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/xalgord/xalgorix/v4/internal/config"
+	"github.com/xalgord/xalgorix/v4/internal/portcheck"
 	"github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/resources"
 	"github.com/xalgord/xalgorix/v4/internal/scanheaders"
@@ -41,7 +45,20 @@ func resolvedVersion(override, moduleVersion string) string {
 	return "dev"
 }
 
+// checkPorts runs the port scanner that a scan's command asked for through the
+// proxy (see package portcheck). Messages go to descriptor 3, because standard
+// error has this program's own start-up log.
+func checkPorts(program string, args []string) int {
+	// "timeout 60 nmap ..." ends with SIGTERM: print what is known by then.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return portcheck.Run(ctx, program, args, os.Getenv, os.Stdin, os.Stdout, os.NewFile(3, "messages"))
+}
+
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == portcheck.Flag {
+		os.Exit(checkPorts(os.Args[2], os.Args[3:]))
+	}
 	moduleVersion := ""
 	if info, ok := debug.ReadBuildInfo(); ok {
 		moduleVersion = info.Main.Version

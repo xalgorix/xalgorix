@@ -949,10 +949,11 @@ func collapseCommandSpaces(command string) string {
 }
 
 type requestRateRuntime struct {
-	BinDir     string
-	PythonPath string
-	LockDir    string
-	DelayMS    int
+	ProxyBinDir string // stand-ins for programs that cannot use the required proxy by themselves
+	BinDir      string
+	PythonPath  string
+	LockDir     string
+	DelayMS     int
 }
 
 func prepareRequestRateRuntime(workDir string, policy scanctx.RequestRatePolicy) (requestRateRuntime, error) {
@@ -1625,8 +1626,10 @@ func commandEnv(homeDir, goPath, workDir string, rateRuntime requestRateRuntime)
 	dynamicPath := goPath + "/bin:" + homeDir + "/go/bin:" + homeDir + "/.local/bin"
 	dynamicPath += ":" + homeDir + "/.cargo/bin"
 	dynamicPath += ":/usr/local/bin:/snap/bin"
-	if rateRuntime.BinDir != "" {
-		dynamicPath = rateRuntime.BinDir + ":" + dynamicPath
+	for _, dir := range []string{rateRuntime.BinDir, rateRuntime.ProxyBinDir} {
+		if dir != "" {
+			dynamicPath = dir + ":" + dynamicPath
+		}
 	}
 
 	replace := map[string]bool{
@@ -1846,6 +1849,11 @@ func runShellWithContext(contextID string, command string) (string, int) {
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 	cmd.Dir = workDir
+	if _, isolated := egressproxy.EgressNamespace(); isolated {
+		if rateRuntime.ProxyBinDir, err = prepareProxyStandIns(workDir); err != nil {
+			return commandNotice + fmt.Sprintf("Failed to prepare the tools for the required proxy in %s: %v", workDir, err), -1
+		}
+	}
 	cmdEnv := commandEnv(homeDir, goPath, workDir, rateRuntime)
 	if config.Get().ProxyRequired || egressproxy.Required() {
 		cmdEnv, err = egressproxy.Environment(cmdEnv)
