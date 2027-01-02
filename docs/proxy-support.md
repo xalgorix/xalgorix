@@ -1,8 +1,8 @@
 # Proxy Support
 
-Xalgorix supports **HTTP**, **HTTPS**, and **SOCKS5** upstream proxies for its built-in HTTP tools. Proxy-required mode also routes its browser and gives proxy-aware terminal/Python programs a loopback HTTP proxy. An HTTP/SOCKS5 proxy is not a whole-machine VPN: arbitrary subprocesses, raw sockets, ICMP, and UDP may bypass proxy environment variables. Enforce an OS/container outbound policy if the operator needs a guarantee that no direct target connection can leave the host.
+Xalgorix supports **HTTP**, **HTTPS**, and **SOCKS5** upstream proxies for its built-in HTTP tools. Proxy-required mode also routes its browser, and keeps terminal and Python commands behind the proxy or refuses them (see below). An HTTP/SOCKS5 proxy is not a whole-machine VPN: it carries no ICMP or UDP.
 
-`scanner2.xalgorix.com` or any other dashboard DNS name is **inbound** configuration. Do not change its A/AAAA record to a purchased proxy IP; the proxy is only for outbound connections from the scanner.
+The DNS name of the dashboard is **inbound** configuration. Do not change its A/AAAA record to a purchased proxy IP; the proxy is only for outbound connections from the scanner.
 
 ## Quick Start
 
@@ -36,9 +36,15 @@ export XALGORIX_PROXY_URL="http://USER:PASS@PROXY_HOST:PROXY_PORT"
 
 Replace the placeholders with the proxy provider's actual host, port, and credentials. URL-encode reserved characters in the username/password and keep the environment file private. This mode requires exactly one `XALGORIX_PROXY_URL`; it does not rotate proxies within a scan. The browser and proxy-aware shell tools use an unauthenticated loopback bridge, so the upstream credentials are not placed in Chromium process arguments. The bridge never falls back to a direct target connection. Missing/invalid proxy configuration prevents startup; an unreachable upstream causes requests to fail.
 
-Restart the scanner after changing proxy settings in the environment file or dashboard; active scans keep their existing process/network state. Validate the observed egress IP against an endpoint you control before starting an authorized scan. Keep the public `scanner2.xalgorix.com` DNS and inbound Cloudflare configuration unchanged.
+Restart the scanner after changing proxy settings in the environment file or dashboard; active scans keep their existing process/network state. Validate the observed egress IP against an endpoint you control before starting an authorized scan.
 
-This is **not** a complete no-leak mode for `terminal_execute` or `python_action`: their code may invoke tools that ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` or use raw network protocols. Run the scanner under an independent egress policy that allows target-bound traffic only through the upstream proxy, or disable such tools for the proxy-required workload. Test the policy against a target you control before production use. Do not assume the existing proxy environment variables alone provide this boundary.
+#### Terminal and Python commands
+
+Many programs ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` or use raw network protocols. In proxy-required mode, commands therefore run in a network of their own whose only way out is the proxy. A program that connects directly reaches nothing, and the target never sees the address of the scanner's machine.
+
+This needs Linux, root, and the programs `ip` (iproute2) and `nsenter` (util-linux). In a container it also needs the right to create network namespaces. Where it is not possible, commands get no network or are not started at all, and the scan goes on with the built-in HTTP tools and the browser. The start-up log says so.
+
+If a firewall outside the scanner already blocks direct connections, set `XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS=true` to run commands on such a machine anyway. They then get the proxy variables and nothing else. If they have no network even so, also set `XALGORIX_PROCESS_ISOLATION=false`. Test the firewall against a target you control first.
 
 ### Proxy list with rotation
 
@@ -59,6 +65,7 @@ See `proxies.txt.example` for the file format.
 | `XALGORIX_PROXY_URL`      | _(empty)_      | Single proxy string; takes precedence over `PROXY_FILE`      |
 | `XALGORIX_PROXY_FILE`     | _(empty)_      | Path to a file with one proxy per line                       |
 | `XALGORIX_PROXY_ROTATION` | `roundrobin`   | Rotation strategy: `roundrobin` or `random`                  |
+| `XALGORIX_PROXY_ALLOW_DIRECT_COMMANDS` | `false` | With a required proxy, run commands even where they cannot be kept behind it |
 
 All variables can also be placed in `~/.xalgorix.env`.
 

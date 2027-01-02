@@ -114,6 +114,7 @@ func dimInCommand(cmd, dim string) bool {
 // missing wordlists, crashes. Responses to HTTP requests are data, not
 // errors, so these markers are only applied to scanner-tool outputs.
 var reconToolFailureMarkers = []string{
+	"[blocked] command not started",
 	"command not found",
 	"no such file or directory",
 	"could not resolve", "temporary failure in name resolution",
@@ -137,6 +138,7 @@ var reconToolFailureMarkers = []string{
 // and must never be misread as tool errors, so only client-side errors
 // (curl's "curl: (N)" error format, missing helpers) mark failure.
 var reconHTTPLikeFailureMarkers = []string{
+	"[blocked] command not started",
 	"command not found",
 	"no such file or directory",
 	"httpx: error", "jq: error",

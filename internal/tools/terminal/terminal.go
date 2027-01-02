@@ -1146,15 +1146,6 @@ func ApplyProcessLimitsWithLimit(cmd *exec.Cmd, memoryLimited bool, memLimitByte
 	setProcessLimits(cmd, memoryLimited, memLimitBytes)
 }
 
-// IsolateCommand makes cmd run inside the scan's own PID namespace, as terminal
-// commands do; python_action uses it. Call it after cmd.Path, cmd.Args and
-// cmd.Dir are final and before Start. memLimitBytes is the address-space limit
-// the command should apply to itself (0 = none). It returns false and leaves
-// cmd untouched when isolation is off or unavailable.
-func IsolateCommand(contextID string, cmd *exec.Cmd, memLimitBytes int64) bool {
-	return isolateCommand(contextID, cmd, memLimitBytes)
-}
-
 // PreferForOOMKill makes the kernel reap a child process before xalgorix when
 // memory runs out, without limiting how much it may use. It takes a PID for
 // tools that start their child outside of os/exec, such as go-rod's Launcher.
@@ -1877,8 +1868,10 @@ func runShellWithContext(contextID string, command string) (string, int) {
 	}
 
 	// Run inside the scan's own PID namespace, so ps and kill reach only this
-	// scan's processes. A no-op when isolation is unavailable.
-	isolateCommand(contextID, cmd, memLimitBytes)
+	// scan's processes, and behind the proxy when one is required.
+	if err := IsolateCommand(contextID, cmd, memLimitBytes); err != nil {
+		return commandNotice + err.Error(), -1
+	}
 
 	// Use pipes for real-time output streaming
 	stdoutPipe, err := cmd.StdoutPipe()

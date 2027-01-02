@@ -8,7 +8,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	egressproxy "github.com/xalgord/xalgorix/v4/internal/proxy"
 	"github.com/xalgord/xalgorix/v4/internal/scanctx"
 )
 
@@ -118,5 +120,25 @@ func TestScriptOfAnEndedScanDoesNotRun(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the script ran after the scan had stopped")
+	}
+}
+
+// A script opens its own connections, so it must not start where nothing keeps
+// it behind the required proxy.
+func TestScriptThatCannotBeKeptBehindTheProxyIsRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can keep scripts behind the proxy")
+	}
+	if err := egressproxy.InitWithPolicy(true, true, "http://127.0.0.1:1", "", "", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(egressproxy.Reset)
+	started := filepath.Join(t.TempDir(), "started")
+	result, err := executePython(map[string]string{"code": "open(" + strconv.Quote(started) + ", 'w')"})
+	if err != nil || !strings.HasPrefix(result.Output, "[BLOCKED] ") {
+		t.Fatalf("output %q, err %v", result.Output, err)
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Fatal("the script ran")
 	}
 }
