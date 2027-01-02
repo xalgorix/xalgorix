@@ -306,13 +306,14 @@ func (r *intake) addCheckProof() {
 	}
 }
 
-// fillProof uses another field as the proof when that field shows an impact.
+// fillProof uses another field as the proof when that field names an impact.
+// Whether it also proves one is for settleProof to say.
 func (r *intake) fillProof() {
 	if r.proof != "" {
 		return
 	}
 	for _, field := range []string{"description", "technical_analysis", "poc_description"} {
-		if text := strings.TrimSpace(r.args[field]); len(text) >= 20 && HasConcreteImpact(text) {
+		if text := strings.TrimSpace(r.args[field]); len(text) >= 20 && namesImpact(text) {
 			r.setProof(text)
 			r.statedProof = text
 			return
