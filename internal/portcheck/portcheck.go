@@ -323,12 +323,12 @@ func printable(s string) string {
 func Run(ctx context.Context, program string, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := parseArgs(program, args, stdin)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s through the proxy: %v\n", program, err)
+		_, _ = fmt.Fprintf(stderr, "%s through the proxy: %v\n", program, err)
 		return 2
 	}
 	proxyURL, err := url.Parse(getenv("HTTPS_PROXY"))
 	if err != nil || proxyURL.Host == "" {
-		fmt.Fprintf(stderr, "%s through the proxy: no proxy is set\n", program)
+		_, _ = fmt.Fprintf(stderr, "%s through the proxy: no proxy is set\n", program)
 		return 2
 	}
 	c := &checker{proxy: proxyURL, interval: defaultInterval, budget: defaultHostBudget, versions: opts.versions, userAgent: getenv(UserAgentEnv)}
@@ -359,7 +359,7 @@ func Run(ctx context.Context, program string, args []string, getenv func(string)
 	}
 	out.finish(time.Since(started))
 	if err := out.save(); err != nil {
-		fmt.Fprintf(stderr, "%s through the proxy: %v\n", program, err)
+		_, _ = fmt.Fprintf(stderr, "%s through the proxy: %v\n", program, err)
 		return 1
 	}
 	if failed == len(opts.targets) {
