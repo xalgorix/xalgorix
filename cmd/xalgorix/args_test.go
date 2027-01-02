@@ -2,7 +2,9 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +30,24 @@ func TestParseArgs(t *testing.T) {
 		os.Args = append([]string{"xalgorix"}, tc.args...)
 		if got := parseArgs(); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: parseArgs(%q)\n got %+v\nwant %+v", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
+// A port that is not a number must be reported, or the dashboard starts on
+// another port than the one asked for.
+func TestParseArgsRefusesAnInvalidPort(t *testing.T) {
+	if args := os.Getenv("XALGORIX_TEST_PARSE_ARGS"); args != "" {
+		os.Args = append([]string{"xalgorix"}, strings.Fields(args)...)
+		parseArgs()
+		return
+	}
+	for _, args := range []string{"--port abc", "--port=abc", "--port=90x", "--port="} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestParseArgsRefusesAnInvalidPort$")
+		cmd.Env = append(os.Environ(), "XALGORIX_TEST_PARSE_ARGS="+args)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "Invalid --port value") {
+			t.Errorf("%q: err = %v, output = %s", args, err, out)
 		}
 	}
 }

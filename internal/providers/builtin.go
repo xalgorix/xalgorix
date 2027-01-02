@@ -28,9 +28,9 @@
 //
 //   - For entries where the operator must supply a per-deploy
 //     OAuth client ID (Google's per-app constraint is the
-//     canonical case), Notes calls out the override env var and
-//     ClientIDForEntry reads
-//     XALGORIX_<UPPER_ID>_OAUTH_CLIENT_ID at runtime.
+//     canonical case), Notes calls out the override env var
+//     XALGORIX_<UPPER_ID>_OAUTH_CLIENT_ID, which every lookup
+//     reads.
 package providers
 
 import (
@@ -158,7 +158,7 @@ var builtinList = []Entry{
 		Flow:        "pkce",
 		// ClientID is intentionally empty — Google forces per-app
 		// client IDs. Operators set XALGORIX_GOOGLE_OAUTH_CLIENT_ID
-		// (read at lookup time by ClientIDForEntry).
+		// (read on every lookup, see withClientID).
 		AuthorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
 		TokenEndpoint:         "https://oauth2.googleapis.com/token",
 		Scopes:                []string{"https://www.googleapis.com/auth/cloud-platform"},
@@ -474,7 +474,9 @@ func finalize() {
 func Builtin() []Entry {
 	initOnce.Do(finalize)
 	out := make([]Entry, len(finalList))
-	copy(out, finalList)
+	for i, e := range finalList {
+		out[i] = withClientID(e)
+	}
 	return out
 }
 
@@ -485,28 +487,20 @@ func LookupBuiltin(id string) (Entry, bool) {
 	id = strings.TrimSpace(strings.ToLower(id))
 	for _, e := range finalList {
 		if e.ID == id {
-			return e, true
+			return withClientID(e), true
 		}
 	}
 	return Entry{}, false
 }
 
-// ClientIDForEntry returns the OAuth client ID Xalgorix should use
-// for the given entry. Operators can override the compiled-in
-// default with the env var XALGORIX_<UPPER_ID>_OAUTH_CLIENT_ID
-// (e.g. XALGORIX_GOOGLE_OAUTH_CLIENT_ID for the "google" slug).
-// When the env var is unset, the entry's compiled-in ClientID
-// (often empty) is returned verbatim.
-//
-// This is the escape hatch for providers that require per-deploy
-// client IDs — Google's OAuth client constraint is the canonical
-// case, and the escape hatch lets operators wire their own ID
-// without rebuilding xalgorix.
-func ClientIDForEntry(e Entry) string {
-	upper := strings.ToUpper(strings.ReplaceAll(e.ID, "-", "_"))
-	envKey := "XALGORIX_" + upper + "_OAUTH_CLIENT_ID"
-	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-		return v
+// withClientID applies the operator's OAuth client ID to an entry:
+// XALGORIX_<UPPER_ID>_OAUTH_CLIENT_ID, such as
+// XALGORIX_GOOGLE_OAUTH_CLIENT_ID for "google", replaces the
+// compiled-in one. Google requires a client ID per deployment.
+func withClientID(e Entry) Entry {
+	key := "XALGORIX_" + strings.ToUpper(strings.ReplaceAll(e.ID, "-", "_")) + "_OAUTH_CLIENT_ID"
+	if id := strings.TrimSpace(os.Getenv(key)); id != "" {
+		e.ClientID = id
 	}
-	return e.ClientID
+	return e
 }

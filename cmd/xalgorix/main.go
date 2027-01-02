@@ -333,9 +333,7 @@ func parseArgs() cliArgs {
 				setValue(osArgs[i])
 			}
 		} else if name, value, ok := strings.Cut(arg, "="); ok {
-			if name == "--port" {
-				_, _ = fmt.Sscanf(value, "%d", &args.port)
-			} else if setValue, ok := values[name]; ok {
+			if setValue, ok := values[name]; ok {
 				setValue(value)
 			}
 		}

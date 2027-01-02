@@ -176,32 +176,37 @@ func TestService_GetUnknown(t *testing.T) {
 	}
 }
 
-// TestClientIDForEntry_EnvOverride asserts the
-// XALGORIX_<UPPER_ID>_OAUTH_CLIENT_ID escape hatch wins over the
-// compiled-in ClientID, and that the absence of the env var
-// returns the compiled-in default unchanged.
-func TestClientIDForEntry_EnvOverride(t *testing.T) {
-	e := Entry{ID: "google", ClientID: ""}
-
-	t.Run("default empty when env unset", func(t *testing.T) {
-		t.Setenv("XALGORIX_GOOGLE_OAUTH_CLIENT_ID", "")
-		if got := ClientIDForEntry(e); got != "" {
-			t.Errorf("ClientIDForEntry default = %q, want empty", got)
+// The sign-in drivers use the entry they look up, so the operator's client ID
+// has to be in it.
+func TestOAuthClientIDFromTheEnvironment(t *testing.T) {
+	svc := NewService()
+	clientID := func(id string) string {
+		t.Helper()
+		got, ok, err := svc.Get(context.Background(), id)
+		if err != nil || !ok {
+			t.Fatalf("Get(%q) = %v, %v", id, ok, err)
 		}
-	})
-
-	t.Run("env override wins", func(t *testing.T) {
-		t.Setenv("XALGORIX_GOOGLE_OAUTH_CLIENT_ID", "operator-supplied-client-id")
-		if got := ClientIDForEntry(e); got != "operator-supplied-client-id" {
-			t.Errorf("ClientIDForEntry override = %q, want operator-supplied-client-id", got)
+		for _, e := range Builtin() {
+			if e.ID == id && e.ClientID != got.ClientID {
+				t.Errorf("%s: Builtin has client ID %q, Get %q", id, e.ClientID, got.ClientID)
+			}
 		}
-	})
-
-	t.Run("compiled-in default when env unset and ClientID present", func(t *testing.T) {
-		t.Setenv("XALGORIX_COPILOT_OAUTH_CLIENT_ID", "")
-		entry := Entry{ID: "copilot", ClientID: "Iv1.b507a08c87ecfe98"}
-		if got := ClientIDForEntry(entry); got != "Iv1.b507a08c87ecfe98" {
-			t.Errorf("ClientIDForEntry copilot default = %q, want Iv1.b507a08c87ecfe98", got)
-		}
-	})
+		return got.ClientID
+	}
+	t.Setenv("XALGORIX_GOOGLE_OAUTH_CLIENT_ID", "")
+	t.Setenv("XALGORIX_COPILOT_OAUTH_CLIENT_ID", "")
+	if got := clientID("google"); got != "" {
+		t.Errorf("google without the setting = %q, want none", got)
+	}
+	builtIn := clientID("copilot")
+	if builtIn == "" {
+		t.Error("copilot lost its built-in client ID")
+	}
+	t.Setenv("XALGORIX_GOOGLE_OAUTH_CLIENT_ID", " my-client ")
+	if got := clientID("google"); got != "my-client" {
+		t.Errorf("google = %q, want my-client", got)
+	}
+	if got := clientID("copilot"); got != builtIn {
+		t.Errorf("another provider's setting changed copilot to %q", got)
+	}
 }
