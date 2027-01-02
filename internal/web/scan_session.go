@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"regexp"
 	"runtime/debug"
@@ -212,6 +213,7 @@ func (s *Server) executeScanSession(sess *scanSession) {
 		// vuln summary key and MergeVulnsToContext skips ID/semantic
 		// duplicates, so the success path merges exactly once.
 		sess.record.end(status, stopReason)
+		settleReportPhase(sess.record)
 		s.saveScanRecordTo(sess.record, sess.scanDir)
 		return
 	}
@@ -417,6 +419,7 @@ func (r *ScanRecord) end(status, stopReason string) {
 // keeps its status: a user-initiated stop or pause is never overwritten.
 func (s *Server) endSession(sess *scanSession, status, stopReason string) {
 	sess.record.end(status, stopReason)
+	settleReportPhase(sess.record)
 	if inst := s.instance(sess.instanceID); inst != nil {
 		inst.mu.Lock()
 		if inst.Status == "running" || inst.Status == "pending" || inst.Status == "" {
@@ -702,6 +705,28 @@ func (s *Server) capturePlanDisposition(sess *scanSession) {
 	s.mirrorScanIntegrity(sess.instanceID, sess.record)
 }
 
+// settleReportPhase words the report phase of a record whose session is over.
+// The engine settles that phase when it accepts a finish. A session that ends
+// another way (stuck, target gone, stopped, paused) leaves it at "scan still
+// running", which is no longer true. One that is over for good blocks the
+// phase, like a finish with work left; one that can go on keeps it pending.
+func settleReportPhase(rec *ScanRecord) {
+	const report = "22"
+	if rec == nil || rec.PhaseStatus[report] != string(agent.PhasePending) {
+		return
+	}
+	status, reason := agent.PhasePending, "the scan is "+rec.Status+"; the report is settled when it finishes"
+	if isCompletedScanStatus(rec.Status) || rec.Status == "failed" {
+		status, reason = agent.PhaseBlocked, "the scan ended before every check was settled"
+	}
+	// Copies: a saved or published record may still be read elsewhere.
+	rec.PhaseStatus, rec.PhaseReasons = maps.Clone(rec.PhaseStatus), maps.Clone(rec.PhaseReasons)
+	if rec.PhaseReasons == nil {
+		rec.PhaseReasons = make(map[string]string)
+	}
+	rec.PhaseStatus[report], rec.PhaseReasons[report] = string(status), reason
+}
+
 // finalizeScanSessionRecord saves the terminal or interrupted scan record to disk.
 // Returns true if the scan finished normally and report generation should proceed,
 // or false if the session was interrupted/stopped and must not generate a report.
@@ -718,6 +743,7 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 		sess.record.end(status, stopReason)
 		sess.record.Completion = "partial"
 		s.capturePlanDisposition(sess)
+		settleReportPhase(sess.record)
 		s.saveScanRecordTo(sess.record, sess.scanDir)
 		return false
 	}
@@ -755,6 +781,7 @@ func (s *Server) finalizeScanSessionRecord(sess *scanSession) bool {
 	s.capturePlanDisposition(sess)
 	sess.record.Status = "finished"
 	sess.record.FinishedAt = time.Now().Format(time.RFC3339)
+	settleReportPhase(sess.record)
 	s.mirrorScanIntegrity(sess.instanceID, sess.record)
 
 	// NOTE: merges are deferred to sess.cleanup() under safe.Recover boundaries
